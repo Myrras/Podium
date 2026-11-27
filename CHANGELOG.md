@@ -16,6 +16,10 @@ when it merges.
 - Floor mode: worktrees have their own nameplate button, with terminal, command and remove icons on each worktree.
 - Floor mode: keep agents in view; edge beacons show focused agents that are off screen.
 
+### Fixed
+
+- Agents whose Claude Code uses another config folder (`CLAUDE_CONFIG_DIR`, e.g. `~/.claude-personal`) are resumed after a restart again.
+
 ## [3.4.1] - 2026-11-26
 
 ### Fixed
