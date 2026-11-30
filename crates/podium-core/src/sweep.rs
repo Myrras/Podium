@@ -255,7 +255,7 @@ fn waiting_message(entry: &serde_json::Value) -> Option<WaitingMessage> {
 
 /// What the assistant is told when the check has been failing. Podium's own
 /// text only: `reason` is one of the `FAIL_*` strings, never CLI output.
-pub fn not_working_text(polling: AssistantPolling, reason: &str) -> String {
+pub fn not_working_text(polling: &AssistantPolling, reason: &str) -> String {
     format!(
         "[Podium] The routine check of {} is not working: {FAILURES_BEFORE_NOTICE} sweeps in a \
          row failed ({reason}), so nothing is being checked. Tell the user once, following \
@@ -829,8 +829,9 @@ mod tests {
             interval_minutes: 10,
             slack: true,
             teams: false,
+            scope: Default::default(),
         };
-        let text = not_working_text(polling, FAIL_START);
+        let text = not_working_text(&polling, FAIL_START);
         assert!(text.starts_with("[Podium] The routine check of Slack is not working"));
         assert!(text.contains(FAIL_START), "{text}");
         assert_eq!(text.lines().count(), 1);

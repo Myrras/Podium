@@ -20,6 +20,7 @@ import { useAssistantStore } from "../state/assistantStore";
 import { useIssueStore } from "../state/issueStore";
 import { useLayoutStore } from "../state/layoutStore";
 import { AUTONOMY_LABELS } from "./AssistantPane";
+import { formatScopeLines, parseScopeLines } from "../lib/sweepScope";
 import { isWindows } from "../lib/platform";
 import { isSubagentLive } from "../lib/subagents";
 import {
@@ -48,6 +49,7 @@ import type {
   BackendSettingsDto,
   McpClientInfo,
   MergeMode,
+  SweepScopeEntry,
 } from "../ipc/types";
 import { toastSuccess, toastError } from "../state/toastStore";
 import { playNotifySound } from "../lib/notify";
@@ -313,6 +315,50 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
   );
 }
 
+/** One scope list as a textarea: "id label" per line, saved on blur. */
+function ScopeField({
+  id,
+  label,
+  disabled,
+  entries,
+  onSave,
+}: {
+  id: string;
+  label: string;
+  disabled: boolean;
+  entries: SweepScopeEntry[];
+  onSave: (entries: SweepScopeEntry[]) => void;
+}) {
+  const stored = formatScopeLines(entries);
+  const [draft, setDraft] = useState(stored);
+  // Follow the stored value when it changes from outside (load, rollback).
+  const [seen, setSeen] = useState(stored);
+  if (seen !== stored) {
+    setSeen(stored);
+    setDraft(stored);
+  }
+  return (
+    <div className={styles.field}>
+      <label htmlFor={id}>{label}</label>
+      <textarea
+        id={id}
+        rows={3}
+        disabled={disabled}
+        value={draft}
+        placeholder="C0123ABC #general"
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => {
+          const parsed = parseScopeLines(draft);
+          if (formatScopeLines(parsed) !== stored) onSave(parsed);
+        }}
+      />
+      <small className={styles.rowHelp}>
+        One per line: the id, then an optional name. Empty = look at everything.
+      </small>
+    </div>
+  );
+}
+
 /**
  * Assistant tab: the same autonomy setting the chat panel's header exposes
  * (both mirror the one persisted value), desktop notifications, and the
@@ -414,12 +460,45 @@ function AssistantTab() {
             void setPolling({ ...polling, slack: enabled })
           }
         />
+        <ScopeField
+          id="scope-slack-channels"
+          label="Only these Slack channels"
+          disabled={!polling.slack}
+          entries={polling.scope.slackChannels}
+          onSave={(slackChannels) =>
+            void setPolling({
+              ...polling,
+              scope: { ...polling.scope, slackChannels },
+            })
+          }
+        />
+        <ScopeField
+          id="scope-slack-people"
+          label="Only these Slack people"
+          disabled={!polling.slack}
+          entries={polling.scope.slackPeople}
+          onSave={(slackPeople) =>
+            void setPolling({
+              ...polling,
+              scope: { ...polling.scope, slackPeople },
+            })
+          }
+        />
         <SettingToggle
           label="Teams"
           help="Check your Teams messages for things that need you."
           value={polling.teams}
           onChange={(enabled) =>
             void setPolling({ ...polling, teams: enabled })
+          }
+        />
+        <ScopeField
+          id="scope-teams"
+          label="Only these Teams chats or people"
+          disabled={!polling.teams}
+          entries={polling.scope.teams}
+          onSave={(teams) =>
+            void setPolling({ ...polling, scope: { ...polling.scope, teams } })
           }
         />
       </section>

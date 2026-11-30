@@ -161,7 +161,7 @@ impl Watcher {
         };
         let weak = self.weak.clone();
         tokio::spawn(async move {
-            let outcome = sweep.run(&poll_prompt(polling, Utc::now())).await;
+            let outcome = sweep.run(&poll_prompt(&polling, Utc::now())).await;
             let not_working = matches!(outcome, SweepOutcome::NotWorking(_));
             let mut delivered = false;
             if let Some(orchestrator) = weak.upgrade() {
@@ -184,7 +184,7 @@ impl Watcher {
                         // A check that keeps failing looks exactly like a
                         // quiet one, so it is raised once, in the chat.
                         SweepOutcome::NotWorking(reason) => {
-                            let text = crate::sweep::not_working_text(polling_now, reason);
+                            let text = crate::sweep::not_working_text(&polling_now, reason);
                             orchestrator.assistant_poll(text).await;
                             delivered = true;
                         }

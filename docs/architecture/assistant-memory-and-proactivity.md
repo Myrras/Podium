@@ -144,7 +144,16 @@ app-data dir is invisible to it. Such a sweep has no Slack/Teams tools: the
 prompt asks it to name the unreachable source in one plain line instead of
 JSON, which is an unreadable answer and so a failed sweep (see below). Slack and Teams need no integration: the session inherits the user's own
 user-scope MCP servers (`--strict-mcp-config` deliberately not passed, or
-they would be hidden), so this is `poll_prompt` wording plus a timer. That
+they would be hidden), so this is `poll_prompt` wording plus a timer.
+`assistant.sweepScope` (`SweepScope`: `slackChannels`, `slackPeople`, `teams`,
+each a list of `{ id, label? }`) limits the sweep: for each enabled source with
+a non-empty list, `poll_prompt` adds a sentence to look only at those channels
+and people and ignore the rest. Empty lists, blank ids and lists of a disabled
+source add nothing, so the default prompt is unchanged. A listed message item
+that falls outside a narrowed scope is not reported by the next sweep, so it
+leaves like any other (see the reconcile below). The scope is a wording limit,
+not an access control: the session still holds the user's full Slack/Teams
+access. That session
 also loads the user's own `podium mcp-bridge` server (the agents' route:
 spawn/stop/remove agents, ungated), whose input here is untrusted
 Slack/Teams text — so the whole `podium` server is denied: the

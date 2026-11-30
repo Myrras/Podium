@@ -20,6 +20,7 @@ when it merges.
 - Settings > Assistant > Desktop notifications: notify when an agent asks a question, crashed or is ready to review. Messages never notify.
 - The assistant's bot reads through letters while it checks Slack and Teams.
 - Floor mode: keep agents in view; edge beacons show focused agents that are off screen.
+- The routine Slack/Teams check can be limited to specific channels and people (Settings → External polling).
 
 ### Changed
 

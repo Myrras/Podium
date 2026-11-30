@@ -132,6 +132,11 @@ const invoke = vi.fn((cmd: string, args?: unknown) => {
         intervalMinutes: 10,
         slack: true,
         teams: true,
+        scope: {
+          slackChannels: [],
+          slackPeople: [{ id: "U0456DEF", label: "Dana" }],
+          teams: [],
+        },
       });
     case "assistant_polling_set":
       return Promise.resolve(args);
@@ -362,6 +367,12 @@ describe("SettingsModal — Agents tab", () => {
   });
 });
 
+const SCOPE = {
+  slackChannels: [],
+  slackPeople: [{ id: "U0456DEF", label: "Dana" }],
+  teams: [],
+};
+
 describe("SettingsModal — Assistant tab", () => {
   beforeEach(() => {
     invoke.mockClear();
@@ -407,6 +418,7 @@ describe("SettingsModal — Assistant tab", () => {
         intervalMinutes: 30,
         slack: true,
         teams: true,
+        scope: SCOPE,
       }),
     );
 
@@ -418,6 +430,7 @@ describe("SettingsModal — Assistant tab", () => {
         intervalMinutes: 30,
         slack: false,
         teams: true,
+        scope: SCOPE,
       }),
     );
 
@@ -429,6 +442,40 @@ describe("SettingsModal — Assistant tab", () => {
         intervalMinutes: 30,
         slack: false,
         teams: false,
+        scope: SCOPE,
+      }),
+    );
+  });
+
+  it("renders the stored scope as lines and saves edits on blur", async () => {
+    render(<SettingsModal open onClose={() => undefined} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
+
+    const people = await screen.findByLabelText("Only these Slack people");
+    await waitFor(() => expect(people).toHaveValue("U0456DEF Dana"));
+
+    const channels = screen.getByLabelText("Only these Slack channels");
+    fireEvent.change(channels, {
+      target: { value: "C0123ABC #general\n\n  C0999XYZ  " },
+    });
+    expect(invoke).not.toHaveBeenCalledWith(
+      "assistant_polling_set",
+      expect.anything(),
+    );
+    fireEvent.blur(channels);
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("assistant_polling_set", {
+        intervalMinutes: 10,
+        slack: true,
+        teams: true,
+        scope: {
+          slackChannels: [
+            { id: "C0123ABC", label: "#general" },
+            { id: "C0999XYZ" },
+          ],
+          slackPeople: [{ id: "U0456DEF", label: "Dana" }],
+          teams: [],
+        },
       }),
     );
   });

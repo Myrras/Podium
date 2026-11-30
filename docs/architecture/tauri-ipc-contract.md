@@ -157,7 +157,7 @@ maps camelCase JS argument keys to the snake_case Rust parameters.
 | `assistant_proactivity_get` | –                                       | `boolean`         |
 | `assistant_proactivity_set` | `{ enabled }`                           | `boolean`         |
 | `assistant_polling_get` | –                                           | `AssistantPolling` |
-| `assistant_polling_set` | `{ intervalMinutes, slack, teams }` (0 = off) | `AssistantPolling` |
+| `assistant_polling_set` | `{ intervalMinutes, slack, teams, scope }` (0 = off) | `AssistantPolling` |
 | `assistant_resolve_proposal` | `{ id, approved }`                     | – (outcome streams as `assistant:event`) |
 | `assistant_queue_edit`  | `{ id, text }`                              | –                 |
 | `assistant_queue_send_now` | `{ id }` (waiting user message)          | –                 |

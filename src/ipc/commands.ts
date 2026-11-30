@@ -27,6 +27,7 @@ import type {
   MergeMode,
   NewProcess,
   PollingSettings,
+  SweepScope,
   OutputActivity,
   ProcessId,
   ProcessInfo,
@@ -780,8 +781,14 @@ export function assistantPollingSet(
   intervalMinutes: number,
   slack: boolean,
   teams: boolean,
+  scope: SweepScope,
 ): Promise<PollingSettings> {
-  return invoke("assistant_polling_set", { intervalMinutes, slack, teams });
+  return invoke("assistant_polling_set", {
+    intervalMinutes,
+    slack,
+    teams,
+    scope,
+  });
 }
 
 /**

@@ -127,6 +127,7 @@ button.ghost:hover:not(:disabled) {
 }
 
 input,
+textarea,
 select {
   font-family: inherit;
   font-size: var(--fs-md);
@@ -143,6 +144,7 @@ select {
 }
 
 input:focus,
+textarea:focus,
 select:focus {
   outline: none;
   border-color: var(--accent);
