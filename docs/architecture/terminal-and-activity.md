@@ -13,6 +13,12 @@ double-mounts and keeps scrollback across tab switches. The registry owns
 attach/re-attach (including the `lagged` recovery) and re-themes live
 terminals on theme change.
 
+It also wires the **clipboard** (`src/lib/terminalClipboard.ts`): an OSC 52
+handler, which is how TUIs with mouse tracking (Claude Code included) copy
+their own selection. xterm drops OSC 52 without one. Clipboard *reads* (`?`)
+are refused. Off macOS, Ctrl+Shift+C (or Ctrl+C while text is selected)
+copies the xterm selection instead of sending `^C`.
+
 ## Activity
 
 `agentActivityStore`'s monitor derives each running process's state once a

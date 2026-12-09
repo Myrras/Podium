@@ -10,6 +10,13 @@ when it merges.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Copying from a running agent works again.** Text Claude Code copies from
+  its own selection (via OSC 52) now reaches the clipboard, and on Windows
+  `Ctrl+Shift+C` — or `Ctrl+C` while text is selected — copies a terminal
+  selection instead of sending `^C`.
+
 ## [3.4.1] - 2026-11-26
 
 ### Fixed
