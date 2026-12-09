@@ -520,6 +520,8 @@ last) line, so a multi-line draft still navigates normally.
   message.
 - **⌘/Ctrl+click** a spawn button to pick the adapter instead of using the
   default.
+- **Click** a link in a terminal (an agent's links, or any URL in the output)
+  to open it in your default browser. Only `http`/`https` links open.
 - **Drag** the project header grip to reorder projects.
 - **Drag** the divider beside the sidebar or the assistant to resize it —
   both widths persist.

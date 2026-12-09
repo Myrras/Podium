@@ -13,6 +13,13 @@ double-mounts and keeps scrollback across tab switches. The registry owns
 attach/re-attach (including the `lagged` recovery) and re-themes live
 terminals on theme change.
 
+Links (`src/lib/terminalLinks.ts`): OSC 8 hyperlinks (Claude Code emits
+them) go through a custom `linkHandler`, plain URLs through
+`@xterm/addon-web-links`, both to `openExternalLink`. xterm's default OSC 8
+handler uses `confirm()` + `window.open()`, which Tauri's webview ignores.
+Only `http(s)` is opened, so terminal output can't launch `file:` or custom
+schemes.
+
 ## Activity
 
 `agentActivityStore`'s monitor derives each running process's state once a

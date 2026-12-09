@@ -10,6 +10,12 @@ when it merges.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Links in terminals open again.** Clicking a link in an agent's output (or
+  any URL in a terminal) opens it in your default browser; it used to do
+  nothing. Only `http`/`https` links are opened.
+
 ## [3.4.1] - 2026-11-26
 
 ### Fixed
