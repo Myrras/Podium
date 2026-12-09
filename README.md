@@ -494,6 +494,11 @@ Podium leans on direct manipulation, so a fair amount is not signposted.
 | `⌘Enter` / `Ctrl+Enter`     | New agent dialog     | Start the agent, also from the prompt field                       |
 | `Enter` / `Escape`         | any inline field     | Commit / cancel a rename, tag, to-do or title edit                |
 | `F5`, `⌘R` / `Ctrl+R`      | anywhere             | Deliberately swallowed — a reload would take your agents with it  |
+| `Ctrl+Shift+C`, `Ctrl+C`   | terminal (Win/Linux) | Copy the selection; `Ctrl+C` only copies while text is selected, else it still interrupts |
+
+Text a program copies itself — Claude Code's own mouse selection, `tmux`,
+`vim` with OSC 52 — lands on your clipboard too. Programs can write the
+clipboard this way but never read it.
 
 Arrow-key recall only fires when the caret is on the composer's first (or
 last) line, so a multi-line draft still navigates normally.

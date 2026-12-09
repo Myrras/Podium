@@ -25,7 +25,13 @@ import {
 } from "../ipc/commands";
 import type { ProcessId, TermEvent } from "../ipc/types";
 import { logWarning } from "./log";
+import { isMac } from "./platform";
 import { setSelectedText } from "./selection";
+import {
+  decodeOsc52,
+  isCopyShortcut,
+  writeClipboard,
+} from "./terminalClipboard";
 import { isGlassTheme } from "./terminalTheme";
 import { base64ToBytes, encodeInput } from "./termProtocol";
 
@@ -92,6 +98,31 @@ function attach(processId: ProcessId): void {
   });
 }
 
+/**
+ * Wire clipboard support into a terminal (see `terminalClipboard`): OSC 52
+ * writes from the program — how TUIs with mouse tracking, like Claude Code,
+ * copy their own selection — and Ctrl+(Shift+)C for xterm's selection
+ * outside macOS.
+ */
+function installClipboard(terminal: Terminal): void {
+  const onError = (message: string) => logWarning("terminal copy", message);
+  terminal.parser.registerOscHandler(52, (data) => {
+    const text = decodeOsc52(data);
+    if (text !== null) writeClipboard(text, onError);
+    return true; // handled (or refused, for reads) — never echo it
+  });
+  terminal.attachCustomKeyEventHandler((event) => {
+    if (!isCopyShortcut(event, terminal.hasSelection(), isMac)) return true;
+    // Keep the keystroke from the PTY *and* from the browser's own handling.
+    event.preventDefault();
+    if (event.type === "keydown" && terminal.hasSelection()) {
+      writeClipboard(terminal.getSelection(), onError);
+      terminal.clearSelection();
+    }
+    return false;
+  });
+}
+
 /** Get (or lazily create + attach) the terminal for a process. */
 export function acquireTerminal(
   processId: ProcessId,
@@ -114,6 +145,7 @@ export function acquireTerminal(
   // A terminal renders to a canvas, so its selection never reaches the
   // document — push it to the assistant's context tracker by hand.
   terminal.onSelectionChange(() => setSelectedText(terminal.getSelection()));
+  installClipboard(terminal);
 
   entries.set(processId, {
     terminal,
