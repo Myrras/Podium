@@ -26,6 +26,7 @@ import {
 import type { ProcessId, TermEvent } from "../ipc/types";
 import { logWarning } from "./log";
 import { setSelectedText } from "./selection";
+import { installLinks } from "./terminalLinks";
 import { isGlassTheme } from "./terminalTheme";
 import { base64ToBytes, encodeInput } from "./termProtocol";
 
@@ -114,6 +115,7 @@ export function acquireTerminal(
   // A terminal renders to a canvas, so its selection never reaches the
   // document — push it to the assistant's context tracker by hand.
   terminal.onSelectionChange(() => setSelectedText(terminal.getSelection()));
+  installLinks(terminal);
 
   entries.set(processId, {
     terminal,
