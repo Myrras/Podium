@@ -23,6 +23,7 @@ import {
   Brain,
   Code,
   Code2,
+  Crosshair,
   Heading1,
   Heading2,
   Heading3,
@@ -146,6 +147,7 @@ export const NextIcon = icon(SkipForward, { size: 13 });
 export const IssueIcon = icon(CircleDot);
 export const PrIcon = icon(GitPullRequest);
 export const BoardIcon = icon(SquareKanban);
+export const CrosshairIcon = icon(Crosshair, { size: 13 });
 export const ZoomOutIcon = icon(ZoomOut, { size: 15 });
 export const ZoomInIcon = icon(ZoomIn, { size: 15 });
 export const FitIcon = icon(Scan, { size: 15 });
