@@ -51,6 +51,7 @@ import {
   Plus,
   Folder,
   FolderOpen,
+  FolderGit2,
   Settings,
   Check,
   X,
@@ -149,6 +150,7 @@ export const ZoomOutIcon = icon(ZoomOut, { size: 15 });
 export const ZoomInIcon = icon(ZoomIn, { size: 15 });
 export const FitIcon = icon(Scan, { size: 15 });
 export const BranchIcon = icon(GitBranch, { size: 13 });
+export const WorktreeIcon = icon(FolderGit2);
 export const ExternalLinkIcon = icon(ExternalLink, { size: 13 });
 export const GripIcon = icon(GripVertical, { size: 14 });
 export const UnassignIcon = icon(UserMinus, { size: 13 });

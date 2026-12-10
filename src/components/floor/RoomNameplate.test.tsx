@@ -1,10 +1,17 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ProjectInfo } from "../../ipc/types";
 import type { RoomModel } from "../../lib/floor/types";
 import { useFloorStore } from "../../state/floorStore";
 import { useLayoutStore } from "../../state/layoutStore";
+import { useWorktreeStore } from "../../state/worktreeStore";
 
 vi.mock("../../lib/terminals", () => ({ newTerminal: vi.fn() }));
 const m = vi.hoisted(() => ({ rooms: [] as unknown[], reads: 0 }));
@@ -59,6 +66,7 @@ beforeEach(() => {
   m.rooms = [a, b];
   useFloorStore.getState().reset();
   useLayoutStore.setState({ floorPositions: {} });
+  useWorktreeStore.setState({ worktreesByProject: {} });
 });
 
 const grip = () =>
@@ -130,6 +138,35 @@ describe("RoomNameplate", () => {
   it("hides the Git board button when issues are off", () => {
     render(<RoomNameplate room={a} />);
     expect(screen.queryByRole("button", { name: /Git board/ })).toBeNull();
+  });
+
+  it("has a worktrees button only with worktrees on and present", () => {
+    const room = {
+      ...a,
+      project: { ...a.project, sections: { worktrees: true } },
+    } as RoomModel;
+    const { rerender } = render(<RoomNameplate room={room} />);
+    const query = () =>
+      screen.queryByRole("button", { name: "Worktrees of Proj a" });
+    expect(query()).toBeNull();
+    act(() =>
+      useWorktreeStore.setState({
+        worktreesByProject: {
+          a: [{ name: "wt-a", path: "/r/a/wt", branch: "b", inUse: false }],
+        },
+      }),
+    );
+    const btn = query() as HTMLButtonElement;
+    expect(btn.dataset.fixture).toBe("a:worktrees");
+    fireEvent.click(btn);
+    expect(useFloorStore.getState().popover).toEqual({
+      projectId: "a",
+      kind: "worktrees",
+      itemId: null,
+    });
+    expect(jumpTo).not.toHaveBeenCalled();
+    rerender(<RoomNameplate room={a} />);
+    expect(query()).toBeNull();
   });
 
   it("keeps the full name on hover, also when ellipsised", () => {
