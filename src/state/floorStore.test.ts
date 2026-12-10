@@ -2,10 +2,15 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useAssistantStore } from "./assistantStore";
 import { useFloorStore } from "./floorStore";
+import { useProcessStore } from "./processStore";
 
 const popover = { projectId: "proj-1", kind: "todos", itemId: null } as const;
 
-beforeEach(() => useFloorStore.getState().reset());
+beforeEach(() => {
+  useFloorStore.getState().reset();
+  useFloorStore.setState({ focused: [] });
+  useProcessStore.setState({ processes: [] } as never);
+});
 
 describe("floorStore", () => {
   it("openTerminal tells the assistant the agent was opened", () => {
@@ -121,5 +126,30 @@ describe("floorStore", () => {
       fitted: false,
       moved: false,
     });
+  });
+});
+
+describe("focus", () => {
+  it("toggles in order and unfocuses", () => {
+    const s = useFloorStore.getState();
+    s.toggleFocus("a");
+    s.toggleFocus("b");
+    expect(useFloorStore.getState().focused).toEqual(["a", "b"]);
+    s.toggleFocus("a");
+    expect(useFloorStore.getState().focused).toEqual(["b"]);
+    s.unfocus("b");
+    s.unfocus("zzz");
+    expect(useFloorStore.getState().focused).toEqual([]);
+  });
+
+  it("survives reset and drops processes that disappear", () => {
+    useProcessStore.setState({
+      processes: [{ id: "a" }, { id: "b" }],
+    } as never);
+    useFloorStore.setState({ focused: ["a", "b"] });
+    useFloorStore.getState().reset();
+    expect(useFloorStore.getState().focused).toEqual(["a", "b"]);
+    useProcessStore.setState({ processes: [{ id: "b" }] } as never);
+    expect(useFloorStore.getState().focused).toEqual(["b"]);
   });
 });

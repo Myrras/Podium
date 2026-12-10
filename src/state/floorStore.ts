@@ -3,6 +3,7 @@
 import { create } from "zustand";
 
 import type { ProcessId, ProjectId } from "../ipc/types";
+import { useProcessStore } from "./processStore";
 import type {
   AgentModalRequest,
   Camera,
@@ -34,6 +35,8 @@ interface FloorData {
   fitted: boolean;
   /** A pan, zoom or jump set the camera since the last reset; the first fit then stays away. */
   moved: boolean;
+  /** Agents kept in view, in focus order. In memory only: ProcessIds change every run. */
+  focused: ProcessId[];
 }
 
 export interface FloorState extends FloorData {
@@ -55,6 +58,9 @@ export interface FloorState extends FloorData {
   openTerminal: (id: ProcessId) => void;
   closeTerminal: () => void;
   setHoverDesk: (id: ProcessId | null) => void;
+  /** Add to the focused agents, or remove when already there. */
+  toggleFocus: (id: ProcessId) => void;
+  unfocus: (id: ProcessId) => void;
   setAgentModal: (request: AgentModalRequest | null) => void;
   setScratchpadAgentModal: (
     request: ScratchpadAgentModalRequest | null,
@@ -76,6 +82,7 @@ const initial = (): FloorData => ({
   scratchpadAgentModal: null,
   fitted: false,
   moved: false,
+  focused: [],
 });
 
 export const useFloorStore = create<FloorState>((set) => ({
@@ -106,8 +113,23 @@ export const useFloorStore = create<FloorState>((set) => ({
   },
   closeTerminal: () => set({ terminalId: null }),
   setHoverDesk: (hoverDesk) => set({ hoverDesk }),
+  toggleFocus: (id) =>
+    set((s) => ({
+      focused: s.focused.includes(id)
+        ? s.focused.filter((f) => f !== id)
+        : [...s.focused, id],
+    })),
+  unfocus: (id) => set((s) => ({ focused: s.focused.filter((f) => f !== id) })),
   setAgentModal: (agentModal) => set({ agentModal }),
   setScratchpadAgentModal: (scratchpadAgentModal) =>
     set({ scratchpadAgentModal }),
-  reset: () => set(initial()),
+  // Focus outlives a visit to the Floor (Floor resets on unmount).
+  reset: () => set((s) => ({ ...initial(), focused: s.focused })),
 }));
+
+// A process that disappears drops out of the focus list.
+useProcessStore.subscribe((state) => {
+  const { focused } = useFloorStore.getState();
+  const kept = focused.filter((id) => state.processes.some((p) => p.id === id));
+  if (kept.length !== focused.length) useFloorStore.setState({ focused: kept });
+});

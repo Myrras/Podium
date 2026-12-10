@@ -17,6 +17,7 @@ import { FloorTerminalModal } from "./FloorTerminalModal";
 import { FloorWaypoints } from "./FloorWaypoints";
 import { FrontDesk } from "./FrontDesk";
 import { FrontDeskPopovers } from "./FrontDeskPopovers";
+import { FocusBeacons } from "./FocusBeacons";
 import styles from "./Floor.module.css";
 
 export function Floor() {
@@ -44,6 +45,7 @@ export function Floor() {
           onOpenChat={() => toggleDesk("chat")}
           onOpenList={() => toggleDesk("list")}
         />
+        <FocusBeacons />
       </div>
       <FloorStatusBar />
       <FloorPopovers />

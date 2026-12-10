@@ -111,6 +111,10 @@ Settings > General > Appearance > View.
 - **Waypoints.** A room that needs you while out of view gets a marker on the edge
   of the map with an amber **?** (waiting agents) or red **!** (crashed) count;
   click it to fly there. Counts also show in the header, the chips and nameplates.
+- **Focus.** Keep agents in view with the target button on a desk (shows on
+  hover) or F. A focused agent whose desk is off screen gets a beacon on the
+  edge of the map: hover it for its project, to-do, worktree and last output
+  lines, click it to fly to the desk, Shift + click to open its terminal.
 - **Status bar.** A hint, the room's counts while one room is in view, or the
   details of the hovered or selected agent.
 

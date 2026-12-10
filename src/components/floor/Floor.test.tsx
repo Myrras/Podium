@@ -25,6 +25,7 @@ vi.mock("./FrontDesk", () => ({
 }));
 // The real one closes without the real desk's anchors.
 vi.mock("./FrontDeskPopovers", () => ({ FrontDeskPopovers: () => null }));
+vi.mock("./FocusBeacons", () => ({ FocusBeacons: () => null }));
 
 import { useFloorStore } from "../../state/floorStore";
 import { useIssueStore } from "../../state/issueStore";

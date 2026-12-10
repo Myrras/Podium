@@ -36,6 +36,9 @@ const proc = (over: Partial<ProcessInfo> = {}): ProcessInfo => ({
   ...over,
 });
 
+// The desk itself, not its focus button.
+const DESK = { name: /^(?!Keep |Stop keeping )/ };
+
 const seed = (patch: Partial<typeof UNTRACKED_ACTIVITY>) =>
   useAgentActivityStore.setState({
     details: { p1: { ...UNTRACKED_ACTIVITY, ...patch } },
@@ -45,6 +48,7 @@ beforeEach(() => {
   useAgentActivityStore.setState({ details: {}, activity: {} } as never);
   useAssistantStore.setState({ responses: [] });
   useFloorStore.getState().reset();
+  useFloorStore.setState({ focused: [] });
   useProcessStore.setState({ activeProcessId: null } as never);
 });
 
@@ -66,11 +70,11 @@ describe("Desk", () => {
   it("flags only a working desk so other animations pause", () => {
     seed({ activity: "working" });
     const a = render(<Desk process={proc()} />);
-    expect(a.getByRole("button")).toHaveAttribute("data-working");
+    expect(a.getByRole("button", DESK)).toHaveAttribute("data-working");
     a.unmount();
     seed({ activity: "waiting" });
     const b = render(<Desk process={proc()} />);
-    expect(b.getByRole("button")).not.toHaveAttribute("data-working");
+    expect(b.getByRole("button", DESK)).not.toHaveAttribute("data-working");
   });
 
   it("dims mini bots on an idle desk, not on a working one", () => {
@@ -150,7 +154,7 @@ describe("Desk", () => {
       proc({ kind: { kind: "terminal" }, status: status as never });
     const a = render(<Desk process={term({ state: "notStarted" })} />);
     expect(a.getByText("stopped")).toBeTruthy();
-    expect(a.getByRole("button")).toHaveAttribute("data-stopped");
+    expect(a.getByRole("button", DESK)).toHaveAttribute("data-stopped");
     a.unmount();
     const b = render(
       <Desk process={term({ state: "exited", code: 1, crashed: true })} />,
@@ -159,13 +163,13 @@ describe("Desk", () => {
     b.unmount();
     const c = render(<Desk process={term(proc().status)} />);
     expect(c.getByText("terminal")).toBeTruthy();
-    expect(c.getByRole("button")).not.toHaveAttribute("data-stopped");
+    expect(c.getByRole("button", DESK)).not.toHaveAttribute("data-stopped");
     expect(c.container.textContent).not.toContain("!");
   });
 
   it("opens one process menu on right-click and keeps left click opening", () => {
     render(<Desk process={proc()} />);
-    const btn = screen.getByRole("button", { name: /Fix login/ });
+    const btn = screen.getByRole("button", { name: /^Fix login,/ });
     const ev = fireEvent.contextMenu(btn, { clientX: 10, clientY: 20 });
     expect(ev).toBe(false);
     expect(screen.getByText("Mock item")).toBeTruthy();
@@ -178,7 +182,7 @@ describe("Desk", () => {
   it("pins and opens on click, reports hover, marks the active desk", () => {
     useProcessStore.setState({ activeProcessId: "p1" } as never);
     render(<Desk process={proc()} />);
-    const btn = screen.getByRole("button");
+    const btn = screen.getByRole("button", DESK);
     expect(btn.dataset.active).toBe("true");
     fireEvent.mouseEnter(btn);
     expect(useFloorStore.getState().hoverDesk).toBe("p1");
@@ -198,7 +202,7 @@ describe("Desk", () => {
       shells: 1,
     });
     const a = render(<Desk process={proc({ name: "harbor-api" })} />);
-    expect(a.getByRole("button")).toHaveAttribute(
+    expect(a.getByRole("button", DESK)).toHaveAttribute(
       "title",
       "harbor-api, working 4m",
     );
@@ -210,7 +214,10 @@ describe("Desk", () => {
         process={proc({ name: "shell", kind: { kind: "terminal" } as never })}
       />,
     );
-    expect(t.getByRole("button")).toHaveAttribute("title", "shell, terminal");
+    expect(t.getByRole("button", DESK)).toHaveAttribute(
+      "title",
+      "shell, terminal",
+    );
     t.unmount();
     const s2 = render(
       <Desk
@@ -221,7 +228,47 @@ describe("Desk", () => {
         })}
       />,
     );
-    expect(s2.getByRole("button")).toHaveAttribute("title", "build, stopped");
+    expect(s2.getByRole("button", DESK)).toHaveAttribute(
+      "title",
+      "build, stopped",
+    );
+  });
+
+  it("keeps an agent in view from its button without opening the desk", () => {
+    render(<Desk process={proc()} />);
+    const btn = screen.getByRole("button", { name: "Keep Fix login in view" });
+    expect(btn.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(btn);
+    expect(useFloorStore.getState().focused).toEqual(["p1"]);
+    expect(useFloorStore.getState().terminalId).toBeNull();
+    const on = screen.getByRole("button", {
+      name: "Stop keeping Fix login in view",
+    });
+    expect(on.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(on);
+    expect(useFloorStore.getState().focused).toEqual([]);
+  });
+
+  it("toggles focus with F on a hovered desk, but not while typing", () => {
+    render(
+      <>
+        <input aria-label="field" />
+        <Desk process={proc()} />
+      </>,
+    );
+    fireEvent.keyDown(window, { key: "f" });
+    expect(useFloorStore.getState().focused).toEqual([]);
+    const desk = screen.getByRole("button", { name: /^Fix login,/ });
+    desk.focus();
+    fireEvent.keyDown(desk, { key: "f" });
+    expect(useFloorStore.getState().focused).toEqual(["p1"]);
+    fireEvent.keyDown(screen.getByLabelText("field"), { key: "f" });
+    expect(useFloorStore.getState().focused).toEqual(["p1"]);
+  });
+
+  it("has no focus button on a terminal", () => {
+    render(<Desk process={proc({ kind: { kind: "terminal" } as never })} />);
+    expect(screen.queryByRole("button", { name: /in view/ })).toBeNull();
   });
 
   const file = (state: string, reason: string) =>
