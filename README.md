@@ -68,6 +68,8 @@ Settings > General > Appearance > View.
   stand in front of the desk as mini bots, grey unless the agent is working;
   background shells are monitors behind it (three each, then +N). Terminals are
   desks with a monitor and no bot, grey and labelled "stopped" once they end.
+  Desks run oldest to newest; drag an agent's desk onto another in the same
+  room to reorder them (saved until Podium restarts).
   The pinned desk has no lasting outline. Zoomed far out, labels hide. Right-click
   a desk for Open, Stop, Resume and the like; items that stop or remove
   something (Stop, Close terminal, Close agent) ask for confirmation inside the menu.
@@ -94,8 +96,10 @@ Settings > General > Appearance > View.
   **Next: _name_** steps through waiting agents. There are no answer buttons: type the answer.
 - **Nameplate.** **+** starts an agent: with the assistant on and its panel open
   it adds the project as assistant context, otherwise (or with Cmd/Ctrl held) it opens the New
-  agent screen. The board icon opens the Git board and the terminal icon a new terminal, opened in the modal. **⋯** is the project menu:
-  rename, colour, worktrees, Git board (a modal over the floor; Esc or a click beside it closes it), Reload podium.yml, Remove project. **Add project...** is
+  agent screen. The board icon opens the Git board and the terminal icon a new terminal, opened in the modal. With
+  worktrees, a **Worktrees** button lists them; each row has icons to open its
+  agent, open a terminal, run a command in the worktree, and remove it. **⋯** is the project menu:
+  rename, colour, Git board (a modal over the floor; Esc or a click beside it closes it), Reload podium.yml, Remove project. **Add project...** is
   the last chip in the header.
 - **Waypoints.** A room that needs you while out of view gets a marker on the edge
   of the map with an amber **?** (waiting agents) or red **!** (crashed) count;

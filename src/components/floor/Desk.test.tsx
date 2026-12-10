@@ -31,6 +31,7 @@ const proc = (over: Partial<ProcessInfo> = {}): ProcessInfo => ({
   worktree: null,
   color: "#58a6ff",
   viewing: false,
+  seq: 0,
   ...over,
 });
 

@@ -233,6 +233,7 @@ impl ManagedProcess {
             worktree: crate::process::worktree_name_from_cwd(&self.spec.cwd),
             color: self.spec.color.clone(),
             viewing: self.viewing,
+            seq: self.seq,
             // Filled in by `process_info_in`, which can see the sub-agents.
             subagent: None,
         }
@@ -3205,13 +3206,16 @@ impl Orchestrator {
     /// never in a sidebar; see [`Self::list_subagents`].
     pub fn list_processes(&self, project_id: Option<ProjectId>) -> Vec<ProcessInfo> {
         let inner = self.inner.lock().expect(LOCK_POISONED);
-        inner
+        let mut list: Vec<ProcessInfo> = inner
             .processes
             .iter()
             .filter(|(id, _)| !inner.subagents.contains(id))
             .filter(|(_, p)| project_id.is_none_or(|pid| p.project_id == pid))
             .map(|(id, p)| p.info(*id))
-            .collect()
+            .collect();
+        // The map is unordered: list oldest first, so every view agrees.
+        list.sort_by_key(|p| p.seq);
+        list
     }
 
     /// The Git board (issues + PRs/MRs, all-time PR/MR counts) of the repo
@@ -6066,6 +6070,21 @@ mod tests {
         assert_eq!(info.name, "Shop");
         assert_eq!(info.color.as_deref(), Some("#e5484d"));
         assert!(!info.sections.todos);
+    }
+
+    #[tokio::test]
+    async fn list_processes_is_oldest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let orch = Orchestrator::new();
+        let project_id = orch.open_project(dir.path().to_path_buf()).await.unwrap();
+        let mut added = Vec::new();
+        for _ in 0..8 {
+            let spec = spec_of(ProcessKind::Terminal, dir.path());
+            added.push(orch.add_process(project_id, spec).await.unwrap());
+        }
+        let listed = orch.list_processes(Some(project_id));
+        assert_eq!(listed.iter().map(|p| p.id).collect::<Vec<_>>(), added);
+        assert!(listed.windows(2).all(|w| w[0].seq < w[1].seq));
     }
 
     #[tokio::test]

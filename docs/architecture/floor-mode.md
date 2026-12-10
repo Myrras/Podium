@@ -1,7 +1,8 @@
 # Floor mode
 
 An alternative to the sidebar and work area: a map with a room per project and
-a desk per agent. Frontend only; no Rust or IPC change. UI in
+a desk per agent. Frontend only, except `ProcessInfo.seq` (creation order,
+kept across a process restart) and `list_processes` sorted by it. UI in
 `src/components/floor/`, pure logic in `src/lib/floor/`.
 
 ## Mode and entry
@@ -17,8 +18,10 @@ subscription stays mounted in App. `Floor` calls `floorStore.reset()` on unmount
 
 - `layoutStore` (persisted): `floorPositions` (`project.root` → `[x, y]`),
   `setFloorPosition`, `setFloorPositions` (several, one write),
-  `resetFloorPositions`; `forgetProject(root)` drops the
-  position too.
+  `resetFloorPositions`; `floorDeskOrder` (`project.root` → agent ids, as
+  dragged) and `setFloorDeskOrder`; `forgetProject(root)` drops the
+  position and desk order too. Process ids are new after an app restart, so a
+  saved desk order then matches nothing and desks fall back to oldest first.
 - `floorStore` (memory): `camera {x,y,z}`, `animate`, `viewport`, `focus`
   (`"all"` | project id | `null` after a manual pan or zoom), `popover`,
   `terminalId`, `hoverDesk`, `agentModal`, `scratchpadAgentModal`, `fitted`
@@ -43,12 +46,15 @@ subscription stays mounted in App. `Floor` calls `floorStore.reset()` on unmount
   `useFloorData` (loads to-dos, scratchpads and worktrees once per added project and
   enabled section, forgetting removed projects, and writes back changed room
   positions in one `setFloorPositions`; only `FloorMap` calls it).
-  `getRooms` caches by input (projects, processes, positions, desk states), so
+  `orderDesks` sorts a room's desks by `seq` (oldest first), with the ids of
+  `floorDeskOrder` first in that order, so a new agent lands last; bot
+  variants follow `seq`, so a drag never changes a bot's look.
+  `getRooms` caches by input (projects, processes, positions, desk order, desk states), so
   the layout runs once per change for every caller; an unchanged room keeps its
   object so `memo(Room)` skips it. The desk states are mapped once per
   processes or activity object, not per subscriber. `useRooms` is
   `useSyncExternalStore` over `subscribeRooms`, which skips layout-store
-  changes that leave `floorPositions` alone.
+  changes that leave `floorPositions` and `floorDeskOrder` alone.
   `grown` tracks which rooms grew at the latest size change, for `layoutRooms`.
 - `camera.ts`: `jumpTo("all" | projectId)` (animated), `zoomBy`, `showAgent`.
 - `startAgent.ts`: `startAgentIn` for the nameplate +.
@@ -58,8 +64,11 @@ subscription stays mounted in App. `Floor` calls `floorStore.reset()` on unmount
   on `MenuItem` (`ContextMenu.tsx`) and ask inside the menu. `openProcess` (pin
   and open the modal) and `todoAgentAction` (Open the agent / Start agent) are
   the one way to do those; desks, Next and the to-do popover footer use them.
-  The project menu shares worktree removal (`src/lib/worktrees.ts`) and the
-  rename rule (`src/lib/projectName.ts`) with the sidebar.
+  `WorktreesPopover.tsx` shares worktree removal (`src/lib/worktrees.ts`) and
+  the project menu the rename rule (`src/lib/projectName.ts`) with the sidebar.
+  The `worktrees` fixture kind (the nameplate's Worktrees button) reuses
+  `CommandsFixturePopover` scoped to one worktree (`itemId` = its name; cwd
+  `.podium/worktrees/<wt>`) for its run-a-command view.
 - `terminalCommands.ts` (`useTerminalCommands`) and `terminals.ts` `runCommand`:
   justfile recipes and saved commands, run in a new terminal.
 - `waypoints.ts`: edge markers for rooms that need you and are out of view.
@@ -71,6 +80,10 @@ subscription stays mounted in App. `Floor` calls `floorStore.reset()` on unmount
 
 `Floor` → `FloorHeader`, `FloorMap` + `FloorWaypoints`, then `FloorStatusBar`,
 `FloorPopovers`, `FloorTerminalModal`, `FloorBoardModal`, `FloorAgentModals`. `FloorMap` → `Room` → `RoomNameplate`, `RoomWall`, `Desk`.
+`Room` makes its agent desks draggable (native HTML5 drag, `Desk`'s `drag`
+prop): a drop on another desk of the same room takes that desk's place
+(`reorderIds`) and saves the room's order with `setFloorDeskOrder`. Desks are
+buttons, so `FloorMap` never starts a pan on them.
 
 - The Git board (`openBoard`) is `FloorBoardModal`: a portal overlay like the
   terminal modal, with `BoardRefresh` and `GitBoard` in a card sized by

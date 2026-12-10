@@ -1,4 +1,4 @@
-import type { ReactElement } from "react";
+import type { HTMLAttributes, ReactElement } from "react";
 import type { ProcessInfo } from "../../ipc/types";
 import { deskState } from "../../lib/floor/rooms";
 import { formatSince, pillState } from "../../lib/processStatus";
@@ -39,13 +39,15 @@ function Row({
   );
 }
 
-/** `variant`: the agent's bot design, from `RoomModel.variants`. */
+/** `variant`: the agent's bot design, from `RoomModel.variants`; `drag`: the room's drag-to-reorder handlers. */
 export function Desk({
   process,
   variant = 0,
+  drag,
 }: {
   process: ProcessInfo;
   variant?: number;
+  drag?: HTMLAttributes<HTMLButtonElement>;
 }) {
   const act = useProcessActivity(process.id);
   const active = useProcessStore((s) => s.activeProcessId === process.id);
@@ -94,6 +96,7 @@ export function Desk({
         onMouseLeave={hover(null)}
         onFocus={hover(process.id)}
         onBlur={hover(null)}
+        {...drag}
       >
         {!terminal && (
           <Row

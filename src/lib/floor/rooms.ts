@@ -85,17 +85,35 @@ function grown(sizes: { key: string; size: Size }[]): Set<string> {
   return grownKeys;
 }
 
-/** Room model; `state` gives each process's desk state. */
+/**
+ * `list` oldest first, except that the ids in `saved` (a dragged desk order)
+ * come first, in that order. Saved ids no longer there are skipped, so a new
+ * agent lands last.
+ */
+export function orderDesks(
+  list: ProcessInfo[],
+  saved: ProcessId[] = [],
+): ProcessInfo[] {
+  const rank = new Map(saved.map((id, i) => [id, i]));
+  const at = (p: ProcessInfo) => rank.get(p.id) ?? Infinity;
+  // Two unsaved ids give NaN, which falls through to seq.
+  return [...list].sort((a, b) => at(a) - at(b) || a.seq - b.seq);
+}
+
+/** Room model; `state` gives each process's desk state, `order` the dragged desk order per project root. */
 function buildRooms(
   projects: ProjectInfo[],
   processes: ProcessInfo[],
   saved: Record<string, [number, number]>,
+  order: Record<string, ProcessId[]>,
   state: (p: ProcessInfo) => DeskState,
 ): RoomModel[] {
   const parts = projects.map((project) => {
     const own = processes.filter((p) => p.projectId === project.id);
-    const kind = (k: string) => own.filter((p) => p.kind.kind === k);
-    const agents = kind("agent");
+    const kind = (k: string) =>
+      orderDesks(own.filter((p) => p.kind.kind === k));
+    const byAge = kind("agent");
+    const agents = orderDesks(byAge, order[project.root]);
     const terminals = project.sections.terminals ? kind("terminal") : [];
     const services = kind("service");
     const states = agents.map(state);
@@ -120,7 +138,8 @@ function buildRooms(
         states.filter((s) => s === "crashed").length +
         services.filter((s) => state(s) === "crashed").length,
       lit: states.some((s) => s === "working" || s === "needs"),
-      variants: Object.fromEntries(botVariants(agents.map((p) => p.id))),
+      // By age, not desk order: dragging a desk must not change a bot's look.
+      variants: Object.fromEntries(botVariants(byAge.map((p) => p.id))),
     };
   });
   const items = parts.map((r) => ({
@@ -162,6 +181,7 @@ let cache: {
   projects: ProjectInfo[];
   processes: ProcessInfo[];
   saved: Record<string, [number, number]>;
+  order: Record<string, ProcessId[]>;
   states: string;
   rooms: RoomModel[];
 } | null = null;
@@ -170,7 +190,8 @@ let cache: {
 export function getRooms(): RoomModel[] {
   const projects = useProjectStore.getState().projects;
   const processes = useProcessStore.getState().processes;
-  const saved = useLayoutStore.getState().floorPositions;
+  const { floorPositions: saved, floorDeskOrder: order } =
+    useLayoutStore.getState();
   // Activity ticks every second: depend on the desk states only.
   const { list, key } = deskStates(
     processes,
@@ -180,13 +201,14 @@ export function getRooms(): RoomModel[] {
     cache?.projects === projects &&
     cache.processes === processes &&
     cache.saved === saved &&
+    cache.order === order &&
     cache.states === key
   )
     return cache.rooms;
   const byId = new Map(processes.map((p, i) => [p.id, list[i]]));
   const prev = new Map(cache?.rooms.map((r) => [r.project.id, r]));
   // Keep an unchanged room's object, so memo(Room) skips it.
-  const rooms = buildRooms(projects, processes, saved, (p) =>
+  const rooms = buildRooms(projects, processes, saved, order, (p) =>
     byId.get(p.id)!,
   ).map((r) => {
     const old = prev.get(r.project.id);
@@ -199,6 +221,7 @@ export function getRooms(): RoomModel[] {
     projects,
     processes,
     saved,
+    order,
     states: key,
     rooms: same ? cache!.rooms : rooms,
   };
@@ -210,9 +233,13 @@ export const subscribeRooms = (onChange: () => void) => {
   const off = [
     useProjectStore.subscribe(onChange),
     useProcessStore.subscribe(onChange),
-    // The rooms read only floorPositions from the layout store.
+    // The rooms read only floorPositions and floorDeskOrder from the layout store.
     useLayoutStore.subscribe((s, prev) => {
-      if (s.floorPositions !== prev.floorPositions) onChange();
+      if (
+        s.floorPositions !== prev.floorPositions ||
+        s.floorDeskOrder !== prev.floorDeskOrder
+      )
+        onChange();
     }),
     useAgentActivityStore.subscribe(onChange),
   ];

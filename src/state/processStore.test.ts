@@ -32,6 +32,7 @@ function agent(id: string): ProcessInfo {
     worktree: null,
     color: null,
     viewing: false,
+    seq: 0,
   };
 }
 

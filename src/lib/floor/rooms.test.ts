@@ -70,7 +70,7 @@ beforeEach(() => {
   useProjectStore.setState({ projects: [] });
   useProcessStore.setState({ processes: [] });
   useAgentActivityStore.setState({ details: {} });
-  useLayoutStore.setState({ floorPositions: {} });
+  useLayoutStore.setState({ floorPositions: {}, floorDeskOrder: {} });
 });
 
 describe("deskState", () => {
@@ -133,6 +133,44 @@ describe("rooms", () => {
     expect(r2.terminals).toEqual([]);
     expect(r2).toMatchObject({ needs: 0, working: 0, crashed: 0, lit: false });
     expect(r1.rect.x % 40).toBe(0);
+  });
+
+  it("orders desks oldest first, then by the dragged order with new agents last", () => {
+    const withSeq = (id: string, kind: "agent" | "terminal", seq: number) => ({
+      ...proc(id, "p1", kind),
+      seq,
+    });
+    useProjectStore.setState({ projects: [project("p1")] });
+    useProcessStore.setState({
+      processes: [
+        withSeq("a3", "agent", 3),
+        withSeq("t2", "terminal", 5),
+        withSeq("a1", "agent", 1),
+        withSeq("t1", "terminal", 4),
+        withSeq("a2", "agent", 2),
+      ],
+    });
+    const ids = (l: ProcessInfo[]) => l.map((p) => p.id);
+    expect(ids(getRooms()[0].agents)).toEqual(["a1", "a2", "a3"]);
+    expect(ids(getRooms()[0].terminals)).toEqual(["t1", "t2"]);
+    const variants = getRooms()[0].variants;
+
+    // A stale id is skipped; a1 is not in the saved order, so it goes after.
+    act(() =>
+      useLayoutStore
+        .getState()
+        .setFloorDeskOrder("/fake/p1", ["a3", "gone", "a2"]),
+    );
+    expect(ids(getRooms()[0].agents)).toEqual(["a3", "a2", "a1"]);
+    expect(getRooms()[0].variants).toEqual(variants);
+
+    useProcessStore.setState({
+      processes: [
+        ...useProcessStore.getState().processes,
+        withSeq("a4", "agent", 6),
+      ],
+    });
+    expect(ids(getRooms()[0].agents)).toEqual(["a3", "a2", "a1", "a4"]);
   });
 
   it("gives each agent in a room its own bot design", () => {
@@ -371,7 +409,7 @@ describe("desk-state work", () => {
     expect(pillState).toHaveBeenCalledTimes(2);
   });
 
-  it("ignores a layout store change outside floorPositions", () => {
+  it("ignores a layout store change outside floorPositions and floorDeskOrder", () => {
     renderHook(() => useRooms());
     const onChange = vi.fn();
     const off = subscribeRooms(onChange);
@@ -381,6 +419,8 @@ describe("desk-state work", () => {
     expect(pillState).not.toHaveBeenCalled();
     act(() => useLayoutStore.getState().setFloorPosition("/fake/p", [400, 0]));
     expect(onChange).toHaveBeenCalledTimes(1);
+    act(() => useLayoutStore.getState().setFloorDeskOrder("/fake/p", ["a2"]));
+    expect(onChange).toHaveBeenCalledTimes(2);
     off();
   });
 });

@@ -69,6 +69,7 @@ function terminal(
     worktree,
     color: null,
     viewing: false,
+    seq: 0,
   };
 }
 
