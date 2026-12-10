@@ -14,8 +14,14 @@ import { useFloorStore } from "../../state/floorStore";
 import { useProcessStore } from "../../state/processStore";
 import { useProjectStore } from "../../state/projectStore";
 import { useWorktreeStore } from "../../state/worktreeStore";
-import { AgentIcon, DeleteIcon, RunIcon, TerminalIcon } from "../icons";
-import { Popover } from "../Popover";
+import {
+  AgentIcon,
+  DeleteIcon,
+  RestartIcon,
+  RunIcon,
+  TerminalIcon,
+} from "../icons";
+import { Popover, PopoverSlot } from "../Popover";
 import { CommandsFixturePopover } from "./CommandsFixturePopover";
 import menuStyles from "./ProjectMenuPopover.module.css";
 import styles from "./WorktreesPopover.module.css";
@@ -34,7 +40,9 @@ export function WorktreesPopover({
   );
   const worktrees = useWorktreeStore((s) => s.worktreesByProject[projectId]);
   const processes = useProcessStore((s) => s.processes);
+  const refresh = useWorktreeStore((s) => s.refresh);
   const { closePopover, setPopoverItem } = useFloorStore.getState();
+  const [reloading, setReloading] = useState(false);
 
   // The worktree awaiting a "discard changes" answer, and how to give it.
   const [dirty, setDirty] = useState<string | null>(null);
@@ -90,6 +98,15 @@ export function WorktreesPopover({
     setDirty(null);
     if (discard) setRemoving(name);
   };
+  // Same action as the sidebar's refresh; the store handles errors.
+  const reload = async () => {
+    setReloading(true);
+    try {
+      await refresh(projectId);
+    } finally {
+      setReloading(false);
+    }
+  };
   const remove = async (name: string) => {
     if (removing === name) return;
     // A question still open for another worktree is answered "keep".
@@ -116,6 +133,18 @@ export function WorktreesPopover({
       title="Worktrees"
       onClose={closePopover}
     >
+      <PopoverSlot name="header">
+        <button
+          type="button"
+          className="ghost"
+          aria-label="Reload worktrees"
+          title="Reload worktrees"
+          disabled={reloading}
+          onClick={() => void reload()}
+        >
+          <RestartIcon />
+        </button>
+      </PopoverSlot>
       {!worktrees?.length ? (
         <p className={styles.empty}>No worktrees.</p>
       ) : (
