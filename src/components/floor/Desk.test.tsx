@@ -308,9 +308,13 @@ describe("Desk", () => {
 
   it("rings the desk while it is the hovered one", () => {
     const { getByRole } = render(<Desk process={proc()} />);
-    expect(getByRole("button")).not.toHaveAttribute("data-ring");
-    fireEvent.mouseEnter(getByRole("button"));
+    expect(getByRole("button", { name: /^Fix login/ })).not.toHaveAttribute(
+      "data-ring",
+    );
+    fireEvent.mouseEnter(getByRole("button", { name: /^Fix login/ }));
     expect(useFloorStore.getState().hoverDesk).toBe("p1");
-    expect(getByRole("button")).toHaveAttribute("data-ring");
+    expect(getByRole("button", { name: /^Fix login/ })).toHaveAttribute(
+      "data-ring",
+    );
   });
 });
