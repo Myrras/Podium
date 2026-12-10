@@ -9,6 +9,7 @@ import { ProjectMenuPopover } from "./ProjectMenuPopover";
 import { ScratchpadFixturePopover } from "./ScratchpadFixturePopover";
 import { ServicesFixturePopover } from "./ServicesFixturePopover";
 import { TodoFixturePopover } from "./TodoFixturePopover";
+import { WorktreesPopover } from "./WorktreesPopover";
 
 const CONTENT = {
   todos: TodoFixturePopover,
@@ -16,6 +17,7 @@ const CONTENT = {
   services: ServicesFixturePopover,
   commands: CommandsFixturePopover,
   menu: ProjectMenuPopover,
+  worktrees: WorktreesPopover,
 };
 
 export function FloorPopovers() {

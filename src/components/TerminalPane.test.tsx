@@ -43,6 +43,7 @@ function process(id: string, name: string, kind: ProcessKind): ProcessInfo {
     worktree: null,
     color: null,
     viewing: false,
+    seq: 0,
   };
 }
 

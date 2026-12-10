@@ -1,4 +1,4 @@
-/** Persistent layout: sidebar width, collapse state, mode and floor positions. */
+/** Persistent layout: sidebar width, collapse state, mode, floor positions and desk order. */
 
 import { create } from "zustand";
 
@@ -23,6 +23,13 @@ interface LayoutPersisted {
   mode: FloorMode | null;
   /** Room positions on the floor in world px, keyed by project root. */
   floorPositions: Record<string, [number, number]>;
+  /**
+   * Agent desk order per room, keyed by project root, as the user dragged it.
+   * shortcut: process ids are new after an app restart, so the order is lost
+   * then (desks fall back to oldest first); key on something stable (the
+   * agent's session id) if that matters.
+   */
+  floorDeskOrder: Record<string, ProcessId[]>;
 }
 
 const STORAGE_KEY = "podium.layout";
@@ -35,6 +42,7 @@ const DEFAULTS: LayoutPersisted = {
   assistantWidth: 340,
   mode: null,
   floorPositions: {},
+  floorDeskOrder: {},
 };
 
 /** The entries of `raw` that are `[x, y]` pairs of finite numbers. */
@@ -51,6 +59,17 @@ function validPositions(raw: unknown): Record<string, [number, number]> {
     }
   }
   return out;
+}
+
+/** The entries of `raw` that are lists of strings. */
+function validDeskOrder(raw: unknown): Record<string, ProcessId[]> {
+  if (!raw || typeof raw !== "object") return {};
+  return Object.fromEntries(
+    Object.entries(raw).filter(
+      (e): e is [string, ProcessId[]] =>
+        Array.isArray(e[1]) && e[1].every((id) => typeof id === "string"),
+    ),
+  );
 }
 
 function load(): LayoutPersisted {
@@ -80,6 +99,7 @@ function load(): LayoutPersisted {
       mode:
         saved.mode === "project" || saved.mode === "floor" ? saved.mode : null,
       floorPositions: validPositions(saved.floorPositions),
+      floorDeskOrder: validDeskOrder(saved.floorDeskOrder),
     };
   } catch {
     return structuredClone(DEFAULTS);
@@ -104,6 +124,7 @@ function persistable(state: LayoutPersisted): LayoutPersisted {
     assistantWidth: state.assistantWidth,
     mode: state.mode,
     floorPositions: state.floorPositions,
+    floorDeskOrder: state.floorDeskOrder,
   };
 }
 
@@ -209,6 +230,8 @@ export interface LayoutState extends LayoutPersisted {
   setFloorPositions: (positions: Record<string, [number, number]>) => void;
   /** Forget every room position, so all rooms return to their default place. */
   resetFloorPositions: () => void;
+  /** Store a room's agent desk order (persisted). */
+  setFloorDeskOrder: (root: string, ids: ProcessId[]) => void;
   /** Show or hide the assistant chat panel (persisted). */
   setAssistantOpen: (open: boolean) => void;
   /** Resize the assistant chat panel (persisted, clamped). */
@@ -291,13 +314,21 @@ export const useLayoutStore = create<LayoutState>((set, get) => {
       delete collapsedProjects[root];
       const floorPositions = { ...s.floorPositions };
       delete floorPositions[root];
+      const floorDeskOrder = { ...s.floorDeskOrder };
+      delete floorDeskOrder[root];
       persist({
         ...persistable(s),
         collapsedSections,
         collapsedProjects,
         floorPositions,
+        floorDeskOrder,
       });
-      set({ collapsedSections, collapsedProjects, floorPositions });
+      set({
+        collapsedSections,
+        collapsedProjects,
+        floorPositions,
+        floorDeskOrder,
+      });
     },
     setMode: (mode) => {
       persist({ ...persistable(get()), mode });
@@ -316,6 +347,11 @@ export const useLayoutStore = create<LayoutState>((set, get) => {
     resetFloorPositions: () => {
       persist({ ...persistable(get()), floorPositions: {} });
       set({ floorPositions: {} });
+    },
+    setFloorDeskOrder: (root, ids) => {
+      const floorDeskOrder = { ...get().floorDeskOrder, [root]: ids };
+      persist({ ...persistable(get()), floorDeskOrder });
+      set({ floorDeskOrder });
     },
     setAssistantOpen: (assistantOpen) => {
       persist({ ...persistable(get()), assistantOpen });

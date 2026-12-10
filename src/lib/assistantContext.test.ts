@@ -131,6 +131,7 @@ describe("useAssistantContext", () => {
           worktree: null,
           color: null,
           viewing: false,
+          seq: 0,
         },
       ],
     });
