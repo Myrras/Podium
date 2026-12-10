@@ -1,0 +1,173 @@
+.layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* Placed by FocusBeacons at the marker centre (transform only). */
+.beacon {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: auto;
+}
+
+/* Set only for an animated camera change, so a pan does not trail. */
+.beacon[data-animate] {
+  transition: transform var(--dur-3) var(--ease-out);
+}
+
+.marker {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 40px;
+  padding: 0 8px 0 4px;
+  translate: -50% -50%;
+  border: 2px solid var(--text);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font: 600 11px var(--font-sans);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.marker:hover {
+  background: var(--surface-hover);
+}
+
+.arrow {
+  width: 0;
+  height: 0;
+  border-left: 8px solid var(--text);
+  border-top: 5px solid transparent;
+  border-bottom: 5px solid transparent;
+  transform: rotate(var(--angle, 0rad));
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+
+.beacon[data-state="working"] .dot {
+  background: var(--success);
+}
+
+.beacon[data-state="needs"] .dot {
+  background: var(--warning);
+}
+
+.beacon[data-state="crashed"] .dot {
+  background: var(--danger);
+}
+
+/* Needs input: amber frame and a pulsing halo, opacity only, so reduced motion keeps it still. */
+.beacon[data-state="needs"] .marker {
+  border-color: var(--warning);
+}
+
+.beacon[data-state="needs"] .marker::after {
+  content: "";
+  position: absolute;
+  inset: -5px;
+  border: 2px solid var(--warning);
+  border-radius: var(--radius-md);
+  pointer-events: none;
+  animation: halo var(--dur-beat) var(--ease-in-out) infinite alternate;
+}
+
+@keyframes halo {
+  from {
+    opacity: 0.15;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+.since {
+  color: var(--text-muted);
+}
+
+/* Opens toward the middle of the map; the padding bridges the gap so hover holds. */
+.card {
+  position: absolute;
+  width: 260px;
+  padding: 24px 0;
+}
+
+.beacon[data-x="l"] .card {
+  left: -40px;
+}
+
+.beacon[data-x="r"] .card {
+  right: -40px;
+}
+
+.beacon[data-y="t"] .card {
+  top: 0;
+  padding-bottom: 0;
+}
+
+.beacon[data-y="b"] .card {
+  bottom: 0;
+  padding-top: 0;
+}
+
+.box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+  font: 12px var(--font-sans);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.close {
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.close:hover {
+  color: var(--text);
+}
+
+.meta {
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.out {
+  margin: 0;
+  padding: 6px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  font: 11px var(--font-mono);
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

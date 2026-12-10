@@ -15,6 +15,7 @@ import { FloorPopovers } from "./FloorPopovers";
 import { FloorStatusBar } from "./FloorStatusBar";
 import { FloorTerminalModal } from "./FloorTerminalModal";
 import { FloorWaypoints } from "./FloorWaypoints";
+import { FocusBeacons } from "./FocusBeacons";
 import styles from "./Floor.module.css";
 
 export function Floor() {
@@ -36,6 +37,7 @@ export function Floor() {
       <div className={styles.mapArea}>
         <FloorMap />
         <FloorWaypoints />
+        <FocusBeacons />
       </div>
       <FloorStatusBar />
       <FloorPopovers />

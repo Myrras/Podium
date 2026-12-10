@@ -14,6 +14,7 @@ vi.mock("./FloorMap", () => ({ FloorMap: () => <div>Map</div> }));
 vi.mock("./FloorWaypoints", () => ({
   FloorWaypoints: () => <div>Waypoints</div>,
 }));
+vi.mock("./FocusBeacons", () => ({ FocusBeacons: () => null }));
 
 import { useFloorStore } from "../../state/floorStore";
 import { useIssueStore } from "../../state/issueStore";

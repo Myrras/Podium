@@ -72,13 +72,16 @@ subscription stays mounted in App. `Floor` calls `floorStore.reset()` on unmount
 - `terminalCommands.ts` (`useTerminalCommands`) and `terminals.ts` `runCommand`:
   justfile recipes and saved commands, run in a new terminal.
 - `waypoints.ts`: edge markers for rooms that need you and are out of view.
+  `edgeSpot` places one marker on the viewport edge, pushed along it clear of
+  the others; `beacons.ts` uses it for focused agents (`deskRect` mirrors
+  `Room`'s flex-wrap desk grid), clear of the room waypoints too.
 - `sprites.ts` + `Bot.tsx`: pixel art as SVG data URLs, 8 bot heads; only a
   working bot moves. `botVariant.ts` gives each agent in a room its own head (`RoomModel.variants`, set in `buildRooms`). Idle
   and ended bots are grey; the desk adds a floating Zzz for idle only.
 
 ## Components
 
-`Floor` → `FloorHeader`, `FloorMap` + `FloorWaypoints`, then `FloorStatusBar`,
+`Floor` → `FloorHeader`, `FloorMap` + `FloorWaypoints` + `FocusBeacons`, then `FloorStatusBar`,
 `FloorPopovers`, `FloorTerminalModal`, `FloorBoardModal`, `FloorAgentModals`. `FloorMap` → `Room` → `RoomNameplate`, `RoomWall`, `Desk`.
 `Room` makes its agent desks draggable (native HTML5 drag, `Desk`'s `drag`
 prop): a drop on another desk of the same room takes that desk's place
@@ -134,6 +137,20 @@ buttons, so `FloorMap` never starts a pan on them.
 - Stopped terminals: `Desk` greys the art and labels it "stopped". The terminal
   modal shows the state; × closes it (after a confirmation); the nameplate's Git board icon calls `openBoardInWorkArea` and its terminal icon calls
   `newTerminal` and opens the new terminal in the modal (`openTerminal`).
+
+## Focus mode
+
+`floorStore.focused` lists the agents kept in view, in focus order;
+`toggleFocus` and `unfocus` change it. It is memory only (process ids change
+every run), survives `reset()`, and drops processes that disappear. The desk's
+target button and F toggle it. `FocusBeacons` (next to `FloorWaypoints`, same
+pattern: React renders the set, a store subscription writes positions) shows a
+beacon on the map edge for each focused agent whose desk centre is out of view:
+bot head, state dot and time in that state; needs input adds an opacity-only
+pulsing halo. Hover or focus opens a card with project, to-do, worktree and the
+last 3 non-frame lines of `readViewportText` (the live xterm screen, read on
+render, never logged; empty until the terminal was opened once) and an × that
+calls `unfocus`. Click is `jumpTo` the agent's room; Shift-click `openTerminal`.
 
 ## Esc and terminal rules
 

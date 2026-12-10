@@ -14,6 +14,7 @@ when it merges.
 
 - Floor mode: a map with a room per project and a desk per agent, with to-dos, scratchpads, commands and services as fixtures on each room's wall, right-click menus, the agent's terminal in a modal with a single header bar (stop icon at the left; stop asks first; × closes the agent or terminal and asks first, Shift skips that; a click beside it hides the modal), and markers at the edge for rooms that need you. The Git board opens in a modal over the floor, also from a Git board button on each room's nameplate. An open to-do or scratchpad, the terminal modal and the Git board modal resize from their corner and remember their size. Choose it on first start or in Settings > General > View; Project mode stays as it was. Desks run oldest to newest; drag one onto another to reorder a room.
 - Floor mode: worktrees have their own nameplate button, with terminal, command and remove icons on each worktree.
+- Floor mode: keep agents in view; edge beacons show focused agents that are off screen.
 
 ## [3.4.1] - 2026-11-26
 
