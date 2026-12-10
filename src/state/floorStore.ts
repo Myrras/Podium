@@ -3,7 +3,6 @@
 import { create } from "zustand";
 
 import type { ProcessId, ProjectId } from "../ipc/types";
-import { useProcessStore } from "./processStore";
 import type {
   AgentModalRequest,
   Camera,
@@ -126,6 +125,7 @@ export const useFloorStore = create<FloorState>((set) => ({
   // Focus outlives a visit to the Floor (Floor resets on unmount).
   reset: () => set((s) => ({ ...initial(), focused: s.focused })),
 }));
+<<<<<<< HEAD
 
 // A process that disappears drops out of the focus list. Deferred: the store
 // import cycle (process -> assistant -> floor -> process) leaves it undefined
@@ -140,3 +140,5 @@ queueMicrotask(() =>
       useFloorStore.setState({ focused: kept });
   }),
 );
+=======
+>>>>>>> floor-mode

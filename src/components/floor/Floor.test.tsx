@@ -30,6 +30,7 @@ vi.mock("./FocusBeacons", () => ({ FocusBeacons: () => null }));
 import { useFloorStore } from "../../state/floorStore";
 import { useIssueStore } from "../../state/issueStore";
 import { useLayoutStore } from "../../state/layoutStore";
+import { useProcessStore } from "../../state/processStore";
 import { Floor } from "./Floor";
 
 const stopRefresh = vi.fn();
@@ -104,5 +105,16 @@ describe("Floor", () => {
     useFloorStore.getState().openTerminal("proc-1");
     unmount();
     expect(useFloorStore.getState().terminalId).toBeNull();
+  });
+
+  it("prunes focused agents that have no process", () => {
+    useProcessStore.setState({
+      processes: [{ id: "a", kind: { kind: "terminal" }, status: "running" }],
+    } as never);
+    useFloorStore.setState({ focused: ["a", "gone"] });
+    render(<Floor />);
+    expect(useFloorStore.getState().focused).toEqual(["a"]);
+    act(() => useProcessStore.setState({ processes: [] } as never));
+    expect(useFloorStore.getState().focused).toEqual([]);
   });
 });

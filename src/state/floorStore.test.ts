@@ -2,14 +2,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useAssistantStore } from "./assistantStore";
 import { useFloorStore } from "./floorStore";
-import { useProcessStore } from "./processStore";
 
 const popover = { projectId: "proj-1", kind: "todos", itemId: null } as const;
 
 beforeEach(() => {
   useFloorStore.getState().reset();
   useFloorStore.setState({ focused: [] });
-  useProcessStore.setState({ processes: [] } as never);
 });
 
 describe("floorStore", () => {
@@ -142,14 +140,9 @@ describe("focus", () => {
     expect(useFloorStore.getState().focused).toEqual([]);
   });
 
-  it("survives reset and drops processes that disappear", () => {
-    useProcessStore.setState({
-      processes: [{ id: "a" }, { id: "b" }],
-    } as never);
+  it("keeps focus across reset", () => {
     useFloorStore.setState({ focused: ["a", "b"] });
     useFloorStore.getState().reset();
     expect(useFloorStore.getState().focused).toEqual(["a", "b"]);
-    useProcessStore.setState({ processes: [{ id: "b" }] } as never);
-    expect(useFloorStore.getState().focused).toEqual(["b"]);
   });
 });
