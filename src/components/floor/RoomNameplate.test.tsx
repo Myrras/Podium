@@ -1,10 +1,4 @@
-import {
-  act,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ProjectInfo } from "../../ipc/types";
@@ -140,7 +134,7 @@ describe("RoomNameplate", () => {
     expect(screen.queryByRole("button", { name: /Git board/ })).toBeNull();
   });
 
-  it("has a worktrees button only with worktrees on and present", () => {
+  it("has a worktrees button with worktrees on, even with none yet", () => {
     const room = {
       ...a,
       project: { ...a.project, sections: { worktrees: true } },
@@ -148,14 +142,6 @@ describe("RoomNameplate", () => {
     const { rerender } = render(<RoomNameplate room={room} />);
     const query = () =>
       screen.queryByRole("button", { name: "Worktrees of Proj a" });
-    expect(query()).toBeNull();
-    act(() =>
-      useWorktreeStore.setState({
-        worktreesByProject: {
-          a: [{ name: "wt-a", path: "/r/a/wt", branch: "b", inUse: false }],
-        },
-      }),
-    );
     const btn = query() as HTMLButtonElement;
     expect(btn.dataset.fixture).toBe("a:worktrees");
     fireEvent.click(btn);

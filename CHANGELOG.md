@@ -28,6 +28,7 @@ when it merges.
 
 ### Fixed
 
+- Agents whose Claude Code uses another config folder (`CLAUDE_CONFIG_DIR`, e.g. `~/.claude-personal`) are resumed after a restart again.
 - The Floor's front desk stays compact: its items sit under the assistant and it no longer widens while the assistant works.
 - Unsent text in the assistant input now survives closing and reopening the assistant.
 - The assistant chat on the Floor opens instantly with the existing conversation instead of reloading.

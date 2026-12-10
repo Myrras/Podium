@@ -113,6 +113,26 @@ beforeEach(() => {
 });
 
 describe("WorktreesPopover", () => {
+  it("reloads the worktrees through the store action", async () => {
+    const refresh = vi.fn().mockResolvedValue(undefined);
+    useWorktreeStore.setState({ refresh });
+    setup();
+    fireEvent.click(btn("Reload worktrees"));
+    expect(refresh).toHaveBeenCalledWith("p1");
+    await waitFor(() =>
+      expect((btn("Reload worktrees") as HTMLButtonElement).disabled).toBe(
+        false,
+      ),
+    );
+  });
+
+  it("shows the reload button in the empty state", () => {
+    setup();
+    act(() => useWorktreeStore.setState({ worktreesByProject: { p1: [] } }));
+    expect(screen.getByText("No worktrees.")).toBeTruthy();
+    expect(btn("Reload worktrees")).toBeTruthy();
+  });
+
   it("lists worktrees as Free or with the agent name", () => {
     setup();
     expect(screen.getByText("wt-a")).toBeTruthy();

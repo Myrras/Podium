@@ -97,7 +97,7 @@ Settings > General > Appearance > View.
 - **Nameplate.** **+** starts an agent: with the assistant on it adds the project
   as assistant context and opens the front desk's chat, otherwise (or with Cmd/Ctrl held) it opens the New
   agent screen. The board icon opens the Git board and the terminal icon a new terminal, opened in the modal. With
-  worktrees, a **Worktrees** button lists them; each row has icons to open its
+  worktrees, a **Worktrees** button lists them (with a reload icon); each row has icons to open its
   agent, open a terminal, run a command in the worktree, and remove it. **⋯** is the project menu:
   rename, colour, Git board (a modal over the floor; Esc or a click beside it closes it), Reload podium.yml, Remove project. **Add project...** is
   the last chip in the header.
