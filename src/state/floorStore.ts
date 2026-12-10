@@ -125,20 +125,3 @@ export const useFloorStore = create<FloorState>((set) => ({
   // Focus outlives a visit to the Floor (Floor resets on unmount).
   reset: () => set((s) => ({ ...initial(), focused: s.focused })),
 }));
-<<<<<<< HEAD
-
-// A process that disappears drops out of the focus list. Deferred: the store
-// import cycle (process -> assistant -> floor -> process) leaves it undefined
-// while modules load.
-queueMicrotask(() =>
-  useProcessStore.subscribe((state) => {
-    const { focused } = useFloorStore.getState();
-    const kept = focused.filter((id) =>
-      state.processes.some((p) => p.id === id),
-    );
-    if (kept.length !== focused.length)
-      useFloorStore.setState({ focused: kept });
-  }),
-);
-=======
->>>>>>> floor-mode
