@@ -48,6 +48,7 @@ function wt(name: string): WorktreeInfo {
   return {
     name,
     path: `/repo/.podium/worktrees/${name}`,
+    relPath: `.podium/worktrees/${name}`,
     branch: `podium/${name}`,
     inUse: false,
   };
@@ -76,12 +77,14 @@ function renderSubsection(
   terminals: ProcessInfo[] = [],
   onOpenCommands = vi.fn(),
   nativeInWslMode = false,
+  onRemoveCommand: string | null = null,
 ) {
   render(
     <WorktreeSubsection
       projectId={PROJECT}
       projectRoot="/fake/root"
       nativeInWslMode={nativeInWslMode}
+      onRemoveCommand={onRemoveCommand}
       terminals={terminals}
       onOpenCommands={onOpenCommands}
     />,
@@ -157,6 +160,26 @@ describe("WorktreeSubsection", () => {
       }),
     );
     expect(processStartMock).toHaveBeenCalledWith("t1");
+  });
+
+  it("roots the terminal in the worktree dir the project configures", async () => {
+    worktreeListMock.mockResolvedValue([
+      { ...wt("connect-123"), relPath: ".worktrees/connect-123" },
+    ]);
+    processAddMock.mockResolvedValue(
+      terminal("t1", "Terminal (connect-123)", "connect-123"),
+    );
+    processStartMock.mockResolvedValue();
+    renderSubsection();
+
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Open terminal in connect-123",
+      }),
+    );
+
+    await waitFor(() => expect(processAddMock).toHaveBeenCalled());
+    expect(processAddMock.mock.calls[0][1].cwd).toBe(".worktrees/connect-123");
   });
 
   describe("worktree terminal shell", () => {
@@ -285,6 +308,33 @@ describe("WorktreeSubsection", () => {
     );
     expect(confirmSpy).toHaveBeenCalled();
     expect(toastError).not.toHaveBeenCalled();
+    confirmSpy.mockRestore();
+  });
+
+  it("asks before a removal that runs the project's on_remove command", async () => {
+    worktreeListMock.mockResolvedValue([wt("env-1")]);
+    worktreeRemoveMock.mockResolvedValueOnce([]);
+    const confirmSpy = vi
+      .spyOn(window, "confirm")
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true);
+    renderSubsection([], vi.fn(), false, "just down");
+    const del = await screen.findByRole("button", {
+      name: "Delete worktree env-1",
+    });
+
+    // Declined: nothing is removed.
+    fireEvent.click(del);
+    expect(confirmSpy).toHaveBeenCalledWith(
+      expect.stringContaining('"just down"'),
+    );
+    expect(worktreeRemoveMock).not.toHaveBeenCalled();
+
+    // Accepted: removed as usual.
+    fireEvent.click(del);
+    await waitFor(() =>
+      expect(worktreeRemoveMock).toHaveBeenCalledWith(PROJECT, "env-1", false),
+    );
     confirmSpy.mockRestore();
   });
 

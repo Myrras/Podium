@@ -25,6 +25,32 @@ pub struct PodiumConfig {
     pub processes: Vec<ProcessConfig>,
     #[serde(default)]
     pub agents: AgentsConfig,
+    #[serde(default)]
+    pub worktrees: WorktreesConfig,
+}
+
+/// Where Podium-managed worktrees live and how their branches are named.
+/// Unset keys keep Podium's own defaults (`.podium/worktrees`, `podium/`);
+/// validated in [`crate::project`].
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorktreesConfig {
+    /// Directory relative to the project root that worktrees are created in
+    /// and listed from, e.g. `.worktrees`.
+    #[serde(default)]
+    pub dir: Option<String>,
+    /// Branch name prefix for a new worktree, e.g. `issue/`. An empty string
+    /// means the branch is just the worktree name.
+    #[serde(default)]
+    pub branch_prefix: Option<String>,
+    /// Shell command run in a new worktree right after `create_worktree`
+    /// made it (e.g. `just up`), as a terminal process under that worktree.
+    #[serde(default)]
+    pub on_create: Option<String>,
+    /// Shell command run in a worktree before it is removed (e.g. `just
+    /// down`); a failure keeps the worktree.
+    #[serde(default)]
+    pub on_remove: Option<String>,
 }
 
 /// One configured (service) process.
@@ -60,6 +86,12 @@ pub struct AgentsConfig {
     pub default_adapter: Option<String>,
     #[serde(default)]
     pub extra_args: Vec<String>,
+    /// Start agents in this project in their own worktree by default: the
+    /// New agent dialog's worktree box starts ticked, and an MCP
+    /// `spawn_agent` that does not pass `worktree` gets one. An explicit
+    /// choice still wins.
+    #[serde(default)]
+    pub worktree: bool,
 }
 
 #[cfg(test)]
@@ -81,6 +113,12 @@ processes:
 agents:
   default_adapter: claude-code
   extra_args: ["--verbose"]
+  worktree: true
+worktrees:
+  dir: .worktrees
+  branch_prefix: issue/
+  on_create: just up
+  on_remove: just down
 "#;
         let cfg: PodiumConfig = serde_yaml_ng::from_str(yml).unwrap();
         assert_eq!(cfg.name.as_deref(), Some("Webshop"));
@@ -95,6 +133,11 @@ agents:
         assert_eq!(p.env.get("PORT").map(String::as_str), Some("3000"));
         assert_eq!(cfg.agents.default_adapter.as_deref(), Some("claude-code"));
         assert_eq!(cfg.agents.extra_args, vec!["--verbose"]);
+        assert!(cfg.agents.worktree);
+        assert_eq!(cfg.worktrees.dir.as_deref(), Some(".worktrees"));
+        assert_eq!(cfg.worktrees.branch_prefix.as_deref(), Some("issue/"));
+        assert_eq!(cfg.worktrees.on_create.as_deref(), Some("just up"));
+        assert_eq!(cfg.worktrees.on_remove.as_deref(), Some("just down"));
     }
 
     #[test]
@@ -111,6 +154,9 @@ agents:
         // Unset in yml → None (the global/ built-in default applies at spawn).
         assert_eq!(cfg.agents.default_adapter, None);
         assert!(cfg.agents.extra_args.is_empty());
+        assert!(!cfg.agents.worktree);
+        assert!(cfg.worktrees.dir.is_none());
+        assert!(cfg.worktrees.branch_prefix.is_none());
     }
 
     #[test]

@@ -144,6 +144,14 @@ export interface ProjectInfo {
    * the distro's shell — is not applied to its terminals.
    */
   nativeInWslMode: boolean;
+  /** `podium.yml`'s `agents.worktree`: the New agent dialog starts ticked. */
+  worktreeByDefault: boolean;
+  /** Where worktrees go, relative to the root (default `.podium/worktrees`). */
+  worktreeDir: string;
+  /** Prefix of a new worktree's branch (default `podium/`). */
+  worktreeBranchPrefix: string;
+  /** `podium.yml`'s `worktrees.on_remove`, run before a worktree is removed. */
+  worktreeOnRemove: string | null;
 }
 
 /** One remembered project (`RecentProject` in `commands/recents.rs`). */
@@ -402,12 +410,16 @@ export interface AgentSpawnOptions {
 export interface WorktreeInfo {
   /** The slugified directory/branch name (unique within the project). */
   name: string;
-  /** Absolute path of the checkout, under `.podium/worktrees/`. */
+  /** Absolute path of the checkout, under the project's worktree dir. */
   path: string;
-  /** The branch checked out in it (normally `podium/<name>`). */
+  /** The checkout relative to the project root, `/`-separated: its `cwd`. */
+  relPath: string;
+  /** The branch checked out in it (normally `<prefix><name>`). */
   branch: string;
   /** Whether a Podium-managed process is currently running in it. */
   inUse: boolean;
+  /** The `worktrees.on_create` terminal a create started (MCP result only). */
+  setupProcessId?: ProcessId;
 }
 
 /**

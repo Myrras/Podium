@@ -157,6 +157,21 @@ a fresh `podium/<name>` branch (`.podium/` is excluded via
 when asked to — they always *start* in the project root, where your tooling
 and caches live.
 
+A repo with its own worktree convention can move them: `worktrees.dir` and
+`worktrees.branch_prefix` in its `podium.yml` (e.g. `.worktrees` and `issue/`)
+change where new worktrees go and what their branch is called, and the sidebar
+then also lists worktrees made in that directory outside Podium. Set
+`agents.worktree: true` to make a worktree the default for every new agent in
+that project: the New agent dialog starts with the box ticked, and agents
+spawned over MCP get one unless the caller says otherwise.
+
+`worktrees.on_create` and `worktrees.on_remove` hang the project's own setup
+on a worktree: `on_create` (e.g. `just up`) starts in a terminal under the new
+worktree as soon as an agent creates it, and `on_remove` (e.g. `just down`)
+runs in it before Podium removes it. If `on_remove` fails, the worktree stays.
+Because that command may tear down an environment or drop a database, the
+sidebar asks before removing such a worktree.
+
 Each worktree row in the sidebar can open a terminal rooted in it, open it in
 Warp, run the Commands modal against it, or be removed. The section header's
 refresh button re-reads the list after changes made outside Podium. Removal is refused
@@ -408,6 +423,12 @@ processes:
 agents:
   default_adapter: claude-code   # wins over the global default
   extra_args: []                 # combined with global args per the merge mode
+  worktree: false                # true: new agents work in a worktree by default
+worktrees:
+  dir: .podium/worktrees         # where worktrees go (relative, no ..)
+  branch_prefix: podium/         # a new worktree's branch is <prefix><name>
+  on_create: just up             # optional: run in a new worktree
+  on_remove: just down           # optional: run before removing one
 ```
 
 A folder without a `podium.yml` still opens fine. Reloading the config

@@ -98,6 +98,10 @@ describe("CloseWarningModal", () => {
           },
           color: null,
           nativeInWslMode: false,
+          worktreeByDefault: false,
+          worktreeDir: ".podium/worktrees",
+          worktreeBranchPrefix: "podium/",
+          worktreeOnRemove: null,
         },
       ],
     });

@@ -725,6 +725,7 @@ function ProjectGroup({
               projectId={project.id}
               projectRoot={project.root}
               nativeInWslMode={project.nativeInWslMode}
+              onRemoveCommand={project.worktreeOnRemove}
               terminals={terminals}
               onOpenCommands={(wt) => {
                 setActiveProject(project.id);

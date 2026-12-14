@@ -44,10 +44,41 @@ left alone.
 
 ### Layout
 
-Worktrees live at `<project_root>/.podium/worktrees/<name>` (name slugified,
-auto-de-duplicated with `-2`, `-3`, …). `create(root, name)` checks out a fresh
-`podium/<name>` branch off HEAD. `.podium/` is excluded via
-`.git/info/exclude` (never `.gitignore`).
+Worktrees live at `<project_root>/<dir>/<name>` (name slugified,
+auto-de-duplicated with `-2`, `-3`, …, also past a dangling symlink or a
+leftover branch). `create(wsl, root, layout, name)` checks out a fresh
+`<prefix><name>` branch off HEAD. `dir` and `prefix` come from the project's
+`WorktreeLayout` (`podium.yml`'s `worktrees` block, see
+[podium.yml](podium-yml.md)); the defaults are `.podium/worktrees` and
+`podium/`. The first component of `dir` (`.podium/`, `.worktrees/`, …) is
+excluded via `.git/info/exclude` (never `.gitignore`).
+
+`list` reports every checkout `git worktree list` has directly in that
+directory, including ones made outside Podium (a project script, by hand), so a
+repo whose own tooling uses e.g. `.worktrees/` shows its worktrees once
+`worktrees.dir` points there. `WorktreeInfo.relPath` is the checkout relative to
+the root; the frontend uses it as a worktree terminal's `cwd`, so nothing there
+hardcodes the directory.
+
+### Hooks
+
+`worktrees.on_create` / `on_remove` hang a project's own environment setup on
+a worktree's lifecycle (e.g. a local stack's `just up` / `just down`).
+
+- **`on_create`** runs after the MCP `create_worktree` made the checkout:
+  `Orchestrator::start_worktree_setup` adds and starts a `Terminal` process
+  (`setup (<name>)`, cwd = the worktree) so it nests under the worktree row and
+  its output is readable like any terminal's. Its id comes back as
+  `setupProcessId` on the tool result. It never fails the create: the
+  worktree exists either way, and a setup that cannot start is only logged.
+- **`on_remove`** runs synchronously in `Orchestrator::remove_worktree`, after
+  the in-use and dirty checks (so a refused removal touches nothing) and
+  before `git worktree remove`, through the backend's login shell in the
+  worktree (`platform::run_shell_ok_in`, output discarded). A non-zero exit is
+  `CoreError::WorktreeHookFailed` (IPC kind `worktreeHookFailed`) and keeps
+  the worktree. A checkout already deleted by hand skips the hook. The sidebar
+  confirms before such a removal, naming the command
+  (`ProjectInfo.worktreeOnRemove`), since it may drop a database.
 
 ### Creation
 
@@ -57,7 +88,8 @@ the project root (where the user's tooling and caches live). `agent_spawn`'s
 create one itself via the `create_worktree` MCP tool before its first code
 change, named `worktreeName` when given, else a name the agent picks. So every
 worktree comes from `create_worktree`, whether at the start of a session or
-mid-session.
+mid-session. When the caller leaves the flag out, the project's
+`agents.worktree` (`podium.yml`) decides; the dialog pre-ticks its box from it.
 
 The global `suggest_worktree` setting (default on) makes agent identity prompts
 *ask* the user about a worktree before the first code change. The spawn flag is
@@ -95,7 +127,7 @@ a sidebar action).
 
 Each row carries four actions:
 
-- open a terminal rooted in it (`cwd: .podium/worktrees/<name>`),
+- open a terminal rooted in it (`cwd: wt.relPath`, e.g. `.podium/worktrees/<name>`),
 - open it in Warp (`worktree_open_in_warp`, same URI scheme as the
   project-level button),
 - open the Commands modal targeted at it (its quick commands then run there

@@ -88,7 +88,7 @@ export function TerminalCommandsModal({
   };
 
   const run = (command: string, name: string) => {
-    if (worktree) onRun(command, name, `.podium/worktrees/${worktree.name}`);
+    if (worktree) onRun(command, name, worktree.relPath);
     else onRun(command, name);
     onClose();
   };

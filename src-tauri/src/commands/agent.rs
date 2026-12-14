@@ -62,7 +62,7 @@ pub async fn agent_spawn(
             prompt,
             todo_ids.unwrap_or_default(),
             scratchpad_ids.unwrap_or_default(),
-            worktree.unwrap_or(false),
+            worktree,
             worktree_name,
             args,
         )

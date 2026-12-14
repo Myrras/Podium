@@ -111,7 +111,7 @@ async fn spawn_agent(
         Some(prompt.to_string()),
         Vec::new(),
         Vec::new(),
-        false,
+        Some(false),
         None,
         None,
     )

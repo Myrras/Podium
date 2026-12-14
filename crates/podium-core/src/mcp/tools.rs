@@ -263,7 +263,9 @@ pub struct SpawnAgentParams {
     pub scratchpad_ids: Option<Vec<String>>,
     /// Tell the agent to move its work into a git worktree it creates itself
     /// (`create_worktree`) before its first code change. Podium does not
-    /// create one — the agent still starts in the project root.
+    /// create one — the agent still starts in the project root. Omit to use
+    /// the project's default (`agents.worktree` in its `podium.yml`, else
+    /// no worktree).
     pub worktree: Option<bool>,
     /// Name to hand the agent for that worktree; omit to let it pick one.
     /// Ignored unless `worktree` is true.
@@ -574,7 +576,7 @@ impl PodiumTools {
     }
 
     #[tool(
-        description = "Spawn a new AI coding agent in a project (max 8 running agents per project). Pass todo_ids (or the single todo_id) to have it work on one or more to-dos and keep them updated; several to-dos are handed over as one combined task. Pass scratchpad_ids (or the single scratchpad_id) to have it work on one or more scratchpads instead (ignored if a to-do is also given). Pass worktree=true to tell it to create a git worktree (via create_worktree) and work inside it, optionally with worktree_name to name it — omit the name and the agent picks one. Pass args to set the model or reasoning effort for this agent, e.g. [\"--model\", \"opus\"]. Returns the new process snapshot."
+        description = "Spawn a new AI coding agent in a project (max 8 running agents per project). Pass todo_ids (or the single todo_id) to have it work on one or more to-dos and keep them updated; several to-dos are handed over as one combined task. Pass scratchpad_ids (or the single scratchpad_id) to have it work on one or more scratchpads instead (ignored if a to-do is also given). Pass worktree=true to tell it to create a git worktree (via create_worktree) and work inside it, optionally with worktree_name to name it — omit the name and the agent picks one. Omit worktree to use the project's default (its podium.yml can make worktrees the default); pass worktree=false to opt out. Pass args to set the model or reasoning effort for this agent, e.g. [\"--model\", \"opus\"]. Returns the new process snapshot."
     )]
     pub async fn spawn_agent(
         &self,
@@ -610,7 +612,7 @@ impl PodiumTools {
                 p.prompt,
                 todo_ids,
                 scratchpad_ids,
-                p.worktree.unwrap_or(false),
+                p.worktree,
                 p.worktree_name,
                 p.args,
             )
@@ -763,7 +765,7 @@ impl PodiumTools {
     }
 
     #[tool(
-        description = "Create a git worktree for isolated code changes, at `<project_root>/.podium/worktrees/<name>` on a new `podium/<name>` branch. The name is slugified and de-duplicated automatically. Call this when the user has agreed to do the work in a worktree, then make all file changes under the returned path."
+        description = "Create a git worktree for isolated code changes, at `<project_root>/<dir>/<name>` on a new `<prefix><name>` branch: by default `.podium/worktrees/` and `podium/`, or whatever the project's podium.yml `worktrees` block sets (e.g. `.worktrees/` and `issue/`). The name is slugified and de-duplicated automatically; the result carries the path, relPath and branch. If the project's podium.yml sets worktrees.on_create (e.g. `just up`), that command starts in a terminal in the new worktree and the result carries its setupProcessId: check it with get_process_status/get_process_output before relying on what it sets up. Call this when the user has agreed to do the work in a worktree, then make all file changes under the returned path."
     )]
     pub async fn create_worktree(
         &self,
@@ -771,10 +773,14 @@ impl PodiumTools {
     ) -> Result<CallToolResult, McpError> {
         let project_id = parse_project_id(&p.project_id)?;
         let orch = Arc::clone(&self.orchestrator);
-        let info = tokio::task::spawn_blocking(move || orch.create_worktree(project_id, &p.name))
-            .await
-            .map_err(|e| McpError::internal_error(format!("worktree task failed: {e}"), None))?
-            .map_err(core_error)?;
+        let mut info =
+            tokio::task::spawn_blocking(move || orch.create_worktree(project_id, &p.name))
+                .await
+                .map_err(|e| McpError::internal_error(format!("worktree task failed: {e}"), None))?
+                .map_err(core_error)?;
+        self.orchestrator
+            .start_worktree_setup(project_id, &mut info)
+            .await;
         json_result(&info)
     }
 
@@ -795,7 +801,7 @@ impl PodiumTools {
     }
 
     #[tool(
-        description = "Remove a Podium-managed git worktree. Refused while it has uncommitted changes (pass force=true to discard them) or while a Podium-managed process is still running in it. Its `podium/<name>` branch is kept."
+        description = "Remove a Podium-managed git worktree. Refused while it has uncommitted changes (pass force=true to discard them) or while a Podium-managed process is still running in it. If the project's podium.yml sets worktrees.on_remove (e.g. `just down`), it runs in the worktree first, and the worktree is kept when it fails. Its branch is kept."
     )]
     pub async fn remove_worktree(
         &self,
@@ -1421,7 +1427,8 @@ impl ServerHandler for PodiumTools {
              (list_scratchpads/create_scratchpad/update_scratchpad), visible \
              to the user and every agent. For isolated code changes, \
              create_worktree/list_worktrees/remove_worktree manage git \
-             worktrees under .podium/worktrees/ so an agent's edits don't \
+             worktrees (under .podium/worktrees/ unless the project's \
+             podium.yml sets another directory) so an agent's edits don't \
              touch the user's working tree. The project's Git board (issues and \
              PRs/MRs in columns) is readable with get_board and cards move with \
              move_board_item; call get_board first for the column ids."

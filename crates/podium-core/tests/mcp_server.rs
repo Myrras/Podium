@@ -850,7 +850,7 @@ async fn spawn_agent_is_capped_at_eight_active_agents_per_project() {
             None,
             vec![],
             vec![],
-            false,
+            Some(false),
             None,
             None,
         )
@@ -866,7 +866,7 @@ async fn spawn_agent_is_capped_at_eight_active_agents_per_project() {
             None,
             vec![],
             vec![],
-            false,
+            Some(false),
             None,
             None,
         )
@@ -907,7 +907,7 @@ async fn agent_spawned_from_todo_takes_the_todo_name() {
             None,
             vec![todo.id],
             vec![],
-            false,
+            Some(false),
             None,
             None,
         )
@@ -922,7 +922,7 @@ async fn agent_spawned_from_todo_takes_the_todo_name() {
             None,
             vec![todo.id],
             vec![],
-            false,
+            Some(false),
             None,
             None,
         )
@@ -949,7 +949,7 @@ async fn agent_spawned_from_todo_takes_the_todo_name() {
             None,
             vec![todo.id],
             vec![],
-            false,
+            Some(false),
             None,
             None,
         )
@@ -992,7 +992,7 @@ async fn spawning_on_a_todo_assigns_the_agent_and_unassign_clears_it() {
             None,
             vec![todo.id],
             vec![],
-            false,
+            Some(false),
             None,
             None,
         )
@@ -1045,7 +1045,7 @@ async fn removing_an_agent_clears_its_todo_assignment() {
             None,
             vec![todo.id],
             vec![],
-            false,
+            Some(false),
             None,
             None,
         )
@@ -1087,7 +1087,7 @@ async fn assign_todo_tool_self_assigns_a_running_agent() {
             None,
             vec![],
             vec![],
-            false,
+            Some(false),
             None,
             None,
         )
@@ -1147,7 +1147,7 @@ async fn rename_session_tool_renames_the_calling_agent() {
             None,
             vec![],
             vec![],
-            false,
+            Some(false),
             None,
             None,
         )
@@ -1343,7 +1343,7 @@ async fn report_and_spawn_subagent_say_the_assistant_is_off_and_do_nothing() {
             None,
             vec![],
             vec![],
-            false,
+            Some(false),
             None,
             None,
         )
@@ -1531,7 +1531,7 @@ async fn list_processes_marks_the_viewed_agent_and_add_response_skips_it() {
             None,
             vec![],
             vec![],
-            false,
+            Some(false),
             None,
             None,
         )
@@ -1704,7 +1704,7 @@ async fn respawn_agent_hands_the_to_do_and_the_answer_to_a_fresh_session() {
             None,
             vec![todo.id],
             Vec::new(),
-            false,
+            Some(false),
             None,
             None,
         )
@@ -1793,7 +1793,7 @@ async fn respawning_an_agent_with_no_to_do_needs_a_task_as_well() {
             Some("look at the failing build".to_string()),
             Vec::new(),
             Vec::new(),
-            false,
+            Some(false),
             None,
             None,
         )
@@ -1869,7 +1869,7 @@ async fn spawning_on_a_scratchpad_assigns_the_agent_and_unassign_clears_it() {
             None,
             vec![],
             vec![pad.id],
-            false,
+            Some(false),
             None,
             None,
         )
@@ -1929,7 +1929,7 @@ async fn spawning_on_both_todo_and_scratchpad_ignores_the_scratchpad() {
             None,
             vec![todo.id],
             vec![pad.id],
-            false,
+            Some(false),
             None,
             None,
         )
@@ -1973,7 +1973,7 @@ async fn spawning_on_a_todo_with_a_bogus_scratchpad_still_succeeds() {
             None,
             vec![todo.id],
             vec![bogus_id],
-            false,
+            Some(false),
             None,
             None,
         )
@@ -2011,7 +2011,7 @@ async fn removing_an_agent_clears_its_scratchpad_assignment() {
             None,
             vec![],
             vec![pad.id],
-            false,
+            Some(false),
             None,
             None,
         )
@@ -2052,7 +2052,7 @@ async fn list_scratchpads_enriches_assigned_agent() {
             None,
             vec![],
             vec![pad.id],
-            false,
+            Some(false),
             None,
             None,
         )
@@ -2241,7 +2241,7 @@ async fn bare_spawn_uses_the_global_default_adapter() {
             None,
             vec![],
             vec![],
-            false,
+            Some(false),
             None,
             None,
         )
@@ -2285,7 +2285,7 @@ async fn project_default_adapter_overrides_the_global_one() {
             None,
             vec![],
             vec![],
-            false,
+            Some(false),
             None,
             None,
         )
@@ -2325,7 +2325,7 @@ async fn spawn_agent_applies_global_override_and_default_args() {
             None,
             vec![],
             vec![],
-            false,
+            Some(false),
             None,
             None,
         )
@@ -2373,7 +2373,7 @@ async fn spawn_agent_args_override_replaces_global_default_args() {
             None,
             vec![],
             vec![],
-            false,
+            Some(false),
             None,
             Some(vec!["--model".to_string(), "haiku".to_string()]),
         )
@@ -2596,7 +2596,7 @@ async fn spawn_agent_with_worktree_works_on_a_non_git_project() {
         None,
         vec![],
         vec![],
-        true,
+        Some(true),
         None,
         None,
     )
@@ -2683,7 +2683,7 @@ async fn assign_todo_is_blocked_when_already_owned_by_another_session() {
             None,
             vec![],
             vec![],
-            false,
+            Some(false),
             None,
             None,
         )
@@ -3380,7 +3380,7 @@ async fn a_start_that_loses_a_race_does_not_change_the_session() {
             None,
             vec![],
             vec![],
-            false,
+            Some(false),
             None,
             None,
         )
@@ -3428,7 +3428,7 @@ async fn a_restarted_agent_takes_its_old_colour_back_while_it_is_free() {
             None,
             vec![],
             vec![],
-            false,
+            Some(false),
             None,
             None,
         )
@@ -3480,7 +3480,7 @@ async fn a_stopped_agent_keeps_its_colour_and_a_restart_reuses_it() {
             None,
             vec![todo.id],
             vec![],
-            false,
+            Some(false),
             None,
             None,
         )
@@ -3534,7 +3534,7 @@ async fn a_stopped_agent_keeps_its_colour_and_a_restart_reuses_it() {
         None,
         vec![],
         vec![],
-        false,
+        Some(false),
         None,
         None,
     )
@@ -3589,7 +3589,7 @@ async fn a_stopped_agent_keeps_its_colour_and_a_restart_reuses_it() {
             None,
             vec![],
             vec![],
-            false,
+            Some(false),
             None,
             None,
         )
@@ -3610,7 +3610,7 @@ async fn a_stopped_agent_keeps_its_colour_and_a_restart_reuses_it() {
             None,
             vec![todo.id],
             vec![],
-            false,
+            Some(false),
             None,
             None,
         )

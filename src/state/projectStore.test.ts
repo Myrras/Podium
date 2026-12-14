@@ -68,6 +68,10 @@ function project(id: string, name = id): ProjectInfo {
     },
     color: null,
     nativeInWslMode: false,
+    worktreeByDefault: false,
+    worktreeDir: ".podium/worktrees",
+    worktreeBranchPrefix: "podium/",
+    worktreeOnRemove: null,
   };
 }
 
@@ -132,6 +136,10 @@ describe("projectStore.restoreWorkspace", () => {
         },
         color: null,
         nativeInWslMode: false,
+        worktreeByDefault: false,
+        worktreeDir: ".podium/worktrees",
+        worktreeBranchPrefix: "podium/",
+        worktreeOnRemove: null,
       }),
     );
     projectListMock.mockResolvedValue([]);
@@ -182,6 +190,10 @@ describe("projectStore.renameProject", () => {
         issues: false,
       },
       nativeInWslMode: false,
+      worktreeByDefault: false,
+      worktreeDir: ".podium/worktrees",
+      worktreeBranchPrefix: "podium/",
+      worktreeOnRemove: null,
     });
 
     await useProjectStore.getState().renameProject("a", "Alpha");

@@ -10,6 +10,11 @@ when it merges.
 
 ## [Unreleased]
 
+### Added
+
+- **Per-project worktree settings in `podium.yml`.** `worktrees.dir` and `worktrees.branch_prefix` set where an agent's worktrees go and how their branches are named (for example `.worktrees` and `issue/`), and the sidebar lists the worktrees in that directory, including ones made outside Podium. `agents.worktree: true` makes a worktree the default for new agents in that project.
+- **Worktree hooks.** `worktrees.on_create` runs a command (for example `just up`) in a terminal under each new worktree, and `worktrees.on_remove` (for example `just down`) runs before a worktree is removed; if it fails, the worktree is kept. The sidebar asks before removing a worktree with such a command.
+
 ## [3.4.1] - 2026-11-26
 
 ### Fixed
