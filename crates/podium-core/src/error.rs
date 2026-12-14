@@ -44,6 +44,14 @@ pub enum CoreError {
     #[error("a process is still running in this worktree; stop it first")]
     WorktreeInUse,
 
+    /// The project's `worktrees.on_remove` command failed, so the worktree
+    /// was kept. Its output is never captured into the message.
+    #[error(
+        "the worktrees.on_remove command from podium.yml failed, so the worktree was kept; \
+         run it by hand in the worktree to see why"
+    )]
+    WorktreeHookFailed,
+
     /// A git invocation failed; the message is Podium-owned text (git's own
     /// output is never captured into errors).
     #[error("git error: {0}")]

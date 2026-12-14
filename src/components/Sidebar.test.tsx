@@ -46,6 +46,7 @@ function project(overrides: Partial<ProjectInfo> = {}): ProjectInfo {
     worktreeByDefault: false,
     worktreeDir: ".podium/worktrees",
     worktreeBranchPrefix: "podium/",
+    worktreeOnRemove: null,
     ...overrides,
   };
 }

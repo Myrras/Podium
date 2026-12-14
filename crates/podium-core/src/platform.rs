@@ -589,6 +589,34 @@ pub fn run_shell_ok_on(wsl: Option<&WslBackend>, cmd: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// [`run_shell_ok_on`] with `cwd` as the working directory: natively the
+/// child's own directory, in WSL mode `wsl.exe --cd` (and `wsl.exe` itself
+/// starts in the local temp dir, never the UNC path). Errors only when `cwd`
+/// cannot be expressed on the backend; a command that fails is `Ok(false)`.
+pub fn run_shell_ok_in(
+    wsl: Option<&WslBackend>,
+    cwd: &std::path::Path,
+    cmd: &str,
+) -> CoreResult<bool> {
+    let (shell, prefix) = login_shell_in(wsl, cwd)?;
+    let mut command = std::process::Command::new(shell);
+    command
+        .args(prefix)
+        .arg(cmd)
+        .current_dir(if wsl.is_some() {
+            std::env::temp_dir()
+        } else {
+            cwd.to_path_buf()
+        })
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    hide_console_window(&mut command);
+    Ok(run_gated(&mut command)
+        .map(|output| output.status.success())
+        .unwrap_or(false))
+}
+
 /// Run `cmd` through the login shell, discarding stderr; returns its stdout
 /// when the command exits successfully, otherwise `None`. Used only where a
 /// command's non-secret stdout must be read (e.g. the Auggie installed-check's

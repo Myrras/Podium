@@ -765,7 +765,7 @@ impl PodiumTools {
     }
 
     #[tool(
-        description = "Create a git worktree for isolated code changes, at `<project_root>/<dir>/<name>` on a new `<prefix><name>` branch: by default `.podium/worktrees/` and `podium/`, or whatever the project's podium.yml `worktrees` block sets (e.g. `.worktrees/` and `issue/`). The name is slugified and de-duplicated automatically; the result carries the path, relPath and branch. Call this when the user has agreed to do the work in a worktree, then make all file changes under the returned path."
+        description = "Create a git worktree for isolated code changes, at `<project_root>/<dir>/<name>` on a new `<prefix><name>` branch: by default `.podium/worktrees/` and `podium/`, or whatever the project's podium.yml `worktrees` block sets (e.g. `.worktrees/` and `issue/`). The name is slugified and de-duplicated automatically; the result carries the path, relPath and branch. If the project's podium.yml sets worktrees.on_create (e.g. `just up`), that command starts in a terminal in the new worktree and the result carries its setupProcessId: check it with get_process_status/get_process_output before relying on what it sets up. Call this when the user has agreed to do the work in a worktree, then make all file changes under the returned path."
     )]
     pub async fn create_worktree(
         &self,
@@ -773,10 +773,14 @@ impl PodiumTools {
     ) -> Result<CallToolResult, McpError> {
         let project_id = parse_project_id(&p.project_id)?;
         let orch = Arc::clone(&self.orchestrator);
-        let info = tokio::task::spawn_blocking(move || orch.create_worktree(project_id, &p.name))
-            .await
-            .map_err(|e| McpError::internal_error(format!("worktree task failed: {e}"), None))?
-            .map_err(core_error)?;
+        let mut info =
+            tokio::task::spawn_blocking(move || orch.create_worktree(project_id, &p.name))
+                .await
+                .map_err(|e| McpError::internal_error(format!("worktree task failed: {e}"), None))?
+                .map_err(core_error)?;
+        self.orchestrator
+            .start_worktree_setup(project_id, &mut info)
+            .await;
         json_result(&info)
     }
 
@@ -797,7 +801,7 @@ impl PodiumTools {
     }
 
     #[tool(
-        description = "Remove a Podium-managed git worktree. Refused while it has uncommitted changes (pass force=true to discard them) or while a Podium-managed process is still running in it. Its branch is kept."
+        description = "Remove a Podium-managed git worktree. Refused while it has uncommitted changes (pass force=true to discard them) or while a Podium-managed process is still running in it. If the project's podium.yml sets worktrees.on_remove (e.g. `just down`), it runs in the worktree first, and the worktree is kept when it fails. Its branch is kept."
     )]
     pub async fn remove_worktree(
         &self,

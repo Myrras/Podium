@@ -150,6 +150,8 @@ export interface ProjectInfo {
   worktreeDir: string;
   /** Prefix of a new worktree's branch (default `podium/`). */
   worktreeBranchPrefix: string;
+  /** `podium.yml`'s `worktrees.on_remove`, run before a worktree is removed. */
+  worktreeOnRemove: string | null;
 }
 
 /** One remembered project (`RecentProject` in `commands/recents.rs`). */
@@ -416,6 +418,8 @@ export interface WorktreeInfo {
   branch: string;
   /** Whether a Podium-managed process is currently running in it. */
   inUse: boolean;
+  /** The `worktrees.on_create` terminal a create started (MCP result only). */
+  setupProcessId?: ProcessId;
 }
 
 /**

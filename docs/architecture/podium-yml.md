@@ -25,6 +25,8 @@ agents:
 worktrees:
   dir: .podium/worktrees # where worktrees go, relative to the root
   branch_prefix: podium/ # a new worktree's branch is <prefix><name>
+  on_create: just up     # run in a new worktree (a terminal under it)
+  on_remove: just down   # run in a worktree before it is removed
 ```
 
 `agents.worktree` is the default for the spawn `worktree` flag (`Option<bool>`
@@ -36,7 +38,7 @@ explicit value and only uses it to pre-tick its box (`ProjectInfo
 `worktrees` is validated in `project::worktree_layout` into a `WorktreeLayout`
 stored on the project handle (and refreshed on reload): `dir` must be relative,
 `..`-free and not inside `.git` (a backslash is read as `/`); `branch_prefix` takes
-letters, digits, `-`, `_`, `.`, `/` and may be empty.
+letters, digits, `-`, `_`, `.`, `/` and may be empty. A blank hook is no hook.
 
 ## Reload behaviour
 

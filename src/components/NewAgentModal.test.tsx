@@ -147,6 +147,7 @@ describe("NewAgentModal worktree checkbox", () => {
             worktreeByDefault: true,
             worktreeDir: ".worktrees",
             worktreeBranchPrefix: "issue/",
+            worktreeOnRemove: null,
           },
         ],
       },

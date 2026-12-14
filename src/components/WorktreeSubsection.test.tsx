@@ -77,12 +77,14 @@ function renderSubsection(
   terminals: ProcessInfo[] = [],
   onOpenCommands = vi.fn(),
   nativeInWslMode = false,
+  onRemoveCommand: string | null = null,
 ) {
   render(
     <WorktreeSubsection
       projectId={PROJECT}
       projectRoot="/fake/root"
       nativeInWslMode={nativeInWslMode}
+      onRemoveCommand={onRemoveCommand}
       terminals={terminals}
       onOpenCommands={onOpenCommands}
     />,
@@ -306,6 +308,33 @@ describe("WorktreeSubsection", () => {
     );
     expect(confirmSpy).toHaveBeenCalled();
     expect(toastError).not.toHaveBeenCalled();
+    confirmSpy.mockRestore();
+  });
+
+  it("asks before a removal that runs the project's on_remove command", async () => {
+    worktreeListMock.mockResolvedValue([wt("env-1")]);
+    worktreeRemoveMock.mockResolvedValueOnce([]);
+    const confirmSpy = vi
+      .spyOn(window, "confirm")
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true);
+    renderSubsection([], vi.fn(), false, "just down");
+    const del = await screen.findByRole("button", {
+      name: "Delete worktree env-1",
+    });
+
+    // Declined: nothing is removed.
+    fireEvent.click(del);
+    expect(confirmSpy).toHaveBeenCalledWith(
+      expect.stringContaining('"just down"'),
+    );
+    expect(worktreeRemoveMock).not.toHaveBeenCalled();
+
+    // Accepted: removed as usual.
+    fireEvent.click(del);
+    await waitFor(() =>
+      expect(worktreeRemoveMock).toHaveBeenCalledWith(PROJECT, "env-1", false),
+    );
     confirmSpy.mockRestore();
   });
 

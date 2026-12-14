@@ -71,6 +71,7 @@ function project(id: string, name = id): ProjectInfo {
     worktreeByDefault: false,
     worktreeDir: ".podium/worktrees",
     worktreeBranchPrefix: "podium/",
+    worktreeOnRemove: null,
   };
 }
 
@@ -138,6 +139,7 @@ describe("projectStore.restoreWorkspace", () => {
         worktreeByDefault: false,
         worktreeDir: ".podium/worktrees",
         worktreeBranchPrefix: "podium/",
+        worktreeOnRemove: null,
       }),
     );
     projectListMock.mockResolvedValue([]);
@@ -191,6 +193,7 @@ describe("projectStore.renameProject", () => {
       worktreeByDefault: false,
       worktreeDir: ".podium/worktrees",
       worktreeBranchPrefix: "podium/",
+      worktreeOnRemove: null,
     });
 
     await useProjectStore.getState().renameProject("a", "Alpha");

@@ -74,6 +74,7 @@ impl From<CoreError> for IpcError {
             CoreError::WorktreeNotFound => "worktreeNotFound",
             CoreError::WorktreeDirty => "worktreeDirty",
             CoreError::WorktreeInUse => "worktreeInUse",
+            CoreError::WorktreeHookFailed => "worktreeHookFailed",
             CoreError::Git(_) => "git",
             CoreError::ProcessAlreadyRunning => "processAlreadyRunning",
             CoreError::ProcessNotRunning => "processNotRunning",

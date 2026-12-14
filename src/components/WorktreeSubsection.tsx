@@ -61,6 +61,9 @@ interface WorktreeSubsectionProps {
   /** A Windows-drive project running natively in WSL mode: its terminals
    * skip the (distro) shell setting — see `terminalShellFor`. */
   nativeInWslMode: boolean;
+  /** `podium.yml`'s `worktrees.on_remove`: removal runs it first (it may
+   * tear down an environment or drop a database), so it asks before. */
+  onRemoveCommand?: string | null;
   /** All terminal processes for the project; nested per worktree by `p.worktree`. */
   terminals: ProcessInfo[];
   /** Open the Commands modal targeted at this worktree. */
@@ -71,6 +74,7 @@ export function WorktreeSubsection({
   projectId,
   projectRoot,
   nativeInWslMode,
+  onRemoveCommand,
   terminals,
   onOpenCommands,
 }: WorktreeSubsectionProps) {
@@ -137,6 +141,14 @@ export function WorktreeSubsection({
 
   const removeWorktree = async (wt: WorktreeInfo) => {
     if (removing) return;
+    if (
+      onRemoveCommand &&
+      !window.confirm(
+        `Removing "${wt.name}" first runs "${onRemoveCommand}" in it (podium.yml worktrees.on_remove), which may tear down its environment and database. Remove it?`,
+      )
+    ) {
+      return;
+    }
     setRemoving(wt.name);
     try {
       try {

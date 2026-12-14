@@ -42,6 +42,10 @@ pub struct WorktreeInfo {
     /// Whether a Podium-managed process is currently running in it. Always
     /// `false` from [`list`]; the orchestrator fills it in.
     pub in_use: bool,
+    /// The terminal running the project's `worktrees.on_create` command in
+    /// it, set only on the result of a create that started one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setup_process_id: Option<crate::ids::ProcessId>,
 }
 
 /// Longest slug we generate — keeps paths and branch names readable.
@@ -137,6 +141,11 @@ pub struct WorktreeLayout {
     /// Prepended to the worktree name to make its branch (e.g. `podium/`,
     /// `issue/`); may be empty.
     pub branch_prefix: String,
+    /// Command run in a new worktree (see the orchestrator's
+    /// `start_worktree_setup`), e.g. `just up`.
+    pub on_create: Option<String>,
+    /// Command run in a worktree before it is removed, e.g. `just down`.
+    pub on_remove: Option<String>,
 }
 
 impl Default for WorktreeLayout {
@@ -144,6 +153,8 @@ impl Default for WorktreeLayout {
         Self {
             dir: ".podium/worktrees".to_string(),
             branch_prefix: "podium/".to_string(),
+            on_create: None,
+            on_remove: None,
         }
     }
 }
@@ -229,7 +240,7 @@ fn ensure_excluded(
 
 /// Whether the checkout at `path` has uncommitted changes (untracked files
 /// count as dirty).
-fn is_dirty(wsl: Option<&WslBackend>, path: &Path) -> bool {
+pub(crate) fn is_dirty(wsl: Option<&WslBackend>, path: &Path) -> bool {
     git(wsl, path, &["status", "--porcelain"])
         .map(|out| !out.trim().is_empty())
         .unwrap_or(false)
@@ -295,6 +306,7 @@ pub fn create(
         path,
         branch,
         in_use: false,
+        setup_process_id: None,
     })
 }
 
@@ -338,6 +350,7 @@ pub fn list(
             path,
             branch: branch.unwrap_or_else(|| "(detached)".to_string()),
             in_use: false,
+            setup_process_id: None,
         });
     }
     infos.sort_by(|a, b| a.name.cmp(&b.name));
@@ -659,6 +672,7 @@ mod tests {
         let layout = WorktreeLayout {
             dir: ".worktrees".to_string(),
             branch_prefix: "issue/".to_string(),
+            ..WorktreeLayout::default()
         };
         let wt = create(None, repo.path(), &layout, "Connect 123").unwrap();
         assert_eq!(wt.name, "connect-123");

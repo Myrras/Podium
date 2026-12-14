@@ -106,6 +106,9 @@ pub struct ProjectInfo {
     /// prefix of their branches, for the dialog's help text.
     pub worktree_dir: String,
     pub worktree_branch_prefix: String,
+    /// `worktrees.on_remove`: removing a worktree in the sidebar asks first,
+    /// naming this command (it may drop a database).
+    pub worktree_on_remove: Option<String>,
 }
 
 struct ProjectHandle {
@@ -153,6 +156,7 @@ impl ProjectHandle {
             worktree_by_default: self.agents.worktree,
             worktree_dir: self.worktrees.dir.clone(),
             worktree_branch_prefix: self.worktrees.branch_prefix.clone(),
+            worktree_on_remove: self.worktrees.on_remove.clone(),
         }
     }
 }
@@ -3592,9 +3596,40 @@ impl Orchestrator {
         Ok(info)
     }
 
+    /// Start the project's `worktrees.on_create` command (e.g. `just up`) in
+    /// a freshly created worktree, as a terminal process that then shows under
+    /// that worktree in the sidebar, and record its id on `info`. A project
+    /// without the hook does nothing. Never fails the create: the worktree
+    /// exists either way, so a setup that cannot start is only logged.
+    pub async fn start_worktree_setup(&self, project_id: ProjectId, info: &mut WorktreeInfo) {
+        let Some(cmd) = self.project_worktree_layout(project_id).on_create else {
+            return;
+        };
+        let spec = ProcessSpec {
+            name: format!("setup ({})", info.name),
+            command: cmd,
+            cwd: info.path.clone(),
+            env: Vec::new(),
+            kind: ProcessKind::Terminal,
+            restart_policy: RestartPolicy::Never,
+            color: None,
+        };
+        let started = async {
+            let id = self.add_process(project_id, spec).await?;
+            self.start_process(id).await?;
+            Ok::<_, CoreError>(id)
+        }
+        .await;
+        match started {
+            Ok(id) => info.setup_process_id = Some(id),
+            Err(e) => tracing::warn!(worktree = %info.name, "worktree setup did not start: {e}"),
+        }
+    }
+
     /// Remove a Podium-managed git worktree. Refused while an active process
     /// runs in it, or while it has uncommitted changes unless `force`; its
-    /// branch is kept. Shells out to git — call from a
+    /// branch is kept. The project's `worktrees.on_remove` command runs in it
+    /// first, and a failure keeps the worktree (`WorktreeHookFailed`). Shells out to git — call from a
     /// blocking-friendly context. Emits `WorktreesChanged` for the project.
     pub fn remove_worktree(
         &self,
@@ -3611,6 +3646,24 @@ impl Orchestrator {
             return Err(CoreError::WorktreeInUse);
         }
         let layout = self.project_worktree_layout(project_id);
+        if let Some(cmd) = layout.on_remove.as_deref() {
+            // The project's teardown (e.g. `just down`: its environment and
+            // database) runs before git removes the checkout, and only for a
+            // checkout that is still there and would be removed — so a dirty
+            // one without `force` is refused first, untouched.
+            let entry = crate::worktree::list(wsl, &root, &layout)?
+                .into_iter()
+                .find(|w| w.name == name)
+                .ok_or(CoreError::WorktreeNotFound)?;
+            if entry.path.exists() {
+                if !force && crate::worktree::is_dirty(wsl, &entry.path) {
+                    return Err(CoreError::WorktreeDirty);
+                }
+                if !crate::platform::run_shell_ok_in(wsl, &entry.path, cmd)? {
+                    return Err(CoreError::WorktreeHookFailed);
+                }
+            }
+        }
         crate::worktree::remove(wsl, &root, &layout, name, force)?;
         self.events
             .publish(PodiumEvent::WorktreesChanged { project_id });
@@ -6552,6 +6605,96 @@ mod tests {
             .find(|p| p.id == pid)
             .unwrap();
         assert_eq!(info.worktree.as_deref(), Some("fix-login"));
+        orch.shutdown().await;
+    }
+
+    /// A git repo whose `podium.yml` sets the given `worktrees` hooks, opened.
+    async fn hooked_project(
+        on_create: &str,
+        on_remove: &str,
+    ) -> (tempfile::TempDir, Orchestrator, ProjectId) {
+        let dir = init_git_repo();
+        std::fs::write(
+            dir.path().join(project::CONFIG_FILE_NAME),
+            format!(
+                "worktrees:\n  dir: .worktrees\n  on_create: '{on_create}'\n  on_remove: '{on_remove}'\n"
+            ),
+        )
+        .unwrap();
+        let orch = Orchestrator::new();
+        let id = orch.open_project(dir.path().to_path_buf()).await.unwrap();
+        (dir, orch, id)
+    }
+
+    #[tokio::test]
+    async fn a_failing_on_remove_hook_keeps_the_worktree() {
+        // `exit` means the same to `sh -c` and `cmd /C`.
+        let (_dir, orch, id) = hooked_project("exit 0", "exit 3").await;
+        let wt = orch.create_worktree(id, "keep-me").unwrap();
+        assert!(matches!(
+            orch.remove_worktree(id, "keep-me", true),
+            Err(CoreError::WorktreeHookFailed)
+        ));
+        assert!(wt.path.is_dir());
+        assert_eq!(orch.list_worktrees(id).unwrap().len(), 1);
+        orch.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn on_remove_waits_for_a_clean_worktree_or_force() {
+        let (_dir, orch, id) = hooked_project("exit 0", "exit 0").await;
+        let wt = orch.create_worktree(id, "dirty").unwrap();
+        std::fs::write(wt.path.join("scratch.txt"), "wip\n").unwrap();
+        // Refused as dirty before the teardown could run.
+        assert!(matches!(
+            orch.remove_worktree(id, "dirty", false),
+            Err(CoreError::WorktreeDirty)
+        ));
+        orch.remove_worktree(id, "dirty", true).unwrap();
+        assert!(!wt.path.exists());
+        orch.shutdown().await;
+    }
+
+    #[tokio::test]
+    #[cfg_attr(windows, ignore = "POSIX shell syntax in the hook")]
+    async fn on_remove_runs_inside_the_worktree() {
+        let (dir, orch, id) = hooked_project("exit 0", "pwd > ../removed-from.txt").await;
+        orch.create_worktree(id, "gone").unwrap();
+        orch.remove_worktree(id, "gone", false).unwrap();
+        let ran_in = std::fs::read_to_string(dir.path().join(".worktrees/removed-from.txt"))
+            .expect("the hook ran");
+        assert!(ran_in.trim().ends_with(".worktrees/gone"), "{ran_in:?}");
+        orch.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn on_create_starts_a_setup_terminal_in_the_new_worktree() {
+        let (_dir, orch, id) = hooked_project("exit 0", "exit 0").await;
+        let mut wt = orch.create_worktree(id, "fresh").unwrap();
+        assert_eq!(wt.setup_process_id, None, "a plain create starts nothing");
+        orch.start_worktree_setup(id, &mut wt).await;
+        let pid = wt.setup_process_id.expect("setup started");
+        let info = orch
+            .list_processes(Some(id))
+            .into_iter()
+            .find(|p| p.id == pid)
+            .unwrap();
+        assert_eq!(info.name, "setup (fresh)");
+        assert_eq!(info.kind, ProcessKind::Terminal);
+        assert_eq!(info.worktree.as_deref(), Some("fresh"));
+        orch.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn without_hooks_setup_does_nothing() {
+        let dir = init_git_repo();
+        let orch = Orchestrator::new();
+        let id = orch.open_project(dir.path().to_path_buf()).await.unwrap();
+        let mut wt = orch.create_worktree(id, "plain").unwrap();
+        orch.start_worktree_setup(id, &mut wt).await;
+        assert_eq!(wt.setup_process_id, None);
+        assert!(orch.list_processes(Some(id)).is_empty());
+        orch.remove_worktree(id, "plain", false).unwrap();
         orch.shutdown().await;
     }
 

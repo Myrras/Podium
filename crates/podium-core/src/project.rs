@@ -195,6 +195,10 @@ fn worktree_layout(cfg: WorktreesConfig) -> CoreResult<WorktreeLayout> {
         }
         layout.branch_prefix = prefix.to_string();
     }
+    // A blank hook is no hook.
+    let hook = |c: Option<String>| c.map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
+    layout.on_create = hook(cfg.on_create);
+    layout.on_remove = hook(cfg.on_remove);
     Ok(layout)
 }
 
@@ -293,6 +297,14 @@ mod tests {
         let cfg = load_project_config(dir.path()).unwrap().unwrap();
         assert_eq!(cfg.worktrees.dir, "tmp/wt");
         assert_eq!(cfg.worktrees.branch_prefix, "");
+
+        write_config(
+            dir.path(),
+            "worktrees:\n  on_create: ' just up '\n  on_remove: '  '\n",
+        );
+        let cfg = load_project_config(dir.path()).unwrap().unwrap();
+        assert_eq!(cfg.worktrees.on_create.as_deref(), Some("just up"));
+        assert_eq!(cfg.worktrees.on_remove, None, "a blank hook is no hook");
     }
 
     #[test]

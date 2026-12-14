@@ -60,6 +60,26 @@ repo whose own tooling uses e.g. `.worktrees/` shows its worktrees once
 the root; the frontend uses it as a worktree terminal's `cwd`, so nothing there
 hardcodes the directory.
 
+### Hooks
+
+`worktrees.on_create` / `on_remove` hang a project's own environment setup on
+a worktree's lifecycle (e.g. a local stack's `just up` / `just down`).
+
+- **`on_create`** runs after the MCP `create_worktree` made the checkout:
+  `Orchestrator::start_worktree_setup` adds and starts a `Terminal` process
+  (`setup (<name>)`, cwd = the worktree) so it nests under the worktree row and
+  its output is readable like any terminal's. Its id comes back as
+  `setupProcessId` on the tool result. It never fails the create: the
+  worktree exists either way, and a setup that cannot start is only logged.
+- **`on_remove`** runs synchronously in `Orchestrator::remove_worktree`, after
+  the in-use and dirty checks (so a refused removal touches nothing) and
+  before `git worktree remove`, through the backend's login shell in the
+  worktree (`platform::run_shell_ok_in`, output discarded). A non-zero exit is
+  `CoreError::WorktreeHookFailed` (IPC kind `worktreeHookFailed`) and keeps
+  the worktree. A checkout already deleted by hand skips the hook. The sidebar
+  confirms before such a removal, naming the command
+  (`ProjectInfo.worktreeOnRemove`), since it may drop a database.
+
 ### Creation
 
 **Podium never creates a worktree at spawn time.** An agent always starts in

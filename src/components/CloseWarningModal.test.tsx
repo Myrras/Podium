@@ -101,6 +101,7 @@ describe("CloseWarningModal", () => {
           worktreeByDefault: false,
           worktreeDir: ".podium/worktrees",
           worktreeBranchPrefix: "podium/",
+          worktreeOnRemove: null,
         },
       ],
     });

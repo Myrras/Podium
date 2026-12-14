@@ -43,6 +43,14 @@ pub struct WorktreesConfig {
     /// means the branch is just the worktree name.
     #[serde(default)]
     pub branch_prefix: Option<String>,
+    /// Shell command run in a new worktree right after `create_worktree`
+    /// made it (e.g. `just up`), as a terminal process under that worktree.
+    #[serde(default)]
+    pub on_create: Option<String>,
+    /// Shell command run in a worktree before it is removed (e.g. `just
+    /// down`); a failure keeps the worktree.
+    #[serde(default)]
+    pub on_remove: Option<String>,
 }
 
 /// One configured (service) process.
@@ -109,6 +117,8 @@ agents:
 worktrees:
   dir: .worktrees
   branch_prefix: issue/
+  on_create: just up
+  on_remove: just down
 "#;
         let cfg: PodiumConfig = serde_yaml_ng::from_str(yml).unwrap();
         assert_eq!(cfg.name.as_deref(), Some("Webshop"));
@@ -126,6 +136,8 @@ worktrees:
         assert!(cfg.agents.worktree);
         assert_eq!(cfg.worktrees.dir.as_deref(), Some(".worktrees"));
         assert_eq!(cfg.worktrees.branch_prefix.as_deref(), Some("issue/"));
+        assert_eq!(cfg.worktrees.on_create.as_deref(), Some("just up"));
+        assert_eq!(cfg.worktrees.on_remove.as_deref(), Some("just down"));
     }
 
     #[test]
