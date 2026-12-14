@@ -21,12 +21,14 @@ import type {
 } from "../ipc/types";
 import { adaptersList, agentSettingsGet } from "../ipc/commands";
 import { useProcessStore } from "../state/processStore";
+import { useProjectStore } from "../state/projectStore";
 import { NewAgentModal } from "./NewAgentModal";
 
 const adaptersListMock = vi.mocked(adaptersList);
 const agentSettingsGetMock = vi.mocked(agentSettingsGet);
 
 const initialProcess = useProcessStore.getState();
+const initialProjects = useProjectStore.getState();
 
 const PROJECT = "proj-1";
 
@@ -74,6 +76,7 @@ function seedSpawn() {
 describe("NewAgentModal worktree checkbox", () => {
   beforeEach(() => {
     useProcessStore.setState(initialProcess, true);
+    useProjectStore.setState(initialProjects, true);
     adaptersListMock.mockResolvedValue(ADAPTERS);
     agentSettingsGetMock.mockResolvedValue(SETTINGS);
   });
@@ -105,7 +108,8 @@ describe("NewAgentModal worktree checkbox", () => {
     );
   });
 
-  it("omits worktree when the checkbox is left unticked", async () => {
+  it("passes worktree: false when the checkbox is left unticked", async () => {
+    // Explicit, so the core does not fall back to the project's default.
     const { spawnAgent } = seedSpawn();
     render(
       <NewAgentModal open projectId={PROJECT} onClose={() => undefined} />,
@@ -116,7 +120,53 @@ describe("NewAgentModal worktree checkbox", () => {
 
     await waitFor(() => expect(spawnAgent).toHaveBeenCalled());
     const options = spawnAgent.mock.calls[0][1];
-    expect(options.worktree).toBeUndefined();
+    expect(options.worktree).toBe(false);
+  });
+
+  it("starts ticked, with the project's dir, when its podium.yml says so", async () => {
+    useProjectStore.setState(
+      {
+        ...initialProjects,
+        projects: [
+          {
+            id: PROJECT,
+            name: "Fictional shop",
+            root: "/repo",
+            iconInitials: "FS",
+            configError: null,
+            renamed: false,
+            sections: {
+              todos: true,
+              terminals: true,
+              worktrees: true,
+              scratchpads: true,
+              issues: true,
+            },
+            color: null,
+            nativeInWslMode: false,
+            worktreeByDefault: true,
+            worktreeDir: ".worktrees",
+            worktreeBranchPrefix: "issue/",
+          },
+        ],
+      },
+      true,
+    );
+    const { spawnAgent } = seedSpawn();
+    render(
+      <NewAgentModal open projectId={PROJECT} onClose={() => undefined} />,
+    );
+    await screen.findByText("Claude Code");
+
+    expect(screen.getByLabelText("Work in a git worktree")).toBeChecked();
+    expect(screen.getByText(/under \.worktrees itself/)).toBeInTheDocument();
+    expect(screen.getByText(/issue\/<name> branch/)).toBeInTheDocument();
+
+    // Unticking it still opts out.
+    fireEvent.click(screen.getByLabelText("Work in a git worktree"));
+    fireEvent.click(screen.getByRole("button", { name: "Start agent" }));
+    await waitFor(() => expect(spawnAgent).toHaveBeenCalled());
+    expect(spawnAgent.mock.calls[0][1].worktree).toBe(false);
   });
 
   it("passes an explicit worktree name and keeps it optional", async () => {
@@ -195,6 +245,7 @@ describe("NewAgentModal worktree checkbox", () => {
 describe("NewAgentModal keyboard shortcut", () => {
   beforeEach(() => {
     useProcessStore.setState(initialProcess, true);
+    useProjectStore.setState(initialProjects, true);
     adaptersListMock.mockResolvedValue(ADAPTERS);
     agentSettingsGetMock.mockResolvedValue(SETTINGS);
   });

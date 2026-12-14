@@ -13,6 +13,7 @@ import type {
   TodoId,
 } from "../ipc/types";
 import { useProcessStore } from "../state/processStore";
+import { useProjectStore } from "../state/projectStore";
 import { toastError } from "../state/toastStore";
 import { Modal } from "./Modal";
 import styles from "./NewAgentModal.module.css";
@@ -38,6 +39,14 @@ export function NewAgentModal({
   onClose,
 }: NewAgentModalProps) {
   const spawnAgent = useProcessStore((s) => s.spawnAgent);
+  const project = useProjectStore((s) =>
+    s.projects.find((p) => p.id === projectId),
+  );
+  // The project's `podium.yml` can make worktrees the default
+  // (`agents.worktree`) and move them (`worktrees.dir`/`branch_prefix`).
+  const worktreeByDefault = project?.worktreeByDefault ?? false;
+  const worktreeDir = project?.worktreeDir ?? ".podium/worktrees";
+  const branchPrefix = project?.worktreeBranchPrefix ?? "podium/";
 
   /** `null` while the adapter list is loading. */
   const [adapters, setAdapters] = useState<AdapterInfo[] | null>(null);
@@ -62,7 +71,7 @@ export function NewAgentModal({
     setAdapterId("");
     setName(initialName ?? "");
     setPrompt(initialPrompt ?? "");
-    setWorktree(false);
+    setWorktree(worktreeByDefault);
     setWorktreeName("");
     setBusy(false);
     setSettingsAdapters([]);
@@ -92,7 +101,7 @@ export function NewAgentModal({
     return () => {
       cancelled = true;
     };
-  }, [open, initialName, initialPrompt, projectId]);
+  }, [open, initialName, initialPrompt, projectId, worktreeByDefault]);
 
   // Seed the args field with the selected adapter's default args (Settings →
   // Agents) whenever the adapter changes, so the user starts from the defaults
@@ -113,7 +122,9 @@ export function NewAgentModal({
       name: name.trim() || undefined,
       prompt: prompt.trim() || undefined,
       todoIds: todoIds && todoIds.length > 0 ? todoIds : undefined,
-      worktree: worktree || undefined,
+      // Always explicit: left out, the core would apply the project default,
+      // and an unticked box must mean "no worktree".
+      worktree,
       worktreeName: (worktree && worktreeName.trim()) || undefined,
       // Split on whitespace; the core trims and drops empties too.
       args: argsText.split(/\s+/).filter(Boolean),
@@ -229,8 +240,8 @@ export function NewAgentModal({
             Work in a git worktree
           </label>
           <p className={styles.help}>
-            The agent creates an isolated checkout under .podium/worktrees
-            itself, before its first change, so your working tree stays put.
+            The agent creates an isolated checkout under {worktreeDir} itself,
+            before its first change, so your working tree stays put.
           </p>
         </div>
 
@@ -245,8 +256,8 @@ export function NewAgentModal({
               onChange={(e) => setWorktreeName(e.target.value)}
             />
             <p className={styles.help}>
-              Optional — leave blank and the agent names it (and its
-              podium/&lt;name&gt; branch) after the work.
+              Optional — leave blank and the agent names it (and its{" "}
+              {branchPrefix}&lt;name&gt; branch) after the work.
             </p>
           </div>
         )}

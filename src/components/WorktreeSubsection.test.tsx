@@ -48,6 +48,7 @@ function wt(name: string): WorktreeInfo {
   return {
     name,
     path: `/repo/.podium/worktrees/${name}`,
+    relPath: `.podium/worktrees/${name}`,
     branch: `podium/${name}`,
     inUse: false,
   };
@@ -157,6 +158,26 @@ describe("WorktreeSubsection", () => {
       }),
     );
     expect(processStartMock).toHaveBeenCalledWith("t1");
+  });
+
+  it("roots the terminal in the worktree dir the project configures", async () => {
+    worktreeListMock.mockResolvedValue([
+      { ...wt("connect-123"), relPath: ".worktrees/connect-123" },
+    ]);
+    processAddMock.mockResolvedValue(
+      terminal("t1", "Terminal (connect-123)", "connect-123"),
+    );
+    processStartMock.mockResolvedValue();
+    renderSubsection();
+
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Open terminal in connect-123",
+      }),
+    );
+
+    await waitFor(() => expect(processAddMock).toHaveBeenCalled());
+    expect(processAddMock.mock.calls[0][1].cwd).toBe(".worktrees/connect-123");
   });
 
   describe("worktree terminal shell", () => {

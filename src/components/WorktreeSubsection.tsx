@@ -117,7 +117,7 @@ export function WorktreeSubsection({
     const info = await addProcess(projectId, {
       name: `Terminal (${wt.name})`,
       kind: "terminal",
-      cwd: `.podium/worktrees/${wt.name}`,
+      cwd: wt.relPath,
       ...(shell ? { command: shell } : {}),
     });
     if (info) await startProcess(info.id);

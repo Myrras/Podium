@@ -3,9 +3,10 @@
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
-use crate::config::{AgentsConfig, PodiumConfig};
+use crate::config::{AgentsConfig, PodiumConfig, WorktreesConfig};
 use crate::error::{CoreError, CoreResult};
 use crate::process::{ProcessKind, ProcessSpec};
+use crate::worktree::WorktreeLayout;
 
 /// File name of the optional per-project configuration.
 pub const CONFIG_FILE_NAME: &str = "podium.yml";
@@ -59,6 +60,8 @@ pub struct ProjectConfig {
     pub icon_initials: String,
     pub processes: Vec<ConfiguredProcess>,
     pub agents: AgentsConfig,
+    /// Where worktrees live and how their branches are named.
+    pub worktrees: WorktreeLayout,
 }
 
 /// A config-defined process, resolved into a launchable spec.
@@ -139,7 +142,60 @@ pub fn load_project_config(root: &Path) -> CoreResult<Option<ProjectConfig>> {
         icon_initials,
         processes,
         agents: config.agents,
+        worktrees: worktree_layout(config.worktrees)?,
     }))
+}
+
+/// Validate `podium.yml`'s `worktrees` block into a [`WorktreeLayout`]; an
+/// unset key keeps Podium's default. `dir` must stay inside the project (no
+/// absolute path, no `..`) and may not point into `.git`; `branch_prefix` is
+/// limited to characters git takes in a ref without fuss.
+fn worktree_layout(cfg: WorktreesConfig) -> CoreResult<WorktreeLayout> {
+    let mut layout = WorktreeLayout::default();
+    if let Some(dir) = cfg.dir {
+        // Accept `\` from Windows users, keep `/` as the one spelling.
+        let dir = dir.trim().replace('\\', "/");
+        let dir = dir.trim_end_matches('/');
+        let bad = |why: &str| CoreError::Config(format!("podium.yml: worktrees.dir {why}"));
+        if dir.is_empty() {
+            return Err(bad("must not be empty"));
+        }
+        let path = Path::new(dir);
+        if dir.starts_with('/') || path.is_absolute() || path.has_root() {
+            return Err(bad("must be relative to the project root"));
+        }
+        let parts: Vec<&str> = dir
+            .split('/')
+            .filter(|s| !s.is_empty() && *s != ".")
+            .collect();
+        if parts.is_empty() {
+            return Err(bad("must name a directory below the project root"));
+        }
+        if parts.iter().any(|s| *s == ".." || s.contains(':')) {
+            return Err(bad("may not escape the project root"));
+        }
+        if parts[0] == ".git" {
+            return Err(bad("may not be inside .git"));
+        }
+        layout.dir = parts.join("/");
+    }
+    if let Some(prefix) = cfg.branch_prefix {
+        let prefix = prefix.trim();
+        let ok = prefix
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
+            && !prefix.starts_with(['/', '-', '.'])
+            && !prefix.contains("..")
+            && !prefix.contains("//");
+        if !ok {
+            return Err(CoreError::Config(format!(
+                "podium.yml: worktrees.branch_prefix '{prefix}' is not a usable branch prefix \
+                 (letters, digits, '-', '_', '.', '/'; e.g. 'issue/')"
+            )));
+        }
+        layout.branch_prefix = prefix.to_string();
+    }
+    Ok(layout)
 }
 
 /// Resolve `cwd` against the project root, rejecting absolute paths and any
@@ -212,6 +268,55 @@ mod tests {
 
     fn write_config(dir: &Path, yml: &str) {
         std::fs::write(dir.join(CONFIG_FILE_NAME), yml).unwrap();
+    }
+
+    #[test]
+    fn worktree_layout_defaults_and_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        write_config(dir.path(), "name: X\n");
+        let cfg = load_project_config(dir.path()).unwrap().unwrap();
+        assert_eq!(cfg.worktrees, WorktreeLayout::default());
+
+        write_config(
+            dir.path(),
+            "worktrees:\n  dir: ./.worktrees/\n  branch_prefix: issue/\n",
+        );
+        let cfg = load_project_config(dir.path()).unwrap().unwrap();
+        assert_eq!(cfg.worktrees.dir, ".worktrees");
+        assert_eq!(cfg.worktrees.branch_prefix, "issue/");
+
+        // Windows separators are normalised; an empty prefix is allowed.
+        write_config(
+            dir.path(),
+            "worktrees:\n  dir: 'tmp\\wt'\n  branch_prefix: ''\n",
+        );
+        let cfg = load_project_config(dir.path()).unwrap().unwrap();
+        assert_eq!(cfg.worktrees.dir, "tmp/wt");
+        assert_eq!(cfg.worktrees.branch_prefix, "");
+    }
+
+    #[test]
+    fn worktree_layout_rejects_unsafe_values() {
+        let dir = tempfile::tempdir().unwrap();
+        for yml in [
+            "worktrees:\n  dir: /abs\n",
+            "worktrees:\n  dir: ../outside\n",
+            "worktrees:\n  dir: a/../../b\n",
+            "worktrees:\n  dir: .git/wt\n",
+            "worktrees:\n  dir: '.'\n",
+            "worktrees:\n  dir: ''\n",
+            "worktrees:\n  dir: 'C:/wt'\n",
+            "worktrees:\n  branch_prefix: 'has space/'\n",
+            "worktrees:\n  branch_prefix: '../x'\n",
+            "worktrees:\n  branch_prefix: '-x'\n",
+            "worktrees:\n  unknown: 1\n",
+        ] {
+            write_config(dir.path(), yml);
+            assert!(
+                matches!(load_project_config(dir.path()), Err(CoreError::Config(_))),
+                "should reject: {yml}"
+            );
+        }
     }
 
     #[test]

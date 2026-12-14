@@ -1,7 +1,8 @@
 //! Podium-managed git worktrees: isolated checkouts under
-//! `<project_root>/.podium/worktrees/<name>`, each on its own
-//! `podium/<name>` branch, so an agent's changes never touch the user's
-//! working tree.
+//! `<project_root>/<dir>/<name>`, each on its own `<prefix><name>` branch,
+//! so an agent's changes never touch the user's working tree. `dir` and
+//! `prefix` come from the project's [`WorktreeLayout`] (`podium.yml`'s
+//! `worktrees` block); the defaults are `.podium/worktrees` and `podium/`.
 //!
 //! Git is invoked directly via `platform::git_command(wsl)` (natively a
 //! path resolved once through the login shell, then reused; on the WSL
@@ -31,9 +32,12 @@ use crate::platform::WslBackend;
 pub struct WorktreeInfo {
     /// The slugified directory/branch name (unique within the project).
     pub name: String,
-    /// Absolute path of the checkout, under `.podium/worktrees/`.
+    /// Absolute path of the checkout, under the layout's `dir`.
     pub path: PathBuf,
-    /// The branch checked out in it (normally `podium/<name>`).
+    /// The checkout relative to the project root, `/`-separated (e.g.
+    /// `.podium/worktrees/fix-login`): the `cwd` for a process in it.
+    pub rel_path: String,
+    /// The branch checked out in it (normally `<prefix><name>`).
     pub branch: String,
     /// Whether a Podium-managed process is currently running in it. Always
     /// `false` from [`list`]; the orchestrator fills it in.
@@ -122,9 +126,56 @@ fn slugify(name: &str) -> CoreResult<String> {
     Ok(slug)
 }
 
-/// The directory Podium worktrees live under.
-fn worktrees_dir(root: &Path) -> PathBuf {
-    root.join(".podium").join("worktrees")
+/// Where a project's worktrees live and how their branches are named.
+/// [`crate::project`] validates it (`dir` relative and traversal-free), so
+/// the functions here can trust it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeLayout {
+    /// Directory relative to the project root, `/`-separated, no trailing
+    /// `/` (e.g. `.podium/worktrees`, `.worktrees`).
+    pub dir: String,
+    /// Prepended to the worktree name to make its branch (e.g. `podium/`,
+    /// `issue/`); may be empty.
+    pub branch_prefix: String,
+}
+
+impl Default for WorktreeLayout {
+    fn default() -> Self {
+        Self {
+            dir: ".podium/worktrees".to_string(),
+            branch_prefix: "podium/".to_string(),
+        }
+    }
+}
+
+impl WorktreeLayout {
+    /// The absolute directory the worktrees live under.
+    pub fn base(&self, root: &Path) -> PathBuf {
+        self.dir
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .fold(root.to_path_buf(), |acc, s| acc.join(s))
+    }
+
+    fn branch(&self, name: &str) -> String {
+        format!("{}{name}", self.branch_prefix)
+    }
+
+    fn rel_path(&self, name: &str) -> String {
+        format!("{}/{name}", self.dir)
+    }
+
+    /// The `.git/info/exclude` entry that hides the worktrees: the first
+    /// component of `dir`, so `.podium/worktrees` hides all of `.podium/`
+    /// (as it always did) and `.worktrees` hides `.worktrees/`.
+    fn exclude_entry(&self) -> String {
+        let top = self
+            .dir
+            .split('/')
+            .find(|s| !s.is_empty())
+            .unwrap_or(".podium");
+        format!("{top}/")
+    }
 }
 
 /// Whether a Podium worktree named `name` (as [`create`] would slug it) is
@@ -132,14 +183,18 @@ fn worktrees_dir(root: &Path) -> PathBuf {
 // ponytail: matches the slug only. A worktree `create` de-duplicated to
 // `<slug>-2`, or one another agent made under the same slug, is taken as is;
 // a restore then merely skips asking for a worktree it may not own.
-pub(crate) fn exists(root: &Path, name: &str) -> bool {
-    slugify(name).is_ok_and(|slug| worktrees_dir(root).join(slug).is_dir())
+pub(crate) fn exists(root: &Path, layout: &WorktreeLayout, name: &str) -> bool {
+    slugify(name).is_ok_and(|slug| layout.base(root).join(slug).is_dir())
 }
 
-/// Make git ignore `.podium/` via `.git/info/exclude` (never `.gitignore` —
-/// that file belongs to the user). Idempotent: appends only when no
-/// `.podium` line is present yet.
-fn ensure_excluded(wsl: Option<&WslBackend>, root: &Path) -> CoreResult<()> {
+/// Make git ignore the worktree directory via `.git/info/exclude` (never
+/// `.gitignore`: that file belongs to the user). Idempotent: appends only
+/// when that entry is not present yet.
+fn ensure_excluded(
+    wsl: Option<&WslBackend>,
+    root: &Path,
+    layout: &WorktreeLayout,
+) -> CoreResult<()> {
     let common = git(wsl, root, &["rev-parse", "--git-common-dir"])
         .ok_or(CoreError::NotAGitRepo)?
         .trim()
@@ -153,10 +208,12 @@ fn ensure_excluded(wsl: Option<&WslBackend>, root: &Path) -> CoreResult<()> {
     let info_dir = common.join("info");
     let exclude = info_dir.join("exclude");
     let existing = std::fs::read_to_string(&exclude).unwrap_or_default();
+    let entry = layout.exclude_entry();
+    let bare = entry.trim_end_matches('/');
     let already = existing
         .lines()
         .map(str::trim)
-        .any(|l| l == ".podium/" || l == ".podium");
+        .any(|l| l == entry || l == bare);
     if already {
         return Ok(());
     }
@@ -165,7 +222,7 @@ fn ensure_excluded(wsl: Option<&WslBackend>, root: &Path) -> CoreResult<()> {
     if !contents.is_empty() && !contents.ends_with('\n') {
         contents.push('\n');
     }
-    contents.push_str("# Podium-managed worktrees\n.podium/\n");
+    contents.push_str(&format!("# Podium-managed worktrees\n{entry}\n"));
     std::fs::write(&exclude, contents)?;
     Ok(())
 }
@@ -179,10 +236,15 @@ fn is_dirty(wsl: Option<&WslBackend>, path: &Path) -> bool {
 }
 
 /// Create a worktree named after `name` (slugified, de-duplicated with `-2`,
-/// `-3`, … when the directory — or a leftover `podium/<name>` branch —
-/// already exists) at `.podium/worktrees/<name>`, on a fresh `podium/<name>`
-/// branch off HEAD.
-pub fn create(wsl: Option<&WslBackend>, root: &Path, name: &str) -> CoreResult<WorktreeInfo> {
+/// `-3`, … when the directory — or a leftover `<prefix><name>` branch —
+/// already exists) at `<dir>/<name>`, on a fresh `<prefix><name>` branch off
+/// HEAD.
+pub fn create(
+    wsl: Option<&WslBackend>,
+    root: &Path,
+    layout: &WorktreeLayout,
+    name: &str,
+) -> CoreResult<WorktreeInfo> {
     // `dunce::canonicalize`, not `std::fs::canonicalize` — see the comment
     // on the equivalent call in `orchestrator::Orchestrator::open_project`.
     // The worktree path built from `root` here becomes the agent's spawn
@@ -191,12 +253,14 @@ pub fn create(wsl: Option<&WslBackend>, root: &Path, name: &str) -> CoreResult<W
     let root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     ensure_git_repo(wsl, &root)?;
     let slug = slugify(name)?;
-    let dir = worktrees_dir(&root);
+    let dir = layout.base(&root);
     let mut candidate = slug.clone();
     let mut n = 1usize;
     loop {
-        let dir_taken = dir.join(&candidate).exists();
-        // A leftover `podium/<name>` branch (checkout removed, branch kept)
+        // `symlink_metadata`, not `exists`: a dangling symlink (left behind
+        // when a symlinked checkout was deleted) still occupies the name.
+        let dir_taken = std::fs::symlink_metadata(dir.join(&candidate)).is_ok();
+        // A leftover `<prefix><name>` branch (checkout removed, branch kept)
         // bumps the name too.
         let branch_taken = git(
             wsl,
@@ -205,7 +269,7 @@ pub fn create(wsl: Option<&WslBackend>, root: &Path, name: &str) -> CoreResult<W
                 "rev-parse",
                 "--verify",
                 "--quiet",
-                &format!("refs/heads/podium/{candidate}"),
+                &format!("refs/heads/{}", layout.branch(&candidate)),
             ],
         )
         .is_some();
@@ -215,17 +279,18 @@ pub fn create(wsl: Option<&WslBackend>, root: &Path, name: &str) -> CoreResult<W
         n += 1;
         candidate = format!("{slug}-{n}");
     }
-    ensure_excluded(wsl, &root)?;
+    ensure_excluded(wsl, &root, layout)?;
     let path = dir.join(&candidate);
     std::fs::create_dir_all(&dir)?;
     let path_str = crate::platform::backend_path_in(wsl, &path)?;
-    let branch = format!("podium/{candidate}");
+    let branch = layout.branch(&candidate);
     if git(wsl, &root, &["worktree", "add", &path_str, "-b", &branch]).is_none() {
         return Err(CoreError::Git(
             "git worktree add failed (does the repository have at least one commit?)".to_string(),
         ));
     }
     Ok(WorktreeInfo {
+        rel_path: layout.rel_path(&candidate),
         name: candidate,
         path,
         branch,
@@ -233,15 +298,21 @@ pub fn create(wsl: Option<&WslBackend>, root: &Path, name: &str) -> CoreResult<W
     })
 }
 
-/// List the Podium-managed worktrees (paths under `.podium/worktrees/`),
-/// parsed out of `git worktree list --porcelain`. `in_use` is always
-/// `false` here — the orchestrator fills it in from its process table.
-pub fn list(wsl: Option<&WslBackend>, root: &Path) -> CoreResult<Vec<WorktreeInfo>> {
+/// List the Podium-managed worktrees (checkouts directly under the layout's
+/// `dir`), parsed out of `git worktree list --porcelain`. That includes ones
+/// made outside Podium (e.g. by hand or a project script) in the same
+/// directory. `in_use` is always `false` here — the orchestrator fills it in
+/// from its process table.
+pub fn list(
+    wsl: Option<&WslBackend>,
+    root: &Path,
+    layout: &WorktreeLayout,
+) -> CoreResult<Vec<WorktreeInfo>> {
     let root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     ensure_git_repo(wsl, &root)?;
     let out = git(wsl, &root, &["worktree", "list", "--porcelain"])
         .ok_or_else(|| CoreError::Git("git worktree list failed".to_string()))?;
-    let base = worktrees_dir(&root);
+    let base = layout.base(&root);
     let mut infos = Vec::new();
     // Porcelain output is blank-line-separated blocks, each starting with
     // `worktree <path>` and carrying `branch refs/heads/<b>` or `detached`.
@@ -262,6 +333,7 @@ pub fn list(wsl: Option<&WslBackend>, root: &Path) -> CoreResult<Vec<WorktreeInf
             continue;
         };
         infos.push(WorktreeInfo {
+            rel_path: layout.rel_path(&name),
             name,
             path,
             branch: branch.unwrap_or_else(|| "(detached)".to_string()),
@@ -295,11 +367,17 @@ fn worktree_path(wsl: Option<&WslBackend>, p: &str, base: &Path) -> Option<PathB
 
 /// Remove the worktree named `name`. A manually deleted directory is pruned
 /// and counts as removed; uncommitted changes are refused unless `force`.
-/// The `podium/<name>` branch is intentionally kept — commits are never
+/// The `<prefix><name>` branch is intentionally kept — commits are never
 /// thrown away here.
-pub fn remove(wsl: Option<&WslBackend>, root: &Path, name: &str, force: bool) -> CoreResult<()> {
+pub fn remove(
+    wsl: Option<&WslBackend>,
+    root: &Path,
+    layout: &WorktreeLayout,
+    name: &str,
+    force: bool,
+) -> CoreResult<()> {
     let root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let entry = list(wsl, &root)?
+    let entry = list(wsl, &root, layout)?
         .into_iter()
         .find(|w| w.name == name)
         .ok_or(CoreError::WorktreeNotFound)?;
@@ -405,7 +483,8 @@ mod tests {
     #[cfg(windows)]
     fn create_worktree_path_has_no_verbatim_prefix_on_windows() {
         let repo = init_repo();
-        let wt = create(None, repo.path(), "Fix Login").expect("create");
+        let wt =
+            create(None, repo.path(), &WorktreeLayout::default(), "Fix Login").expect("create");
         assert!(
             !wt.path.to_string_lossy().starts_with(r"\\?\"),
             "worktree path must not be a verbatim path: {:?}",
@@ -427,7 +506,8 @@ mod tests {
     #[test]
     fn create_makes_worktree_branch_and_exclude() {
         let repo = init_repo();
-        let wt = create(None, repo.path(), "Fix Login").expect("create");
+        let wt =
+            create(None, repo.path(), &WorktreeLayout::default(), "Fix Login").expect("create");
         assert_eq!(wt.name, "fix-login");
         assert_eq!(wt.branch, "podium/fix-login");
         assert!(wt.path.is_dir());
@@ -447,8 +527,8 @@ mod tests {
     #[test]
     fn exclude_append_is_idempotent() {
         let repo = init_repo();
-        create(None, repo.path(), "one").unwrap();
-        create(None, repo.path(), "two").unwrap();
+        create(None, repo.path(), &WorktreeLayout::default(), "one").unwrap();
+        create(None, repo.path(), &WorktreeLayout::default(), "two").unwrap();
         let root = std::fs::canonicalize(repo.path()).unwrap();
         let exclude = std::fs::read_to_string(root.join(".git/info/exclude")).unwrap();
         let hits = exclude.lines().filter(|l| l.trim() == ".podium/").count();
@@ -458,20 +538,27 @@ mod tests {
     #[test]
     fn create_dedupes_against_dir_and_leftover_branch() {
         let repo = init_repo();
-        let first = create(None, repo.path(), "task").unwrap();
+        let first = create(None, repo.path(), &WorktreeLayout::default(), "task").unwrap();
         assert_eq!(first.name, "task");
-        let second = create(None, repo.path(), "task").unwrap();
+        let second = create(None, repo.path(), &WorktreeLayout::default(), "task").unwrap();
         assert_eq!(second.name, "task-2");
         // Remove task-2's checkout; its branch stays → next create skips it.
-        remove(None, repo.path(), "task-2", false).unwrap();
-        let third = create(None, repo.path(), "task").unwrap();
+        remove(
+            None,
+            repo.path(),
+            &WorktreeLayout::default(),
+            "task-2",
+            false,
+        )
+        .unwrap();
+        let third = create(None, repo.path(), &WorktreeLayout::default(), "task").unwrap();
         assert_eq!(third.name, "task-3");
     }
 
     #[test]
     fn list_only_reports_podium_worktrees() {
         let repo = init_repo();
-        create(None, repo.path(), "mine").unwrap();
+        create(None, repo.path(), &WorktreeLayout::default(), "mine").unwrap();
         // A non-Podium worktree elsewhere must not show up.
         let other = tempfile::tempdir().unwrap();
         run(
@@ -484,7 +571,7 @@ mod tests {
                 "not-podium",
             ],
         );
-        let listed = list(None, repo.path()).unwrap();
+        let listed = list(None, repo.path(), &WorktreeLayout::default()).unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].name, "mine");
         assert_eq!(listed[0].branch, "podium/mine");
@@ -494,14 +581,20 @@ mod tests {
     #[test]
     fn remove_refuses_dirty_unless_forced() {
         let repo = init_repo();
-        let wt = create(None, repo.path(), "dirty").unwrap();
+        let wt = create(None, repo.path(), &WorktreeLayout::default(), "dirty").unwrap();
         // An untracked file counts as dirty.
         std::fs::write(wt.path.join("scratch.txt"), "wip\n").unwrap();
         assert!(matches!(
-            remove(None, repo.path(), "dirty", false),
+            remove(
+                None,
+                repo.path(),
+                &WorktreeLayout::default(),
+                "dirty",
+                false
+            ),
             Err(CoreError::WorktreeDirty)
         ));
-        remove(None, repo.path(), "dirty", true).unwrap();
+        remove(None, repo.path(), &WorktreeLayout::default(), "dirty", true).unwrap();
         assert!(!wt.path.exists());
         // The branch survives removal.
         let branches = git_stdout(repo.path(), &["branch", "--list", "podium/dirty"]);
@@ -511,11 +604,26 @@ mod tests {
     #[test]
     fn remove_clean_worktree_and_missing_name() {
         let repo = init_repo();
-        create(None, repo.path(), "clean").unwrap();
-        remove(None, repo.path(), "clean", false).unwrap();
-        assert!(list(None, repo.path()).unwrap().is_empty());
+        create(None, repo.path(), &WorktreeLayout::default(), "clean").unwrap();
+        remove(
+            None,
+            repo.path(),
+            &WorktreeLayout::default(),
+            "clean",
+            false,
+        )
+        .unwrap();
+        assert!(list(None, repo.path(), &WorktreeLayout::default())
+            .unwrap()
+            .is_empty());
         assert!(matches!(
-            remove(None, repo.path(), "clean", false),
+            remove(
+                None,
+                repo.path(),
+                &WorktreeLayout::default(),
+                "clean",
+                false
+            ),
             Err(CoreError::WorktreeNotFound)
         ));
     }
@@ -523,17 +631,19 @@ mod tests {
     #[test]
     fn remove_prunes_a_manually_deleted_checkout() {
         let repo = init_repo();
-        let wt = create(None, repo.path(), "gone").unwrap();
+        let wt = create(None, repo.path(), &WorktreeLayout::default(), "gone").unwrap();
         std::fs::remove_dir_all(&wt.path).unwrap();
-        remove(None, repo.path(), "gone", false).unwrap();
-        assert!(list(None, repo.path()).unwrap().is_empty());
+        remove(None, repo.path(), &WorktreeLayout::default(), "gone", false).unwrap();
+        assert!(list(None, repo.path(), &WorktreeLayout::default())
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
     fn current_branch_reports_head_and_worktree_branches() {
         let repo = init_repo();
         assert_eq!(current_branch(None, repo.path()).as_deref(), Some("main"));
-        let wt = create(None, repo.path(), "feature").unwrap();
+        let wt = create(None, repo.path(), &WorktreeLayout::default(), "feature").unwrap();
         assert_eq!(
             current_branch(None, &wt.path).as_deref(),
             Some("podium/feature")
@@ -544,14 +654,61 @@ mod tests {
     }
 
     #[test]
+    fn a_custom_layout_sets_dir_branch_and_exclude() {
+        let repo = init_repo();
+        let layout = WorktreeLayout {
+            dir: ".worktrees".to_string(),
+            branch_prefix: "issue/".to_string(),
+        };
+        let wt = create(None, repo.path(), &layout, "Connect 123").unwrap();
+        assert_eq!(wt.name, "connect-123");
+        assert_eq!(wt.branch, "issue/connect-123");
+        assert_eq!(wt.rel_path, ".worktrees/connect-123");
+        assert!(wt.path.ends_with(".worktrees/connect-123"));
+        // `dunce`: git cannot take Windows' `\\?\` form for the path below.
+        let root = dunce::canonicalize(repo.path()).unwrap();
+        let exclude = std::fs::read_to_string(root.join(".git/info/exclude")).unwrap();
+        assert!(exclude.lines().any(|l| l.trim() == ".worktrees/"));
+        let status = git_stdout(repo.path(), &["status", "--porcelain"]);
+        assert!(status.trim().is_empty(), "worktree dir must be ignored");
+
+        // A checkout made outside Podium in the same directory is listed too;
+        // the default layout no longer sees any of them.
+        run(
+            repo.path(),
+            &[
+                "worktree",
+                "add",
+                root.join(".worktrees").join("by-hand").to_str().unwrap(),
+                "-b",
+                "issue/by-hand",
+            ],
+        );
+        let names: Vec<_> = list(None, repo.path(), &layout)
+            .unwrap()
+            .into_iter()
+            .map(|w| w.name)
+            .collect();
+        assert_eq!(names, ["by-hand", "connect-123"]);
+        assert!(list(None, repo.path(), &WorktreeLayout::default())
+            .unwrap()
+            .is_empty());
+
+        // A leftover `issue/<name>` branch bumps the name, as `podium/` does.
+        remove(None, repo.path(), &layout, "connect-123", false).unwrap();
+        let again = create(None, repo.path(), &layout, "connect-123").unwrap();
+        assert_eq!(again.name, "connect-123-2");
+    }
+
+    #[test]
     fn non_git_dir_is_rejected() {
         let dir = tempfile::tempdir().unwrap();
         assert!(matches!(
-            create(None, dir.path(), "x"),
+            create(None, dir.path(), &WorktreeLayout::default(), "x"),
             Err(CoreError::NotAGitRepo)
         ));
         assert!(matches!(
-            list(None, dir.path()),
+            list(None, dir.path(), &WorktreeLayout::default()),
             Err(CoreError::NotAGitRepo)
         ));
     }

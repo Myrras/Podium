@@ -42,7 +42,7 @@ use crate::subagent::{
 use crate::sweep::{SweepConfig, SweepManager, SweepRun};
 use crate::todo::{TodoInfo, TodoStore};
 use crate::triage::{TriageConfig, TriageItem, TriageManager};
-use crate::worktree::WorktreeInfo;
+use crate::worktree::{WorktreeInfo, WorktreeLayout};
 
 /// Capacity (in chunks) of each process's raw-output broadcast channel.
 const CHUNK_CHANNEL_CAPACITY: usize = 1024;
@@ -99,6 +99,13 @@ pub struct ProjectInfo {
     /// shell setting is meant for the backend's shell, so the UI leaves it
     /// out for these and lets the native default (PowerShell) open instead.
     pub native_in_wsl_mode: bool,
+    /// `podium.yml`'s `agents.worktree`: the New agent dialog starts with
+    /// its worktree box ticked.
+    pub worktree_by_default: bool,
+    /// Where this project's worktrees go (relative, `/`-separated) and the
+    /// prefix of their branches, for the dialog's help text.
+    pub worktree_dir: String,
+    pub worktree_branch_prefix: String,
 }
 
 struct ProjectHandle {
@@ -109,6 +116,9 @@ struct ProjectHandle {
     icon_initials: String,
     config_error: Option<String>,
     agents: AgentsConfig,
+    /// Where this project's worktrees live and how their branches are named
+    /// (`podium.yml`'s `worktrees` block, or Podium's defaults).
+    worktrees: WorktreeLayout,
     /// User-set display-name override (persisted in `workspace.json`). When
     /// set it wins over `name` and drives the badge initials; a config reload
     /// leaves it untouched.
@@ -140,6 +150,9 @@ impl ProjectHandle {
             sections: self.sections,
             color: self.color.clone(),
             native_in_wsl_mode: crate::platform::wsl().is_some() && self.wsl.is_none(),
+            worktree_by_default: self.agents.worktree,
+            worktree_dir: self.worktrees.dir.clone(),
+            worktree_branch_prefix: self.worktrees.branch_prefix.clone(),
         }
     }
 }
@@ -221,7 +234,10 @@ struct Relaunch {
 }
 
 impl ManagedProcess {
-    fn info(&self, id: ProcessId) -> ProcessInfo {
+    /// `worktrees_base` is the owning project's worktree directory, from
+    /// which the `worktree` badge is derived; `None` (no such project) gives
+    /// no badge.
+    fn info(&self, id: ProcessId, worktrees_base: Option<&Path>) -> ProcessInfo {
         ProcessInfo {
             id,
             project_id: self.project_id,
@@ -230,7 +246,8 @@ impl ManagedProcess {
             status: self.status.clone(),
             restart_policy: self.spec.restart_policy,
             command: self.spec.command.clone(),
-            worktree: crate::process::worktree_name_from_cwd(&self.spec.cwd),
+            worktree: worktrees_base
+                .and_then(|base| crate::process::worktree_name_from_cwd(&self.spec.cwd, base)),
             color: self.spec.color.clone(),
             viewing: self.viewing,
             // Filled in by `process_info_in`, which can see the sub-agents.
@@ -858,7 +875,7 @@ impl Orchestrator {
                 prompt: Some(task.to_string()),
                 todo_ids: Vec::new(),
                 scratchpad_ids: Vec::new(),
-                worktree: false,
+                worktree: Some(false),
                 worktree_name: None,
                 args_override: args,
                 resume_session_id: None,
@@ -1648,6 +1665,7 @@ impl Orchestrator {
                         icon_initials,
                         config_error: None,
                         agents: AgentsConfig::default(),
+                        worktrees: WorktreeLayout::default(),
                         name_override: None,
                         sections: ProjectSections::default(),
                         color: None,
@@ -1665,12 +1683,26 @@ impl Orchestrator {
         let loaded = tokio::task::spawn_blocking(move || project::load_project_config(&root))
             .await
             .map_err(|e| CoreError::Config(format!("config load task failed: {e}")))?;
-        let (name, icon_initials, config_error, configured, agents) = match loaded {
-            Ok(Some(cfg)) => (cfg.name, cfg.icon_initials, None, cfg.processes, cfg.agents),
+        let (name, icon_initials, config_error, configured, agents, worktrees) = match loaded {
+            Ok(Some(cfg)) => (
+                cfg.name,
+                cfg.icon_initials,
+                None,
+                cfg.processes,
+                cfg.agents,
+                cfg.worktrees,
+            ),
             Ok(None) => {
                 let name = project::folder_name(&path);
                 let initials = project::derive_icon_initials(&name);
-                (name, initials, None, Vec::new(), AgentsConfig::default())
+                (
+                    name,
+                    initials,
+                    None,
+                    Vec::new(),
+                    AgentsConfig::default(),
+                    WorktreeLayout::default(),
+                )
             }
             Err(e) => {
                 let name = project::folder_name(&path);
@@ -1681,6 +1713,7 @@ impl Orchestrator {
                     Some(e.to_string()),
                     Vec::new(),
                     AgentsConfig::default(),
+                    WorktreeLayout::default(),
                 )
             }
         };
@@ -1691,6 +1724,7 @@ impl Orchestrator {
                 handle.icon_initials = icon_initials;
                 handle.config_error = config_error;
                 handle.agents = agents;
+                handle.worktrees = worktrees;
             }
             insert_configured(&mut inner, id, configured)
         };
@@ -1790,11 +1824,12 @@ impl Orchestrator {
         // asked for again — nor offered by the "suggest worktree" setting —
         // since that would make a `-2` copy. An unnamed request cannot be
         // matched, so it is passed on as it was.
+        let layout = self.project_worktree_layout(project_id);
         let made = entry.worktree
             && entry
                 .worktree_name
                 .as_deref()
-                .is_some_and(|n| crate::worktree::exists(root, n));
+                .is_some_and(|n| crate::worktree::exists(root, &layout, n));
         // The to-dos/scratchpads are re-assigned, not handed over: a prompt
         // composed from them would land in the resumed conversation as a
         // fresh user message.
@@ -1808,7 +1843,7 @@ impl Orchestrator {
                 prompt: None,
                 todo_ids: Vec::new(),
                 scratchpad_ids: Vec::new(),
-                worktree: entry.worktree && !made,
+                worktree: Some(entry.worktree && !made),
                 worktree_name: entry.worktree_name.clone(),
                 suggest_worktree: !made,
                 subagent: None,
@@ -2084,6 +2119,16 @@ impl Orchestrator {
         let inner = self.inner.lock().expect(LOCK_POISONED);
         let handle = inner.projects.get(&id).ok_or(CoreError::ProjectNotFound)?;
         Ok((handle.root.clone(), handle.wsl))
+    }
+
+    /// The project's worktree layout (Podium's default for an unknown id).
+    fn project_worktree_layout(&self, id: ProjectId) -> WorktreeLayout {
+        let inner = self.inner.lock().expect(LOCK_POISONED);
+        inner
+            .projects
+            .get(&id)
+            .map(|h| h.worktrees.clone())
+            .unwrap_or_default()
     }
 
     /// Root path of an open project (to-dos are keyed by it).
@@ -2631,12 +2676,24 @@ impl Orchestrator {
                 .await
                 .map_err(|e| CoreError::Config(format!("config load task failed: {e}")))?
         };
-        let (name, icon_initials, configured, agents) = match loaded {
-            Ok(Some(cfg)) => (cfg.name, cfg.icon_initials, cfg.processes, cfg.agents),
+        let (name, icon_initials, configured, agents, worktrees) = match loaded {
+            Ok(Some(cfg)) => (
+                cfg.name,
+                cfg.icon_initials,
+                cfg.processes,
+                cfg.agents,
+                cfg.worktrees,
+            ),
             Ok(None) => {
                 let name = project::folder_name(&root);
                 let initials = project::derive_icon_initials(&name);
-                (name, initials, Vec::new(), AgentsConfig::default())
+                (
+                    name,
+                    initials,
+                    Vec::new(),
+                    AgentsConfig::default(),
+                    WorktreeLayout::default(),
+                )
             }
             Err(e) => {
                 {
@@ -2663,6 +2720,7 @@ impl Orchestrator {
             handle.icon_initials = icon_initials;
             handle.config_error = None;
             handle.agents = agents;
+            handle.worktrees = worktrees;
             let old: Vec<ProcessId> = inner
                 .processes
                 .iter()
@@ -2748,7 +2806,8 @@ impl Orchestrator {
     /// When `worktree` is true the agent is *told* to move its work into a
     /// Podium-managed git worktree it creates itself (`create_worktree` over
     /// MCP), optionally named `worktree_name`; Podium does not create one, so
-    /// the agent still starts in the project root. `args_override`, when
+    /// the agent still starts in the project root. `None` takes the project's
+    /// `agents.worktree` default from `podium.yml`. `args_override`, when
     /// `Some`, replaces the global Settings → Agents default args for this
     /// spawn only (still merged with the project's `agents.extra_args` per the
     /// merge mode). On a start
@@ -2763,7 +2822,7 @@ impl Orchestrator {
         prompt: Option<String>,
         todo_ids: Vec<TodoId>,
         scratchpad_ids: Vec<ScratchpadId>,
-        worktree: bool,
+        worktree: Option<bool>,
         worktree_name: Option<String>,
         args_override: Option<Vec<String>>,
     ) -> CoreResult<ProcessId> {
@@ -2842,6 +2901,9 @@ impl Orchestrator {
             let color = pick_session_color(&inner, project_id);
             (root, wsl, agents, names, color)
         };
+        // An explicit choice (the dialog's box, MCP's `worktree`) wins; else
+        // the project's `podium.yml` default.
+        let worktree = worktree.unwrap_or(agents.worktree);
         // Adapter precedence: an explicit choice, then the project's pinned
         // `agents.default_adapter`, then the global Settings → Agents default,
         // then the built-in fallback.
@@ -3210,7 +3272,7 @@ impl Orchestrator {
             .iter()
             .filter(|(id, _)| !inner.subagents.contains(id))
             .filter(|(_, p)| project_id.is_none_or(|pid| p.project_id == pid))
-            .map(|(id, p)| p.info(*id))
+            .filter_map(|(id, _)| process_info_in(&inner, *id))
             .collect()
     }
 
@@ -3475,7 +3537,8 @@ impl Orchestrator {
     /// blocking-friendly context.
     pub fn list_worktrees(&self, project_id: ProjectId) -> CoreResult<Vec<WorktreeInfo>> {
         let (root, wsl) = self.project_root_and_backend(project_id)?;
-        let mut infos = crate::worktree::list(wsl, &root)?;
+        let layout = self.project_worktree_layout(project_id);
+        let mut infos = crate::worktree::list(wsl, &root, &layout)?;
         let inner = self.inner.lock().expect(LOCK_POISONED);
         for info in &mut infos {
             info.in_use = inner.processes.values().any(|p| {
@@ -3517,11 +3580,13 @@ impl Orchestrator {
     }
 
     /// Create a Podium-managed git worktree in the project (name slugified
-    /// and de-duplicated). Shells out to git — call from a blocking-friendly
+    /// and de-duplicated), in the directory and on the branch prefix the
+    /// project's `podium.yml` sets. Shells out to git — call from a blocking-friendly
     /// context. Emits `WorktreesChanged` for the project.
     pub fn create_worktree(&self, project_id: ProjectId, name: &str) -> CoreResult<WorktreeInfo> {
         let (root, wsl) = self.project_root_and_backend(project_id)?;
-        let info = crate::worktree::create(wsl, &root, name)?;
+        let layout = self.project_worktree_layout(project_id);
+        let info = crate::worktree::create(wsl, &root, &layout, name)?;
         self.events
             .publish(PodiumEvent::WorktreesChanged { project_id });
         Ok(info)
@@ -3529,7 +3594,7 @@ impl Orchestrator {
 
     /// Remove a Podium-managed git worktree. Refused while an active process
     /// runs in it, or while it has uncommitted changes unless `force`; its
-    /// `podium/<name>` branch is kept. Shells out to git — call from a
+    /// branch is kept. Shells out to git — call from a
     /// blocking-friendly context. Emits `WorktreesChanged` for the project.
     pub fn remove_worktree(
         &self,
@@ -3545,7 +3610,8 @@ impl Orchestrator {
         if in_use {
             return Err(CoreError::WorktreeInUse);
         }
-        crate::worktree::remove(wsl, &root, name, force)?;
+        let layout = self.project_worktree_layout(project_id);
+        crate::worktree::remove(wsl, &root, &layout, name, force)?;
         self.events
             .publish(PodiumEvent::WorktreesChanged { project_id });
         Ok(())
@@ -3753,7 +3819,10 @@ impl Orchestrator {
             Some(prompt),
             todo_ids,
             Vec::new(),
-            false,
+            // Never a worktree of its own, whatever the project default: the
+            // session it replaces may already have made one, and the
+            // carried-over to-dos say where the work is.
+            Some(false),
             None,
             None,
         )
@@ -4049,7 +4118,8 @@ struct AgentSpawn {
     prompt: Option<String>,
     todo_ids: Vec<TodoId>,
     scratchpad_ids: Vec<ScratchpadId>,
-    worktree: bool,
+    /// `None` takes the project's `agents.worktree` default.
+    worktree: Option<bool>,
     worktree_name: Option<String>,
     args_override: Option<Vec<String>>,
     resume_session_id: Option<String>,
@@ -4074,7 +4144,12 @@ struct Spawned {
 /// A process's snapshot, with [`ProcessInfo::subagent`] filled in for one of
 /// the assistant's sub-agents.
 fn process_info_in(inner: &Inner, id: ProcessId) -> Option<ProcessInfo> {
-    let mut info = inner.processes.get(&id)?.info(id);
+    let proc = inner.processes.get(&id)?;
+    let base = inner
+        .projects
+        .get(&proc.project_id)
+        .map(|h| h.worktrees.base(&h.root));
+    let mut info = proc.info(id, base.as_deref());
     info.subagent = inner.subagents.get(&id).map(SubagentRecord::meta);
     Some(info)
 }
@@ -6438,6 +6513,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_projects_worktree_layout_drives_create_list_and_the_badge() {
+        let dir = init_git_repo();
+        std::fs::write(
+            dir.path().join(project::CONFIG_FILE_NAME),
+            "worktrees:\n  dir: .worktrees\n  branch_prefix: issue/\n",
+        )
+        .unwrap();
+        let orch = Orchestrator::new();
+        let project_id = orch.open_project(dir.path().to_path_buf()).await.unwrap();
+
+        let created = orch.create_worktree(project_id, "Fix Login").unwrap();
+        assert_eq!(created.branch, "issue/fix-login");
+        assert_eq!(created.rel_path, ".worktrees/fix-login");
+        let listed = orch.list_worktrees(project_id).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "fix-login");
+
+        // A terminal in the worktree carries its badge.
+        let pid = orch
+            .add_process(
+                project_id,
+                ProcessSpec {
+                    name: "shell".to_string(),
+                    command: "true".to_string(),
+                    cwd: created.path.clone(),
+                    env: Vec::new(),
+                    kind: ProcessKind::Terminal,
+                    restart_policy: RestartPolicy::Never,
+                    color: None,
+                },
+            )
+            .await
+            .unwrap();
+        let info = orch
+            .list_processes(Some(project_id))
+            .into_iter()
+            .find(|p| p.id == pid)
+            .unwrap();
+        assert_eq!(info.worktree.as_deref(), Some("fix-login"));
+        orch.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn open_worktree_in_warp_rejects_an_unknown_name() {
         let dir = init_git_repo();
         let orch = Orchestrator::new();
@@ -6628,7 +6746,7 @@ mod tests {
             None,
             todo_ids,
             Vec::new(),
-            false,
+            Some(false),
             None,
             args,
         )
@@ -6970,7 +7088,7 @@ mod tests {
                 None,
                 Vec::new(),
                 Vec::new(),
-                true,
+                Some(true),
                 Some("fictional-wt".to_string()),
                 None,
             )
@@ -6993,6 +7111,45 @@ mod tests {
             vec![(true, Some("fictional-wt".to_string()), false)]
         );
         restarted.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[cfg_attr(windows, ignore = "POSIX shell in MemoryAdapter")]
+    async fn the_projects_worktree_default_applies_unless_the_caller_chooses() {
+        let (data, project) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(
+            project.path().join(project::CONFIG_FILE_NAME),
+            "agents:\n  worktree: true\n",
+        )
+        .unwrap();
+        let root = dunce::canonicalize(project.path()).unwrap();
+        let adapter = MemoryAdapter::new(false);
+        let orch = memory_orch(data.path(), adapter.clone());
+        let id = orch.open_project(root).await.unwrap();
+        for (i, choice) in [None, Some(false), Some(true)].into_iter().enumerate() {
+            orch.spawn_agent(
+                id,
+                Some("memory".to_string()),
+                Some(format!("agent-{i}")),
+                None,
+                Vec::new(),
+                Vec::new(),
+                choice,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        let asked: Vec<bool> = adapter
+            .worktrees
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(worktree, _, _)| *worktree)
+            .collect();
+        assert_eq!(asked, [true, false, true]);
+        orch.shutdown().await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -7105,7 +7262,7 @@ mod tests {
                 None,
                 Vec::new(),
                 Vec::new(),
-                false,
+                Some(false),
                 None,
                 None,
             )
@@ -8022,7 +8179,7 @@ mod tests {
                 prompt.map(str::to_string),
                 todos,
                 Vec::new(),
-                false,
+                Some(false),
                 None,
                 None,
             )
@@ -8222,7 +8379,7 @@ mod tests {
                 None,
                 Vec::new(),
                 Vec::new(),
-                false,
+                Some(false),
                 None,
                 None,
             )
@@ -8284,7 +8441,7 @@ mod tests {
                 None,
                 Vec::new(),
                 Vec::new(),
-                false,
+                Some(false),
                 None,
                 None,
             )
@@ -8852,7 +9009,7 @@ mod tests {
                 None,
                 Vec::new(),
                 Vec::new(),
-                false,
+                Some(false),
                 None,
                 None,
             )

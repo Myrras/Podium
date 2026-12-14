@@ -97,17 +97,19 @@ pub struct ProcessInfo {
 }
 
 /// The worktree name a cwd implies: the directory name when its parent is
-/// `worktrees` under `.podium` (how [`crate::worktree::create`] lays paths
-/// out), else `None`. Derived rather than stored so it can never go stale.
+/// `worktrees_base`, the project's worktree directory (how
+/// [`crate::worktree::create`] lays paths out), else `None`. Derived rather
+/// than stored so it can never go stale.
 // ponytail: a worktree created mid-session over MCP doesn't change the
 // process's cwd, so it won't get a badge or removal guard this way.
-pub fn worktree_name_from_cwd(cwd: &std::path::Path) -> Option<String> {
-    let name = cwd.file_name()?.to_str()?.to_string();
-    let parent = cwd.parent()?;
-    if parent.file_name()? != "worktrees" || parent.parent()?.file_name()? != ".podium" {
+pub fn worktree_name_from_cwd(
+    cwd: &std::path::Path,
+    worktrees_base: &std::path::Path,
+) -> Option<String> {
+    if cwd.parent()? != worktrees_base {
         return None;
     }
-    Some(name)
+    Some(cwd.file_name()?.to_str()?.to_string())
 }
 
 #[cfg(test)]
@@ -117,18 +119,28 @@ mod tests {
 
     #[test]
     fn worktree_name_is_derived_from_the_cwd_layout() {
+        let base = Path::new("/repo/.podium/worktrees");
         assert_eq!(
-            worktree_name_from_cwd(Path::new("/repo/.podium/worktrees/fix-login")),
+            worktree_name_from_cwd(Path::new("/repo/.podium/worktrees/fix-login"), base),
             Some("fix-login".to_string())
         );
-        assert_eq!(worktree_name_from_cwd(Path::new("/repo")), None);
+        assert_eq!(worktree_name_from_cwd(Path::new("/repo"), base), None);
         assert_eq!(
-            worktree_name_from_cwd(Path::new("/repo/.podium/other/fix-login")),
+            worktree_name_from_cwd(Path::new("/repo/.podium/other/fix-login"), base),
             None
         );
+        // Another project's worktree directory is not this one's.
         assert_eq!(
-            worktree_name_from_cwd(Path::new("/repo/worktrees/fix-login")),
+            worktree_name_from_cwd(Path::new("/other/.podium/worktrees/x"), base),
             None
+        );
+        // A configured directory works the same way.
+        assert_eq!(
+            worktree_name_from_cwd(
+                Path::new("/repo/.worktrees/connect-1"),
+                Path::new("/repo/.worktrees")
+            ),
+            Some("connect-1".to_string())
         );
     }
 }

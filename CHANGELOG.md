@@ -10,6 +10,10 @@ when it merges.
 
 ## [Unreleased]
 
+### Added
+
+- **Per-project worktree settings in `podium.yml`.** `worktrees.dir` and `worktrees.branch_prefix` set where an agent's worktrees go and how their branches are named (for example `.worktrees` and `issue/`), and the sidebar lists the worktrees in that directory, including ones made outside Podium. `agents.worktree: true` makes a worktree the default for new agents in that project.
+
 ## [3.4.1] - 2026-11-26
 
 ### Fixed

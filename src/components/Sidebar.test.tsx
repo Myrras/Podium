@@ -43,6 +43,9 @@ function project(overrides: Partial<ProjectInfo> = {}): ProjectInfo {
     },
     color: null,
     nativeInWslMode: false,
+    worktreeByDefault: false,
+    worktreeDir: ".podium/worktrees",
+    worktreeBranchPrefix: "podium/",
     ...overrides,
   };
 }
@@ -70,6 +73,7 @@ function wt(name: string): WorktreeInfo {
   return {
     name,
     path: `/fake/webshop/.podium/worktrees/${name}`,
+    relPath: `.podium/worktrees/${name}`,
     branch: `podium/${name}`,
     inUse: false,
   };

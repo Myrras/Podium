@@ -22,6 +22,7 @@ function wt(name: string): WorktreeInfo {
   return {
     name,
     path: `/repo/.podium/worktrees/${name}`,
+    relPath: `.podium/worktrees/${name}`,
     branch: `podium/${name}`,
     inUse: false,
   };
