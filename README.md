@@ -539,6 +539,9 @@ last) line, so a multi-line draft still navigates normally.
   "you"/"user" falls back to `agent`.
 - Spawned agents get `PODIUM_PROJECT_ID` and `PODIUM_PROCESS_ID` in their
   environment; that's how an agent claims a to-do or renames its own session.
+- A Claude Code agent's session title follows its Podium name, as
+  `podium-<tag> <name>`, so `claude --resume` lists it by name. A rename shows
+  up there at the agent's next prompt.
 - `PODIUM_APP_DATA_DIR` overrides where the app (and the bridge) looks for its
   data directory.
 - Podium's own sessions can message each other, and `verify_sender` is the

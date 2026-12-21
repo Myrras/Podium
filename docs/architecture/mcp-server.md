@@ -35,7 +35,7 @@ route (see [Routes](#routes)).
 | `add_todo_link` | Pin an issue/PR URL to the top of a to-do. |
 | `set_todo_archived` | Archive or unarchive a to-do. |
 | `assign_todo` | A running agent self-assigns a to-do via its `PODIUM_PROCESS_ID`, so the user sees who owns it. Blocked if the to-do is already owned by another live session. |
-| `rename_session` | A running agent renames itself via its `PODIUM_PROCESS_ID` to reflect what the session is about. |
+| `rename_session` | A running agent renames itself via its `PODIUM_PROCESS_ID` to reflect what the session is about. A Claude Code agent's session title follows at its next prompt (`podium-<tag> <name>`). |
 
 ### Scratchpads and worktrees
 

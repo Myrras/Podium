@@ -40,8 +40,9 @@ over MCP).
 
 ### Agent hooks
 
-`activity/hooks.rs` adds five Claude Code command hooks (`SessionStart`,
-`SubagentStart`, `SubagentStop`, `Stop`, `PostToolUse` on `Bash`) to the
+`activity/hooks.rs` adds six Claude Code command hooks (`SessionStart`,
+`SubagentStart`, `SubagentStop`, `Stop`, `PostToolUse` on `Bash`,
+`UserPromptSubmit`) to the
 `--settings` Podium already passes, to count running sub-agents and background
 shells. Every payload's `transcript_path` also names the Claude config dir the
 agent really uses (`Store::config_dir`). Each hook
@@ -49,6 +50,16 @@ writes one event file (`<secs>-<pid>.json`, temp name then rename) into
 `<mcp config dir>/hooks/<process id>/` (dir 0700, files 0600). `Store::counts`
 drains and deletes them on every activity poll. `PostToolUse` saves only a
 payload that starts a background shell (`"backgroundTaskId"`).
+
+`SessionStart` and `UserPromptSubmit` also answer with
+`hookSpecificOutput.sessionTitle` read from `title` in that dir (a JSON
+string, `hooks::set_title`): the Claude session title, which is also its peer
+name. Podium writes it on every start and on `rename_process`, as
+`podium-<tag> <name>`, so `/resume` shows Podium's name. Claude Code applies
+`sessionTitle` only from those two events (not `PostToolUse` or `Stop`), so a
+rename lands at the agent's next prompt; at launch `SessionStart` overrides
+the bare `-n podium-<tag>`. `UserPromptSubmit` saves no event: its payload is
+the prompt.
 
 An agent whose turn ended while a background shell still runs reads Working,
 not Idle.
