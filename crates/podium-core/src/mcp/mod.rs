@@ -11,6 +11,7 @@
 //! IPC bridge.
 
 pub mod bridge;
+pub mod cli;
 pub mod install;
 pub mod tools;
 

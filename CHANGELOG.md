@@ -10,6 +10,12 @@ when it merges.
 
 ## [Unreleased]
 
+### Added
+
+- `podium todo-title` prints the to-do assigned to the current agent session,
+  for a Claude Code statusline; `podium scratchpad-create --title <t>` saves
+  stdin as a new scratchpad, for hooks.
+
 ## [3.4.1] - 2026-11-26
 
 ### Fixed

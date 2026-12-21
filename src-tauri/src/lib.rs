@@ -430,24 +430,28 @@ fn init_backend(app_data_dir: &std::path::Path) {
     }
 }
 
+/// The 0600 `mcp/server.json` (URL + token of the running MCP server) in the
+/// app data dir; `PODIUM_APP_DATA_DIR` overrides that dir for non-standard
+/// setups. Mirrors Tauri's `app_data_dir` ({data_dir}/{identifier}) without
+/// booting a Tauri app; the identifier matches `tauri.conf.json`.
+fn server_json_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("PODIUM_APP_DATA_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| dirs::data_dir().map(|dir| dir.join("com.podium.app")))
+        .map(|dir| dir.join("mcp").join("server.json"))
+}
+
 /// Run the `mcp-bridge` subcommand: a headless stdio ↔ streamable-HTTP proxy
 /// external MCP clients launch instead of connecting to the built-in server
 /// directly (its port and bearer token rotate every app run). Connection
-/// details come from the 0600 `mcp/server.json` in the app data dir;
-/// `PODIUM_APP_DATA_DIR` overrides that dir for non-standard setups.
+/// details come from [`server_json_path`].
 pub fn run_mcp_bridge() -> std::process::ExitCode {
     use std::process::ExitCode;
 
-    // Mirror Tauri's `app_data_dir` ({data_dir}/{identifier}) without
-    // booting a Tauri app; the identifier matches `tauri.conf.json`.
-    let data_dir = std::env::var_os("PODIUM_APP_DATA_DIR")
-        .map(std::path::PathBuf::from)
-        .or_else(|| dirs::data_dir().map(|dir| dir.join("com.podium.app")));
-    let Some(data_dir) = data_dir else {
+    let Some(server_json) = server_json_path() else {
         eprintln!("podium mcp-bridge: could not resolve the app data directory");
         return ExitCode::FAILURE;
     };
-    let server_json = data_dir.join("mcp").join("server.json");
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -465,6 +469,78 @@ pub fn run_mcp_bridge() -> std::process::ExitCode {
         Err(e) => {
             eprintln!("podium mcp-bridge: {e}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// Run the `todo-title` / `scratchpad-create` subcommands (`args` starts at
+/// the subcommand): one-shot MCP calls for statuslines and hooks.
+pub fn run_cli(args: &[String]) -> std::process::ExitCode {
+    use podium_core::mcp::cli::{self, Command};
+    use std::io::Read;
+    use std::process::ExitCode;
+
+    let command = match cli::parse(args, |key| std::env::var(key).ok()) {
+        Ok(command) => command,
+        // todo-title stays silent: a statusline must never show an error.
+        Err(_) if args[0] == "todo-title" => return ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("podium {}: {e}", args[0]);
+            return ExitCode::FAILURE;
+        }
+    };
+    let Some(server_json) = server_json_path() else {
+        if matches!(command, Command::TodoTitle { .. }) {
+            return ExitCode::SUCCESS;
+        }
+        eprintln!("podium scratchpad-create: could not resolve the app data directory");
+        return ExitCode::FAILURE;
+    };
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        eprintln!("podium {}: failed to start async runtime", args[0]);
+        return ExitCode::FAILURE;
+    };
+    match command {
+        Command::TodoTitle { process_id } => {
+            // A statusline polls every few seconds: never hang it on a
+            // stuck server.
+            // The timer needs the runtime, so build it inside `block_on`.
+            let title = runtime.block_on(async {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    cli::todo_title(server_json, &process_id),
+                )
+                .await
+            });
+            if let Ok(Some(title)) = title {
+                println!("{title}");
+            }
+            ExitCode::SUCCESS
+        }
+        Command::ScratchpadCreate { project_id, title } => {
+            let mut body = String::new();
+            if let Err(e) = std::io::stdin().read_to_string(&mut body) {
+                eprintln!("podium scratchpad-create: could not read stdin: {e}");
+                return ExitCode::FAILURE;
+            }
+            match runtime.block_on(cli::scratchpad_create(
+                server_json,
+                &project_id,
+                &title,
+                &body,
+            )) {
+                Ok(id) => {
+                    println!("{id}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("podium scratchpad-create: {e}");
+                    ExitCode::FAILURE
+                }
+            }
         }
     }
 }
