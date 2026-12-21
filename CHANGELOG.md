@@ -10,6 +10,8 @@ when it merges.
 
 ## [Unreleased]
 
+## [3.5.0] - 2026-12-21
+
 ### Added
 
 - `podium todo-title` prints the to-do assigned to the current agent session,
