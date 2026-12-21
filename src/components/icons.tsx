@@ -29,6 +29,10 @@ import {
   Italic,
   Link,
   Link2,
+  Mic,
+  Ticket,
+  Volume2,
+  VolumeX,
   List,
   ListChecks,
   ListOrdered,
@@ -113,6 +117,11 @@ export const AttachIcon = icon(Paperclip, { size: 15 });
 export const ImageAttachmentIcon = icon(ImageGlyph, { size: 14 });
 export const FileAttachmentIcon = icon(FileGlyph, { size: 14 });
 export const ReplyIcon = icon(Reply);
+// Voice: push-to-talk, read-aloud on/off, ticket triage.
+export const MicIcon = icon(Mic, { size: 15 });
+export const VoiceOnIcon = icon(Volume2);
+export const VoiceOffIcon = icon(VolumeX);
+export const TriageIcon = icon(Ticket);
 // Overview rows: park until it changes, and bring a parked item back.
 export const ParkIcon = icon(Moon);
 export const BringBackIcon = icon(Undo2);

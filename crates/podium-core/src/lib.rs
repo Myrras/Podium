@@ -29,6 +29,7 @@ pub mod scratchpad;
 pub mod subagent;
 pub mod sweep;
 pub mod todo;
+pub mod voice;
 pub mod worktree;
 
 pub use activity::ReportedState;

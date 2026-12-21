@@ -26,6 +26,8 @@ vi.mock("../ipc/commands", () => ({
   assistantResponseReply: vi.fn(() => Promise.resolve(true)),
   assistantSubagentsList: vi.fn(() => Promise.resolve([])),
   assistantSubagentStop: vi.fn(() => Promise.resolve()),
+  assistantSpeak: vi.fn(() => Promise.resolve()),
+  assistantTranscribe: vi.fn(() => Promise.resolve("")),
   toIpcError: (e: unknown) => {
     if (typeof e === "object" && e !== null && "kind" in e && "message" in e) {
       return e as { kind: string; message: string };
@@ -49,8 +51,10 @@ import {
   assistantNewConversation,
   assistantResponsesList,
   assistantSend,
+  assistantSpeak,
   assistantSubagentStop,
   assistantSubagentsList,
+  assistantTranscribe,
 } from "../ipc/commands";
 import type { ResponseItem, SubagentInfo } from "../ipc/types";
 
@@ -69,7 +73,11 @@ vi.mock("./agentActivityStore", () => ({
 
 import { useFloorStore } from "./floorStore";
 import { useLayoutStore } from "./layoutStore";
-import { resetSeenResponses, useAssistantStore } from "./assistantStore";
+import {
+  resetSeenResponses,
+  TRIAGE_PROMPT,
+  useAssistantStore,
+} from "./assistantStore";
 
 function responseItem(overrides: Partial<ResponseItem> = {}): ResponseItem {
   return {
@@ -1118,5 +1126,89 @@ describe("assistantStore — sub-agents", () => {
 
       expect(notifyAssistant).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe("assistantStore — voice", () => {
+  beforeEach(() => {
+    vi.mocked(assistantSend).mockClear();
+    vi.mocked(assistantSend).mockResolvedValue(true);
+    vi.mocked(assistantSpeak).mockClear();
+    vi.mocked(assistantTranscribe).mockReset();
+    useAssistantStore.setState({ messages: [], busy: false, voice: false });
+  });
+
+  it("reads out only the replies that arrived since the voice came on", () => {
+    const { apply } = useAssistantStore.getState();
+    apply({ type: "message", text: "Said before." });
+    apply({ type: "turnEnd", error: null });
+    expect(assistantSpeak).not.toHaveBeenCalled();
+
+    useAssistantStore.getState().setVoice(true);
+    apply({ type: "message", text: "**Ticket 1**: export fails." });
+    apply({ type: "tool", name: "get-vraag" });
+    apply({ type: "message", text: "Your verdict?" });
+    apply({ type: "turnEnd", error: null });
+    expect(assistantSpeak).toHaveBeenCalledTimes(1);
+    expect(assistantSpeak).toHaveBeenCalledWith(
+      "**Ticket 1**: export fails.\n\nYour verdict?",
+    );
+
+    // The next turn reads only its own reply.
+    apply({ type: "message", text: "Draft ready." });
+    apply({ type: "turnEnd", error: null });
+    expect(assistantSpeak).toHaveBeenLastCalledWith("Draft ready.");
+  });
+
+  it("stops reading when the voice goes off and stays quiet after", () => {
+    const store = useAssistantStore.getState();
+    store.setVoice(true);
+    store.setVoice(false);
+    expect(assistantSpeak).toHaveBeenCalledWith("");
+    vi.mocked(assistantSpeak).mockClear();
+    store.apply({ type: "message", text: "Not read." });
+    store.apply({ type: "turnEnd", error: null });
+    expect(assistantSpeak).not.toHaveBeenCalled();
+  });
+
+  it("sends a dictation as the user's turn", async () => {
+    vi.mocked(assistantTranscribe).mockResolvedValue(
+      "Zet hem op info klant nodig",
+    );
+    const audio = new Uint8Array([1, 2]);
+    await useAssistantStore.getState().dictate(audio);
+    expect(assistantTranscribe).toHaveBeenCalledWith(audio);
+    expect(assistantSend).toHaveBeenCalledWith(
+      "Zet hem op info klant nodig",
+      [],
+    );
+  });
+
+  it("reports silence and a missing whisper.cpp in the chat, sending nothing", async () => {
+    await useAssistantStore.getState().dictate(new Uint8Array());
+    vi.mocked(assistantTranscribe).mockRejectedValue({
+      kind: "voice",
+      message:
+        "whisper.cpp is not installed: run `brew install whisper-cpp`, then try again.",
+    });
+    await useAssistantStore.getState().dictate(new Uint8Array());
+    expect(assistantSend).not.toHaveBeenCalled();
+    const notices = useAssistantStore
+      .getState()
+      .messages.filter((m) => m.role === "notice")
+      .map((m) => m.text);
+    expect(notices).toEqual([
+      "Nothing heard. Hold the mic button while you speak.",
+      "whisper.cpp is not installed: run `brew install whisper-cpp`, then try again.",
+    ]);
+  });
+
+  it("starts ticket triage with the voice on and a drafts-only prompt", async () => {
+    await useAssistantStore.getState().startTriage();
+    expect(useAssistantStore.getState().voice).toBe(true);
+    expect(assistantSend).toHaveBeenCalledWith(TRIAGE_PROMPT, []);
+    expect(TRIAGE_PROMPT).toContain("tweedelijn-tickets");
+    expect(TRIAGE_PROMPT).toContain("Drafts only");
+    expect(TRIAGE_PROMPT).toContain("Antwoorden opstellen");
   });
 });

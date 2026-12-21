@@ -18,6 +18,8 @@ when it merges.
 - Floor mode: a front desk in the corner with the assistant's bot and a queue of open items (Reply, Park, Dismiss; messages: Reply or Done), and desks that show agents ready to review or parked. In Floor mode the title bar's Assistant button is gone and the assistant's power button sits on the front desk.
 - Settings > Assistant > Desktop notifications: notify when an agent asks a question, crashed or is ready to review. Messages never notify.
 - The assistant's bot reads through letters while it checks Slack and Teams.
+- Voice for the assistant (macOS): hold the mic button to talk, transcribed on your Mac by whisper.cpp; the speaker button reads replies aloud. Nothing leaves the machine.
+- Ticket triage: the assistant reads the 2nd-line ticket queue out one ticket at a time, takes your dictated verdict and drafts the answer in the chat. Drafts only, nothing is posted.
 
 ### Changed
 

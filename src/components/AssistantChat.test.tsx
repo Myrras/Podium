@@ -6,6 +6,12 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: vi.fn(() => Promise.resolve(null)),
 }));
+const wav = new Uint8Array([82, 73, 70, 70]);
+vi.mock("../lib/voice", () => ({
+  startRecording: vi.fn(() =>
+    Promise.resolve({ stop: () => Promise.resolve(wav) }),
+  ),
+}));
 
 import { useSelectionStore } from "../lib/selection";
 import { useProjectStore } from "../state/projectStore";
@@ -148,5 +154,41 @@ describe("AssistantChat", () => {
     expect(screen.queryByText("Project: Webshop")).toBeNull();
     await user.type(input, "two{Enter}");
     expect(send).toHaveBeenLastCalledWith("two", []);
+  });
+});
+
+describe("AssistantChat — voice", () => {
+  beforeEach(() => seed(true));
+
+  it("records while the mic is held and dictates on release", async () => {
+    const dictate = vi.fn(() => Promise.resolve());
+    useAssistantStore.setState({ dictate });
+    const user = userEvent.setup();
+    renderChat();
+    const mic = screen.getByLabelText("Hold to talk");
+    await user.pointer({ keys: "[MouseLeft>]", target: mic });
+    expect(mic).toHaveAttribute("aria-pressed", "true");
+    await user.pointer({ keys: "[/MouseLeft]", target: mic });
+    expect(dictate).toHaveBeenCalledWith(wav);
+    expect(mic).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("toggles read-aloud and starts ticket triage from the header", async () => {
+    const setVoice = vi.fn();
+    const startTriage = vi.fn(() => Promise.resolve(true));
+    useAssistantStore.setState({ setVoice, startTriage });
+    const user = userEvent.setup();
+    renderChat();
+    await user.click(screen.getByLabelText("Read replies aloud"));
+    expect(setVoice).toHaveBeenCalledWith(true);
+    await user.click(screen.getByLabelText("Start ticket triage"));
+    expect(startTriage).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides the voice controls while the assistant is off", () => {
+    seed(false);
+    renderChat();
+    expect(screen.queryByLabelText("Start ticket triage")).toBeNull();
+    expect(screen.queryByLabelText("Hold to talk")).toBeNull();
   });
 });

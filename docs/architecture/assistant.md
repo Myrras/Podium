@@ -263,6 +263,32 @@ the "thinking" indicator: what is about to happen should not scroll out of
 sight while you read back. It renders only when something is running or
 waiting, so an idle panel looks exactly as it did.
 
+## Voice
+
+Push-to-talk and read-aloud, both on the machine itself (`podium_core::voice`).
+
+- **Recording** (`src/lib/voice.ts`): `getUserMedia` + a `ScriptProcessorNode`
+  in the webview, encoded as 16 kHz mono 16-bit WAV, the format whisper.cpp
+  reads. macOS needs `NSMicrophoneUsageDescription` (`src-tauri/Info.plist`).
+- **Speech-to-text**: `assistant_transcribe` writes the WAV to a temp file and
+  runs `whisper-cli -m <model> -f <wav> -l auto -nt -np`. The binary is found
+  through the login shell (`command -v`, as for `claude`) and then run
+  directly, so rc-file output never mixes into the transcript. The model is
+  `{app_data_dir}/whisper/ggml-base.bin`. A missing model or binary is
+  `CoreError::Voice` with install instructions. The store sends the text as an
+  ordinary turn.
+- **Read-aloud**: with the header toggle on, the store sends the assistant rows
+  that arrived since the last read-out to `assistant_speak` at each `turnEnd`,
+  as one utterance. `say` gets `voice::speakable(text)` (no code blocks, HTML
+  tags, link targets or markup) on stdin; a new read-out or the toggle going
+  off kills the running one. The toggle is not persisted.
+- **Ticket triage**: `startTriage` turns read-aloud on and sends
+  `TRIAGE_PROMPT` as the user's turn. The mode is that prompt: list the
+  `tweedelijn-tickets` queue read-only, summarise one ticket in 1–2 sentences,
+  wait for the dictated verdict, draft the answer in the skill's format.
+  Drafts only; the prompt forbids posting or writing anywhere. Nothing in the
+  backend enforces that beyond the autonomy gate.
+
 ## Attachments
 
 Attachments ride along with a turn (`assistant_send`'s `attachments`,

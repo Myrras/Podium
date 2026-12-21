@@ -89,6 +89,7 @@ impl From<CoreError> for IpcError {
             CoreError::IssuesGitlabAuth => "issuesGitlabAuth",
             CoreError::IssuesFetch(_) => "issuesFetch",
             CoreError::IssuesMove(_) => "issuesMove",
+            CoreError::Voice(_) => "voice",
             CoreError::Io(_) => "io",
             CoreError::Pty(_) => "pty",
             CoreError::Config(_) => "config",

@@ -31,6 +31,8 @@ import {
   assistantResolveProposal,
   assistantSetResponseState,
   assistantResponseReply,
+  assistantSpeak,
+  assistantTranscribe,
   assistantResponsesList,
   assistantSend,
   assistantSubagentStop,
@@ -350,9 +352,50 @@ interface AssistantState {
   /** Bumped to ask the composer for focus (the floor's + button). */
   focusRequest: number;
   requestFocus: () => void;
+  /** Read replies aloud. Off at every launch; off also stops the voice mid-sentence. */
+  voice: boolean;
+  setVoice: (on: boolean) => void;
+  /** Transcribe a push-to-talk recording and send it as the user's turn. */
+  dictate: (audio: Uint8Array) => Promise<void>;
+  /**
+   * Ticket triage: voice on, then the triage prompt as the user's turn. Only
+   * the user starts it; the prompt itself keeps the assistant to drafts.
+   */
+  startTriage: () => Promise<boolean>;
 }
 
+/**
+ * The user's turn that starts ticket triage. Drafts only: the assistant reads
+ * the queue and writes answers in the chat, never to the ticket system.
+ */
+export const TRIAGE_PROMPT = `Ticket triage, by voice. Drafts only: post nothing and write nothing anywhere — not to the ticket system, Slack, GitLab or the 2e-lijn artifact — and click nothing in the browser.
+
+1. Get the queue with the tweedelijn-tickets skill: only its read-only steps that list the 2nd-line tickets not yet assigned to anyone (number, subject, customer, deadline). Read each ticket with get-vraag.
+2. Go through the tickets one at a time. For each, say in one or two plain sentences (no markdown, no lists) who asks what. Then stop and wait for my verdict.
+3. My verdict comes dictated. Draft the answer in the skill's "Antwoorden opstellen" format, as raw HTML in one code block, and name the status group the skill would give it. Do not read the draft out: say "Draft ready", then move on to the next ticket.
+4. Say when the queue is done. Stop when I say stop.`;
+
+/** Id of the last chat row read aloud; only newer assistant rows are read. */
+let spokenUpTo = 0;
+
 let seq = 0;
+
+/** Read aloud the assistant's rows since the last read-out, as one utterance. */
+function speakNewReplies() {
+  const { messages, pushNotice } = useAssistantStore.getState();
+  const fresh = messages.filter((m) => m.id > spokenUpTo);
+  if (fresh.length === 0) return;
+  spokenUpTo = fresh[fresh.length - 1].id;
+  const text = fresh
+    .filter((m) => m.role === "assistant")
+    .map((m) => m.text)
+    .join("\n\n");
+  if (text) {
+    assistantSpeak(text).catch((e: unknown) =>
+      pushNotice(toIpcError(e).message),
+    );
+  }
+}
 
 function message(
   role: ChatRole,
@@ -394,6 +437,28 @@ export const useAssistantStore = create<AssistantState>((set, get) => ({
   setComposer: (composer) => set({ composer }),
   focusRequest: 0,
   requestFocus: () => set((s) => ({ focusRequest: s.focusRequest + 1 })),
+  voice: false,
+  setVoice: (voice) => {
+    // Don't read out what was said before the voice came on.
+    const { messages } = get();
+    spokenUpTo = messages[messages.length - 1]?.id ?? spokenUpTo;
+    if (!voice) void assistantSpeak("").catch(() => {});
+    set({ voice });
+  },
+  dictate: async (audio) => {
+    try {
+      const text = await assistantTranscribe(audio);
+      if (text) await get().send(text);
+      else
+        get().pushNotice("Nothing heard. Hold the mic button while you speak.");
+    } catch (e) {
+      get().pushNotice(toIpcError(e).message);
+    }
+  },
+  startTriage: async () => {
+    if (!get().voice) get().setVoice(true);
+    return get().send(TRIAGE_PROMPT);
+  },
   loadSubagents: async () => {
     const gen = subagentsSnapshotGen;
     try {
@@ -864,6 +929,7 @@ export const useAssistantStore = create<AssistantState>((set, get) => ({
           return { sweeping: event.active };
       }
     });
+    if (event.type === "turnEnd" && get().voice) speakNewReplies();
   },
 }));
 

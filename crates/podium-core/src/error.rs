@@ -104,6 +104,10 @@ pub enum CoreError {
     #[error("{0}")]
     IssuesMove(String),
 
+    /// Speech-to-text or read-aloud failed; Podium-owned text only.
+    #[error("{0}")]
+    Voice(String),
+
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 
