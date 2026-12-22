@@ -77,7 +77,12 @@ terminal, and the assistant is told to say so.
 ## Session names and `verify_sender`
 
 Each session gets a Podium-stamped name, `podium-<tag>` where the tag is the
-first 8 hex of the session's id (`-n`, `agent::peer_session_name`). The
+first 8 hex of the session's id (`-n`, `agent::peer_session_name`). Agents
+then get `podium-<tag> <podium name>` as title through their hooks
+(`agent::peer_session_title`, see
+[processes and agents](processes-and-agents.md#agent-hooks)): the tag keeps
+`verify_sender` working, and the prefix keeps `SendMessage` to
+`podium-<tag>` working, since Claude Code resolves a target name by prefix. The
 assistant's tag is a random per-app-run UUID prefix, not a fixed literal any
 local session could name itself.
 

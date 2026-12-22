@@ -64,6 +64,7 @@ function seedSpawn() {
       worktree: null,
       color: null,
       viewing: false,
+      seq: 0,
     }),
   );
   useProcessStore.setState({ ...initialProcess, spawnAgent }, true);

@@ -225,6 +225,8 @@ export interface ProcessInfo {
    * frontend, held in memory by the backend); true for at most one agent.
    */
   viewing: boolean;
+  /** Creation order across the run (a restart keeps it): higher is newer. */
+  seq: number;
   /**
    * Set only on one of the personal assistant's sub-agents (which never show
    * in `process_list`); absent on every other process.

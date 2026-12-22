@@ -7,6 +7,7 @@ import { useEffect, useLayoutEffect, useState } from "react";
 
 import { useFloorStore } from "../../state/floorStore";
 import { useLayoutStore } from "../../state/layoutStore";
+import { useProcessStore } from "../../state/processStore";
 import { FloorAgentModals } from "./FloorAgentModals";
 import { FloorBoardModal } from "./FloorBoardModal";
 import { FloorHeader } from "./FloorHeader";
@@ -17,12 +18,26 @@ import { FloorTerminalModal } from "./FloorTerminalModal";
 import { FloorWaypoints } from "./FloorWaypoints";
 import { FrontDesk } from "./FrontDesk";
 import { FrontDeskPopovers } from "./FrontDeskPopovers";
+import { FocusBeacons } from "./FocusBeacons";
 import styles from "./Floor.module.css";
 
 export function Floor() {
   const toggleDesk = useFloorStore((s) => s.toggleDesk);
 
   useEffect(() => () => useFloorStore.getState().reset(), []);
+  // A process that disappears drops out of the focus list. Here, not in the
+  // store module: floorStore must not import processStore (import cycle).
+  useEffect(() => {
+    const prune = () => {
+      const { focused } = useFloorStore.getState();
+      const { processes } = useProcessStore.getState();
+      const kept = focused.filter((id) => processes.some((p) => p.id === id));
+      if (kept.length !== focused.length)
+        useFloorStore.setState({ focused: kept });
+    };
+    prune();
+    return useProcessStore.subscribe(prune);
+  }, []);
   // A board or sub-agent left open in Project mode must not open over a fresh
   // floor: cleared before the first paint, with nothing mounted until then.
   const [ready, setReady] = useState(false);
@@ -44,6 +59,7 @@ export function Floor() {
           onOpenChat={() => toggleDesk("chat")}
           onOpenList={() => toggleDesk("list")}
         />
+        <FocusBeacons />
       </div>
       <FloorStatusBar />
       <FloorPopovers />

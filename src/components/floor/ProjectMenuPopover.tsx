@@ -1,25 +1,19 @@
-/** The ⋯ menu of a room's nameplate: rename, colour, worktrees, board, reload, remove. */
-import { useCallback, useEffect, useRef, useState } from "react";
+/** The ⋯ menu of a room's nameplate: rename, colour, board, reload, remove. Worktrees have their own nameplate button. */
+import { useCallback, useRef, useState } from "react";
 
-import type { ProjectId, WorktreeInfo } from "../../ipc/types";
+import type { ProjectId } from "../../ipc/types";
 import { themeAccentHex } from "../../lib/color";
-import { openProcess } from "../../lib/floor/menus";
 import { commitProjectName } from "../../lib/projectName";
-import { newTerminal } from "../../lib/terminals";
-import { dirtyWorktreeQuestion, removeWorktree } from "../../lib/worktrees";
 import { useFloorStore } from "../../state/floorStore";
 import { useLayoutStore } from "../../state/layoutStore";
-import { useProcessStore } from "../../state/processStore";
 import { useProjectStore } from "../../state/projectStore";
 import { useThemeStore } from "../../state/themeStore";
-import { useWorktreeStore } from "../../state/worktreeStore";
 import { followCamera } from "../../lib/floor/follow";
 import { Popover } from "../Popover";
 import styles from "./ProjectMenuPopover.module.css";
 
 export function ProjectMenuPopover({
   projectId,
-  itemId,
   anchor,
 }: {
   projectId: ProjectId;
@@ -31,34 +25,13 @@ export function ProjectMenuPopover({
   );
   const { setProjectColor, closeProject, reloadProjectConfig } =
     useProjectStore.getState();
-  const worktrees = useWorktreeStore((s) => s.worktreesByProject[projectId]);
-  const processes = useProcessStore((s) => s.processes);
   const themeMode = useThemeStore((s) => s.mode);
-  const { closePopover, setPopoverItem } = useFloorStore.getState();
+  const { closePopover } = useFloorStore.getState();
 
   // The name being edited; null shows the store's name (after a save too, so a
   // blanked name shows the folder or config name again).
   const [draft, setDraft] = useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
-  // The worktree awaiting a "discard changes" answer, and how to give it.
-  const [dirty, setDirty] = useState<string | null>(null);
-  const pendingAnswer = useRef<((discard: boolean) => void) | null>(null);
-  // The current removal's token. Back, another worktree view or a close voids
-  // it: a dirty-worktree question that arrives later is answered "keep" at
-  // once and shows nothing.
-  const removal = useRef<object | null>(null);
-  const [removing, setRemoving] = useState(false);
-  // Leaving the view answers "keep", so removeWorktree never hangs.
-  useEffect(
-    () => () => {
-      removal.current = null;
-      pendingAnswer.current?.(false);
-      pendingAnswer.current = null;
-      setDirty(null);
-      setRemoving(false);
-    },
-    [itemId],
-  );
   // An edited name not yet saved, null once saved: each edit saves at most once.
   const pendingName = useRef<string | null>(null);
   const rename = () => {
@@ -80,8 +53,7 @@ export function ProjectMenuPopover({
 
   // Commit on the native `change` event: React's onChange fires on every drag tick.
   // The input is keyed by `shown`, so it remounts with the current colour (e.g. after No colour).
-  // A callback ref gives every input instance exactly one listener, also one
-  // that mounts while nothing else changed (e.g. its open worktree vanished).
+  // A callback ref gives every input instance exactly one listener.
   const color = project?.color ?? null;
   const shown = color ?? themeAccentHex(themeMode);
   const colorNow = useRef(color);
@@ -101,121 +73,6 @@ export function ProjectMenuPopover({
 
   if (!project) return null;
   const close = closePopover;
-  const wt = itemId ? worktrees?.find((w) => w.name === itemId) : undefined;
-  const agentOf = (w: WorktreeInfo) =>
-    processes.find(
-      (p) =>
-        p.projectId === projectId &&
-        p.kind.kind === "agent" &&
-        p.worktree === w.name,
-    );
-
-  if (wt) {
-    const agent = agentOf(wt);
-    // Asks inline; the buttons resolve it.
-    const confirmForce = (name: string) =>
-      new Promise<boolean>((resolve) => {
-        setRemoving(false);
-        pendingAnswer.current?.(false);
-        pendingAnswer.current = resolve;
-        setDirty(name);
-      });
-    const answer = (discard: boolean) => {
-      pendingAnswer.current?.(discard);
-      pendingAnswer.current = null;
-      setDirty(null);
-      if (discard) setRemoving(true);
-    };
-    const remove = async () => {
-      if (removing) return;
-      const token = {};
-      removal.current = token;
-      const current = () => removal.current === token;
-      setRemoving(true);
-      try {
-        const gone = await removeWorktree(projectId, wt.name, (name) =>
-          current() ? confirmForce(name) : Promise.resolve(false),
-        );
-        if (gone && current()) setPopoverItem(null);
-      } finally {
-        if (current()) setRemoving(false);
-      }
-    };
-    return (
-      <Popover
-        follow={followCamera}
-        anchor={anchor}
-        title={wt.name}
-        onClose={close}
-        onBack={() => {
-          removal.current = null;
-          answer(false);
-          setPopoverItem(null);
-        }}
-        backLabel="Back to the project menu"
-      >
-        <div className={styles.menu}>
-          {agent && (
-            <button
-              type="button"
-              className="ghost"
-              onClick={() => openProcess(agent.id)}
-            >
-              Open the agent
-            </button>
-          )}
-          {/* With terminals off the terminal would get no desk and never show. */}
-          {project.sections.terminals && (
-            <button
-              type="button"
-              className="ghost"
-              onClick={() => {
-                void newTerminal(project, wt).then(
-                  (id) => id && useFloorStore.getState().openTerminal(id),
-                );
-                close();
-              }}
-            >
-              Open a terminal here
-            </button>
-          )}
-          {!wt.inUse &&
-            (dirty === wt.name ? (
-              <div className={styles.confirm}>
-                <span>{dirtyWorktreeQuestion(wt.name)}</span>
-                <div className={styles.row}>
-                  <button
-                    type="button"
-                    className={styles.danger}
-                    disabled={removing}
-                    onClick={() => answer(true)}
-                  >
-                    Discard and remove
-                  </button>
-                  <button
-                    type="button"
-                    className="ghost"
-                    onClick={() => answer(false)}
-                  >
-                    Keep
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <button
-                type="button"
-                className={`ghost ${styles.danger}`}
-                disabled={removing}
-                onClick={() => void remove()}
-              >
-                Remove worktree
-              </button>
-            ))}
-        </div>
-      </Popover>
-    );
-  }
-
   return (
     <Popover
       follow={followCamera}
@@ -262,22 +119,6 @@ export function ProjectMenuPopover({
             </button>
           )}
         </div>
-        {project.sections.worktrees && worktrees && worktrees.length > 0 && (
-          <>
-            <h3>Worktrees</h3>
-            {worktrees.map((w) => (
-              <button
-                key={w.name}
-                type="button"
-                className="ghost"
-                onClick={() => setPopoverItem(w.name)}
-              >
-                {w.name}
-                <span className={styles.sub}>{agentOf(w)?.name ?? "Free"}</span>
-              </button>
-            ))}
-          </>
-        )}
         {project.sections.issues && (
           <button
             type="button"

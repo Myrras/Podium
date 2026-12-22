@@ -1,8 +1,11 @@
-/** The command panel's popover: pick a command to run it in a new terminal. */
+/**
+ * The command panel's popover: pick a command to run it in a new terminal.
+ * With `worktree` (the worktrees popover's nested view) it runs there instead.
+ */
 import { useEffect, useId, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 
-import type { ProjectId } from "../../ipc/types";
+import type { ProjectId, WorktreeInfo } from "../../ipc/types";
 import { useTerminalCommands } from "../../lib/terminalCommands";
 import { runCommand } from "../../lib/terminals";
 import { useFloorStore } from "../../state/floorStore";
@@ -20,10 +23,14 @@ const keyOf = (c: { name: string; command: string }) =>
 export function CommandsFixturePopover({
   projectId,
   anchor,
+  worktree,
+  onBack,
 }: {
   projectId: ProjectId;
   itemId: string | null;
   anchor: HTMLElement | null;
+  worktree?: WorktreeInfo;
+  onBack?: () => void;
 }) {
   const project = useProjectStore((s) =>
     s.projects.find((p) => p.id === projectId),
@@ -65,7 +72,14 @@ export function CommandsFixturePopover({
   const run = (i: number) => {
     const c = shown[i];
     if (!c) return;
-    void runCommand(project, c.command, c.name);
+    if (worktree)
+      void runCommand(
+        project,
+        c.command,
+        `${c.name} (${worktree.name})`,
+        `.podium/worktrees/${worktree.name}`,
+      );
+    else void runCommand(project, c.command, c.name);
     closePopover();
   };
   const move = (i: number) => {
@@ -98,10 +112,12 @@ export function CommandsFixturePopover({
       <Popover
         follow={followCamera}
         anchor={anchor}
-        title="Commands"
+        title={worktree ? `Commands in ${worktree.name}` : "Commands"}
         width={320}
         flush
         onClose={closePopover}
+        onBack={onBack}
+        backLabel={onBack && "Back to the worktrees"}
       >
         <PopoverSlot name="header">
           <button
@@ -147,7 +163,7 @@ export function CommandsFixturePopover({
                       tabIndex={-1}
                       data-active={i === active || undefined}
                       className={`ghost ${styles.row}`}
-                      title={`Run in a new terminal: ${name}${name !== command ? ` · ${command}` : ""}`}
+                      title={`Run in a new terminal${worktree ? ` in ${worktree.name}` : ""}: ${name}${name !== command ? ` · ${command}` : ""}`}
                       onClick={() => run(i)}
                     >
                       <span className={styles.name}>{name}</span>

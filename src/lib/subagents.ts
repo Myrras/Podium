@@ -33,6 +33,7 @@ export function subagentProcess(s: SubagentInfo): ProcessInfo {
     color: null,
     // Never reported as viewed: sub-agents are not in the process store.
     viewing: false,
+    seq: 0,
     subagent: {
       kind: s.kind,
       task: s.task,

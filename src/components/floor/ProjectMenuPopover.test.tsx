@@ -1,49 +1,18 @@
-import {
-  act,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ProcessInfo, ProjectInfo, WorktreeInfo } from "../../ipc/types";
+import type { ProjectInfo, WorktreeInfo } from "../../ipc/types";
 
 const m = vi.hoisted(() => ({
-  worktreeRemove: vi.fn(),
-  newTerminal: vi.fn(),
   rename: vi.fn(),
   color: vi.fn(),
   close: vi.fn(),
   reload: vi.fn(),
-  removals: [] as Promise<boolean>[],
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-vi.mock("../../ipc/commands", () => ({
-  worktreeRemove: m.worktreeRemove,
-  toIpcError: (e: { kind?: string; message?: string }) => ({
-    kind: e.kind ?? "other",
-    message: e.message ?? "x",
-  }),
-}));
-vi.mock("../../lib/terminals", () => ({ newTerminal: m.newTerminal }));
-vi.mock("../../state/toastStore", () => ({ toastError: vi.fn() }));
-// Records each removal's promise so a test can see it settle.
-vi.mock("../../lib/worktrees", async (importOriginal) => {
-  const real = await importOriginal<typeof import("../../lib/worktrees")>();
-  return {
-    ...real,
-    removeWorktree: (...args: Parameters<typeof real.removeWorktree>) => {
-      const p = real.removeWorktree(...args);
-      m.removals.push(p);
-      return p;
-    },
-  };
-});
 
 import { useFloorStore } from "../../state/floorStore";
 import { useLayoutStore } from "../../state/layoutStore";
-import { useProcessStore } from "../../state/processStore";
 import { useProjectStore } from "../../state/projectStore";
 import { useWorktreeStore } from "../../state/worktreeStore";
 import { ProjectMenuPopover } from "./ProjectMenuPopover";
@@ -67,22 +36,7 @@ const free: WorktreeInfo = {
   branch: "b",
   inUse: false,
 };
-const used: WorktreeInfo = {
-  name: "wt-b",
-  path: "/x/b",
-  branch: "b",
-  inUse: true,
-};
-const agent = {
-  id: "a1",
-  projectId: "p1",
-  name: "Bot One",
-  kind: { kind: "agent", adapter: "claude" },
-  status: { state: "running", pid: 1, since: "x" },
-  worktree: "wt-b",
-} as unknown as ProcessInfo;
-
-function setup(itemId: string | null = null, p = project) {
+function setup(p = project) {
   useProjectStore.setState(
     {
       projects: [p],
@@ -93,22 +47,15 @@ function setup(itemId: string | null = null, p = project) {
     } as never,
     false,
   );
-  useWorktreeStore.setState(
-    { worktreesByProject: { p1: [free, used] } },
-    false,
-  );
-  useProcessStore.setState(
-    { processes: [agent], activeProcessId: null },
-    false,
-  );
+  useWorktreeStore.setState({ worktreesByProject: { p1: [free] } }, false);
   useFloorStore.setState({
-    popover: { projectId: "p1", kind: "menu", itemId },
+    popover: { projectId: "p1", kind: "menu", itemId: null },
   });
   const anchor = document.createElement("button");
   document.body.append(anchor);
   return {
     ...render(
-      <ProjectMenuPopover projectId="p1" itemId={itemId} anchor={anchor} />,
+      <ProjectMenuPopover projectId="p1" itemId={null} anchor={anchor} />,
     ),
     anchor,
   };
@@ -224,31 +171,14 @@ describe("ProjectMenuPopover", () => {
     expect(m.color).toHaveBeenLastCalledWith("p1", "#112233");
   });
 
-  it("commits a colour after the open worktree disappears", () => {
-    setup("wt-a");
-    act(() =>
-      useWorktreeStore.setState({ worktreesByProject: { p1: [used] } }),
-    );
-    const el = screen.getByLabelText("Project colour") as HTMLInputElement;
-    fireEvent.change(el, { target: { value: "#445566" } });
-    expect(m.color).toHaveBeenCalledTimes(1);
-    expect(m.color).toHaveBeenCalledWith("p1", "#445566");
-  });
-
-  it("lists worktrees as Free or with the agent name and opens one", () => {
+  it("has no worktree items: they have their own nameplate button", () => {
     setup();
-    expect(screen.getByText("Free")).toBeTruthy();
-    expect(screen.getByText("Bot One")).toBeTruthy();
-    fireEvent.click(screen.getByText("wt-a"));
-    expect(useFloorStore.getState().popover?.itemId).toBe("wt-a");
+    expect(screen.queryByText("Worktrees")).toBeNull();
+    expect(screen.queryByText("wt-a")).toBeNull();
   });
 
-  it("hides worktrees and board by section", () => {
-    setup(null, {
-      ...project,
-      sections: { ...project.sections, worktrees: false, issues: false },
-    });
-    expect(screen.queryByText("wt-a")).toBeNull();
+  it("hides the board by section", () => {
+    setup({ ...project, sections: { ...project.sections, issues: false } });
     expect(screen.queryByText("Git board")).toBeNull();
   });
 
@@ -257,7 +187,7 @@ describe("ProjectMenuPopover", () => {
     expect(screen.queryByText("New terminal")).toBeNull();
   });
 
-  it("runs terminal, board, reload", () => {
+  it("runs board, reload", () => {
     const open = vi.fn();
     useLayoutStore.setState({ openBoardInWorkArea: open } as never);
     setup();
@@ -279,119 +209,5 @@ describe("ProjectMenuPopover", () => {
     fireEvent.click(screen.getByText("Remove project"));
     fireEvent.click(screen.getByText("Remove"));
     expect(m.close).toHaveBeenCalledWith("p1");
-  });
-
-  it("worktree view: free worktree can be removed, terminal opens", async () => {
-    m.worktreeRemove.mockResolvedValue([used]);
-    m.newTerminal.mockResolvedValue("t9");
-    setup("wt-a");
-    expect(screen.queryByText("Open the agent")).toBeNull();
-    fireEvent.click(screen.getByText("Open a terminal here"));
-    expect(m.newTerminal).toHaveBeenCalledWith(project, free);
-    await waitFor(() => expect(useFloorStore.getState().terminalId).toBe("t9"));
-    await act(async () => {
-      fireEvent.click(screen.getByText("Remove worktree"));
-    });
-    expect(m.worktreeRemove).toHaveBeenCalledWith("p1", "wt-a", false);
-    expect(useWorktreeStore.getState().worktreesByProject.p1).toEqual([used]);
-  });
-
-  it("worktree view: no terminal action when terminals are off", () => {
-    setup("wt-a", {
-      ...project,
-      sections: { ...project.sections, terminals: false },
-    });
-    expect(screen.queryByText("Open a terminal here")).toBeNull();
-    expect(screen.getByText("Remove worktree")).toBeTruthy();
-  });
-
-  it("worktree view: dirty asks inline and retries with force", async () => {
-    m.worktreeRemove
-      .mockRejectedValueOnce({ kind: "worktreeDirty", message: "dirty" })
-      .mockResolvedValueOnce([]);
-    setup("wt-a");
-    await act(async () => {
-      fireEvent.click(screen.getByText("Remove worktree"));
-    });
-    expect(screen.getByText(/uncommitted changes/)).toBeTruthy();
-    await act(async () => {
-      fireEvent.click(screen.getByText("Discard and remove"));
-    });
-    expect(m.worktreeRemove).toHaveBeenLastCalledWith("p1", "wt-a", true);
-  });
-
-  it("worktree view: Keep answers the dirty question with no", async () => {
-    m.worktreeRemove.mockRejectedValueOnce({
-      kind: "worktreeDirty",
-      message: "dirty",
-    });
-    setup("wt-a");
-    await act(async () => {
-      fireEvent.click(screen.getByText("Remove worktree"));
-    });
-    await act(async () => {
-      fireEvent.click(screen.getByText("Keep"));
-    });
-    expect(screen.queryByText(/uncommitted changes/)).toBeNull();
-    expect(m.worktreeRemove).toHaveBeenCalledTimes(1);
-    expect(useFloorStore.getState().popover?.itemId).toBe("wt-a");
-    expect(
-      (screen.getByText("Remove worktree") as HTMLButtonElement).disabled,
-    ).toBe(false);
-  });
-
-  it("worktree view: closing with the dirty question open answers no", async () => {
-    m.worktreeRemove.mockRejectedValueOnce({
-      kind: "worktreeDirty",
-      message: "dirty",
-    });
-    m.removals.length = 0;
-    const { unmount } = setup("wt-a");
-    await act(async () => {
-      fireEvent.click(screen.getByText("Remove worktree"));
-    });
-    expect(screen.getByText(/uncommitted changes/)).toBeTruthy();
-    let result: boolean | undefined;
-    void m.removals[0].then((r) => (result = r));
-    unmount();
-    await act(async () => {});
-    expect(result).toBe(false);
-    expect(m.worktreeRemove).toHaveBeenCalledTimes(1);
-  });
-
-  it("worktree view: a dirty answer after Back is no, with no prompt on the next visit", async () => {
-    let reject!: (e: unknown) => void;
-    m.worktreeRemove.mockReturnValueOnce(
-      new Promise((_resolve, r) => (reject = r)),
-    );
-    m.removals.length = 0;
-    const { rerender, anchor } = setup("wt-a");
-    const view = (itemId: string | null) => (
-      <ProjectMenuPopover projectId="p1" itemId={itemId} anchor={anchor} />
-    );
-    fireEvent.click(screen.getByText("Remove worktree"));
-    fireEvent.click(screen.getByText("Back to the project menu"));
-    rerender(view(null));
-    rerender(view("wt-a"));
-    let result: boolean | undefined;
-    void m.removals[0].then((r) => (result = r));
-    await act(async () => reject({ kind: "worktreeDirty", message: "dirty" }));
-
-    expect(result).toBe(false);
-    expect(screen.queryByText(/uncommitted changes/)).toBeNull();
-    expect(m.worktreeRemove).toHaveBeenCalledTimes(1);
-    expect(
-      (screen.getByText("Remove worktree") as HTMLButtonElement).disabled,
-    ).toBe(false);
-  });
-
-  it("worktree view: in-use worktree has the agent and no remove", () => {
-    setup("wt-b");
-    expect(screen.queryByText("Remove worktree")).toBeNull();
-    fireEvent.click(screen.getByText("Back to the project menu"));
-    expect(useFloorStore.getState().popover?.itemId).toBeNull();
-    fireEvent.click(screen.getByText("Open the agent"));
-    expect(useFloorStore.getState().terminalId).toBe("a1");
-    expect(useProcessStore.getState().activeProcessId).toBe("a1");
   });
 });

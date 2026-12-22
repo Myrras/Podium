@@ -97,4 +97,30 @@ describe("layoutStore — mode and floor positions", () => {
     expect(store.getState().floorPositions).toEqual({});
     expect(saved().floorPositions).toEqual({});
   });
+
+  it("persists desk order, drops invalid entries on load, and forgets a project's", async () => {
+    localStorage.setItem(
+      KEY,
+      JSON.stringify({
+        floorDeskOrder: {
+          "/work/alpha": ["a1", "a2"],
+          "/work/beta": ["a1", 2],
+          "/work/gamma": "a1",
+        },
+      }),
+    );
+    const store = await freshStore();
+    expect(store.getState().floorDeskOrder).toEqual({
+      "/work/alpha": ["a1", "a2"],
+    });
+
+    store.getState().setFloorDeskOrder("/work/beta", ["b2", "b1"]);
+    expect((await freshStore()).getState().floorDeskOrder).toEqual({
+      "/work/alpha": ["a1", "a2"],
+      "/work/beta": ["b2", "b1"],
+    });
+
+    store.getState().forgetProject("/work/alpha");
+    expect(saved().floorDeskOrder).toEqual({ "/work/beta": ["b2", "b1"] });
+  });
 });

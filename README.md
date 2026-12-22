@@ -68,6 +68,8 @@ Settings > General > Appearance > View.
   stand in front of the desk as mini bots, grey unless the agent is working;
   background shells are monitors behind it (three each, then +N). Terminals are
   desks with a monitor and no bot, grey and labelled "stopped" once they end.
+  Desks run oldest to newest; drag an agent's desk onto another in the same
+  room to reorder them (saved until Podium restarts).
   The pinned desk has no lasting outline. Zoomed far out, labels hide. Right-click
   a desk for Open, Stop, Resume and the like; items that stop or remove
   something (Stop, Close terminal, Close agent) ask for confirmation inside the menu.
@@ -94,8 +96,10 @@ Settings > General > Appearance > View.
   **Next: _name_** steps through waiting agents. There are no answer buttons: type the answer.
 - **Nameplate.** **+** starts an agent: with the assistant on it adds the project
   as assistant context and opens the front desk's chat, otherwise (or with Cmd/Ctrl held) it opens the New
-  agent screen. The board icon opens the Git board and the terminal icon a new terminal, opened in the modal. **⋯** is the project menu:
-  rename, colour, worktrees, Git board (a modal over the floor; Esc or a click beside it closes it), Reload podium.yml, Remove project. **Add project...** is
+  agent screen. The board icon opens the Git board and the terminal icon a new terminal, opened in the modal. With
+  worktrees, a **Worktrees** button lists them (with a reload icon); each row has icons to open its
+  agent, open a terminal, run a command in the worktree, and remove it. **⋯** is the project menu:
+  rename, colour, Git board (a modal over the floor; Esc or a click beside it closes it), Reload podium.yml, Remove project. **Add project...** is
   the last chip in the header.
 - **Front desk.** The assistant sits in the bottom-right corner of the map with
   a queue of what needs you. Hover an item for Reply, Park and Dismiss (a message: Reply or Done); click it
@@ -107,6 +111,10 @@ Settings > General > Appearance > View.
 - **Waypoints.** A room that needs you while out of view gets a marker on the edge
   of the map with an amber **?** (waiting agents) or red **!** (crashed) count;
   click it to fly there. Counts also show in the header, the chips and nameplates.
+- **Focus.** Keep agents in view with the target button on a desk (shows on
+  hover) or F. A focused agent whose desk is off screen gets a beacon on the
+  edge of the map: hover it for its project, to-do, worktree and last output
+  lines, click it to fly to the desk, Shift + click to open its terminal.
 - **Status bar.** A hint, the room's counts while one room is in view, or the
   details of the hovered or selected agent.
 
@@ -620,6 +628,9 @@ last) line, so a multi-line draft still navigates normally.
   "you"/"user" falls back to `agent`.
 - Spawned agents get `PODIUM_PROJECT_ID` and `PODIUM_PROCESS_ID` in their
   environment; that's how an agent claims a to-do or renames its own session.
+- A Claude Code agent's session title follows its Podium name, as
+  `podium-<tag> <name>`, so `claude --resume` lists it by name. A rename shows
+  up there at the agent's next prompt.
 - `PODIUM_APP_DATA_DIR` overrides where the app (and the bridge) looks for its
   data directory.
 - Podium's own sessions can message each other, and `verify_sender` is the
@@ -642,6 +653,12 @@ For Auggie:
 ```sh
 auggie mcp add podium --command /path/to/podium --args mcp-bridge --replace
 ```
+
+Two more subcommands help statuslines and hooks: `podium todo-title` prints the
+title of the to-do assigned to the current agent session (nothing when there is
+none), and `podium scratchpad-create --title <t>` saves stdin as a new
+scratchpad. See [the MCP server notes](docs/architecture/mcp-server.md#cli-subcommands-for-statuslines-and-hooks)
+for a ccstatusline widget and a Claude Code `SessionEnd` hook.
 
 Agents Podium spawns itself get the URL + token automatically. The token never
 crosses the Tauri IPC bridge, is never logged, and reaches agents and the

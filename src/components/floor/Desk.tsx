@@ -1,4 +1,6 @@
-import type { ReactElement } from "react";
+import { useEffect, useRef } from "react";
+import type { HTMLAttributes, ReactElement } from "react";
+import { CrosshairIcon } from "../icons";
 import type { ProcessInfo } from "../../ipc/types";
 import { deskState, overlayOf } from "../../lib/floor/rooms";
 import { formatSince, pillState } from "../../lib/processStatus";
@@ -40,13 +42,15 @@ function Row({
   );
 }
 
-/** `variant`: the agent's bot design, from `RoomModel.variants`. */
+/** `variant`: the agent's bot design, from `RoomModel.variants`; `drag`: the room's drag-to-reorder handlers. */
 export function Desk({
   process,
   variant = 0,
+  drag,
 }: {
   process: ProcessInfo;
   variant?: number;
+  drag?: HTMLAttributes<HTMLButtonElement>;
 }) {
   const act = useProcessActivity(process.id);
   const active = useProcessStore((s) => s.activeProcessId === process.id);
@@ -86,8 +90,39 @@ export function Desk({
   const hover = (id: string | null) => () =>
     useFloorStore.getState().setHoverDesk(id);
 
+  const focused = useFloorStore((s) => s.focused.includes(process.id));
+  const wrap = useRef<HTMLDivElement>(null);
+  const toggle = () => useFloorStore.getState().toggleFocus(process.id);
+  const focusLabel = `${focused ? "Stop keeping" : "Keep"} ${process.name} in view`;
+
+  // F toggles while the desk is hovered or has keyboard focus, never while typing.
+  useEffect(() => {
+    if (terminal) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== "f" || e.metaKey || e.ctrlKey || e.altKey)
+        return;
+      const t = e.target as HTMLElement | null;
+      if (t?.closest?.("input, textarea, select, [contenteditable], .xterm"))
+        return;
+      const el = wrap.current;
+      if (!el || !(el.matches(":hover") || el.contains(document.activeElement)))
+        return;
+      e.preventDefault();
+      useFloorStore.getState().toggleFocus(process.id);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [terminal, process.id]);
+
+  const items = processMenu(process, act);
+  if (!terminal)
+    items.splice(1, 0, {
+      label: focused ? "Stop keeping in view" : "Keep in view",
+      onSelect: toggle,
+    });
+
   return (
-    <>
+    <div className={styles.wrap} ref={wrap} data-focused={focused || undefined}>
       <button
         type="button"
         className={styles.desk}
@@ -106,11 +141,12 @@ export function Desk({
         aria-label={`${process.name}, ${label}`}
         title={`${process.name}, ${label}`}
         onClick={() => openProcess(process.id)}
-        onContextMenu={(e) => menu.open(e, processMenu(process, act))}
+        onContextMenu={(e) => menu.open(e, items)}
         onMouseEnter={hover(process.id)}
         onMouseLeave={hover(null)}
         onFocus={hover(process.id)}
         onBlur={hover(null)}
+        {...drag}
       >
         {!terminal && (
           <Row
@@ -186,7 +222,19 @@ export function Desk({
         <span className={styles.name}>{process.name}</span>
         <span className={styles.label}>{label}</span>
       </button>
+      {!terminal && (
+        <button
+          type="button"
+          className={styles.focus}
+          aria-label={focusLabel}
+          aria-pressed={focused}
+          title={focusLabel}
+          onClick={toggle}
+        >
+          <CrosshairIcon />
+        </button>
+      )}
       {menu.element}
-    </>
+    </div>
   );
 }

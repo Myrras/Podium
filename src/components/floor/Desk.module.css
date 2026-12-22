@@ -1,11 +1,45 @@
+.wrap {
+  position: relative;
+  display: flex;
+}
+
+/* Sibling of the desk button (buttons can't nest); hidden until hover or focus. */
+.focus {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  padding: 3px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text-muted);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--dur-1) var(--ease-out);
+}
+
+.wrap:hover .focus,
+.wrap:focus-within .focus,
+.focus:focus-visible,
+.wrap[data-focused] .focus {
+  opacity: 1;
+}
+
+.wrap[data-focused] .focus {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
 .desk {
   position: relative;
+  width: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 4px;
   box-sizing: border-box;
-  width: 152px;
   padding: 8px 4px;
   background: none;
   border: 0;
@@ -13,6 +47,12 @@
   color: var(--text);
   font: inherit;
   cursor: pointer;
+}
+
+/* Where a dragged desk would land. */
+.desk[data-drop] {
+  outline: 2px dashed var(--accent);
+  outline-offset: -2px;
 }
 
 .pad {

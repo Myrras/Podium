@@ -9,7 +9,7 @@ import type { Rect, RoomModel } from "../../lib/floor/types";
 import { newTerminal } from "../../lib/terminals";
 import { useFloorStore } from "../../state/floorStore";
 import { useLayoutStore } from "../../state/layoutStore";
-import { BoardIcon, TerminalIcon } from "../icons";
+import { BoardIcon, TerminalIcon, WorktreeIcon } from "../icons";
 import { ProjectBadge } from "../ProjectBadge";
 import styles from "./RoomNameplate.module.css";
 
@@ -170,6 +170,24 @@ export function RoomNameplate({ room }: { room: RoomModel }) {
           }
         >
           <TerminalIcon />
+        </button>
+      )}
+      {project.sections.worktrees && (
+        <button
+          type="button"
+          className={styles.btn}
+          aria-label={`Worktrees of ${project.name}`}
+          title="Worktrees"
+          data-fixture={`${project.id}:worktrees`}
+          onClick={() =>
+            useFloorStore.getState().openPopover({
+              projectId: project.id,
+              kind: "worktrees",
+              itemId: null,
+            })
+          }
+        >
+          <WorktreeIcon />
         </button>
       )}
       <button
