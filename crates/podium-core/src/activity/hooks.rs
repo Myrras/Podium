@@ -1,11 +1,16 @@
 //! What an agent's hooks report about the work running behind it.
 //!
-//! Podium adds five command hooks to a Claude Code agent's own `--settings`
-//! ([`settings`]). Each hands its stdin JSON to Podium through the
+//! Podium adds six command hooks to a Claude Code agent's own `--settings`
+//! ([`settings`]). Five hand their stdin JSON to Podium through the
 //! filesystem: one file per event, written under a temp name and renamed
 //! into the agent's own directory under `<mcp config dir>/hooks/` (0700,
 //! files 0600), so the per-start wipe of that dir clears it too. No network,
 //! no token. [`Store::counts`] drains those files on every activity poll.
+//!
+//! The other way round, `SessionStart` and `UserPromptSubmit` answer with
+//! the session title Podium left in that dir ([`set_title`]): the only hook
+//! events whose `sessionTitle` Claude Code applies (it ignores it from
+//! `PostToolUse` and `Stop`).
 //!
 //! The events also name the Claude config dir the agent really uses
 //! ([`Store::config_dir`]): a user's shell profile can set
@@ -59,6 +64,16 @@ pub(crate) fn settings(id: ProcessId, config_dir: &Path) -> Option<serde_json::V
     }
     let command = hook_command(&dir)?;
     let shell_command = background_shell_command(&dir)?;
+    let session_start = format!(
+        "{}; {}; exit 0",
+        save(&dir, "cat")?,
+        print_title("SessionStart")
+    );
+    let prompt_submit = format!(
+        "d={}; {}; exit 0",
+        crate::platform::quote_posix(dir.to_str()?).ok()?,
+        print_title("UserPromptSubmit")
+    );
     lock(&WATCHED).insert(id, dir);
     let hook = |matcher: Option<&str>, command: &str| {
         let mut entry = serde_json::json!({
@@ -71,7 +86,9 @@ pub(crate) fn settings(id: ProcessId, config_dir: &Path) -> Option<serde_json::V
     };
     Some(serde_json::json!({
         // Fires at launch, so the config dir is known before the first turn.
-        "SessionStart": hook(None, &command),
+        "SessionStart": hook(None, &session_start),
+        // Reads nothing from its payload (the prompt), so saves nothing.
+        "UserPromptSubmit": hook(None, &prompt_submit),
         "SubagentStart": hook(None, &command),
         "SubagentStop": hook(None, &command),
         "Stop": hook(None, &command),
@@ -110,6 +127,46 @@ fn background_shell_command(dir: &Path) -> Option<String> {
     Some(format!(
         "p=$(cat); case $p in *'\"backgroundTaskId\"'*) {save};; esac; exit 0"
     ))
+}
+
+/// Shell commands answering hook `event` with the session title in
+/// `$d/title` (a JSON string, see [`set_title`]); print nothing without one.
+fn print_title(event: &str) -> String {
+    format!(
+        "[ -f \"$d/title\" ] && printf '{{\"hookSpecificOutput\":{{\"hookEventName\":\"{event}\",\"sessionTitle\":%s}}}}' \"$(cat \"$d/title\")\""
+    )
+}
+
+/// Have agent `id`'s hooks set its Claude Code session title to `title`, at
+/// its next launch or prompt. A no-op for an agent without hooks. Written
+/// under a temp name, then renamed, so a hook never reads half a title.
+pub(crate) fn set_title(id: ProcessId, title: &str) {
+    let Some(dir) = watched(id) else { return };
+    let tmp = dir.join(".title.tmp");
+    let written = private_dir(&dir)
+        .and_then(|()| write_private(&tmp, &serde_json::Value::from(title).to_string()))
+        .and_then(|()| std::fs::rename(&tmp, dir.join("title")));
+    if let Err(e) = written {
+        tracing::warn!(error = %e, "agent session title not handed to its hooks");
+    }
+}
+
+#[cfg(unix)]
+fn write_private(path: &Path, body: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?
+        .write_all(body.as_bytes())
+}
+
+#[cfg(not(unix))]
+fn write_private(path: &Path, body: &str) -> std::io::Result<()> {
+    std::fs::write(path, body)
 }
 
 /// Shell commands writing `source`'s output to a new event file in `dir`.
@@ -438,7 +495,7 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_hook_five_events_with_quoted_commands() {
+    fn the_settings_hook_six_events_with_quoted_commands() {
         let root = tempfile::tempdir().expect("tempdir");
         let config = root.path().join("it's mine");
         let id = ProcessId::new();
@@ -456,7 +513,7 @@ mod tests {
         let quoted = crate::platform::quote_posix(dir.to_str().unwrap()).unwrap();
         assert!(command.starts_with(&format!("d={quoted}; ")), "{command}");
         assert!(command.ends_with("exit 0"), "{command}");
-        for name in ["SessionStart", "SubagentStart", "SubagentStop", "Stop"] {
+        for name in ["SubagentStart", "SubagentStop", "Stop"] {
             assert_eq!(
                 hooks[name],
                 serde_json::json!([{ "hooks": [{ "type": "command", "command": command }] }]),
@@ -480,7 +537,20 @@ mod tests {
         );
         assert!(shell.contains(&format!("d={quoted}; ")), "{shell}");
         assert!(shell.ends_with(";; esac; exit 0"), "{shell}");
-        assert_eq!(hooks.as_object().unwrap().len(), 5);
+        // The two that can set the session title also answer with it.
+        for name in ["SessionStart", "UserPromptSubmit"] {
+            let title = hooks[name][0]["hooks"][0]["command"]
+                .as_str()
+                .expect("command");
+            assert!(title.contains(&format!("d={quoted}; ")), "{title}");
+            assert!(title.contains(&print_title(name)), "{title}");
+            assert!(title.ends_with("exit 0"), "{title}");
+        }
+        assert!(hooks["SessionStart"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .starts_with(command.trim_end_matches("; exit 0")));
+        assert_eq!(hooks.as_object().unwrap().len(), 6);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -651,6 +721,15 @@ mod tests {
     /// Runs hook `command` through `sh` with `payload` on stdin.
     #[cfg(unix)]
     fn run_hook(command: &str, payload: &serde_json::Value) {
+        assert!(
+            hook_output(command, payload).is_empty(),
+            "a hook must print nothing"
+        );
+    }
+
+    /// What hook `command` prints, run through `sh` with `payload` on stdin.
+    #[cfg(unix)]
+    fn hook_output(command: &str, payload: &serde_json::Value) -> Vec<u8> {
         use std::io::Write;
         let mut child = std::process::Command::new("sh")
             .args(["-c", command])
@@ -666,7 +745,63 @@ mod tests {
             .unwrap();
         let out = child.wait_with_output().unwrap();
         assert!(out.status.success());
-        assert!(out.stdout.is_empty(), "a hook must print nothing");
+        out.stdout
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_title_hooks_answer_with_the_title_podium_left() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let id = ProcessId::new();
+        let hooks = settings(id, root.path()).expect("hooks");
+        let command = |event: &str| {
+            hooks[event][0]["hooks"][0]["command"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let payload = |event: &str| serde_json::json!({ "hook_event_name": event, "prompt": "fictitious prompt" });
+        // No title yet: the hooks keep quiet.
+        run_hook(&command("UserPromptSubmit"), &payload("UserPromptSubmit"));
+        run_hook(&command("SessionStart"), &payload("SessionStart"));
+
+        // Quotes, a `%` and a `$(...)` reach Claude Code as plain text.
+        let marker = root.path().join("injected");
+        let title = &format!(
+            r#"podium-3f2a1b0c it's "50%" $(touch {})"#,
+            marker.display()
+        );
+        set_title(id, title);
+        let dir = root.path().join("hooks").join(id.to_string());
+        let mode = std::fs::metadata(dir.join("title"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        for event in ["UserPromptSubmit", "SessionStart"] {
+            let out = hook_output(&command(event), &payload(event));
+            let answer: serde_json::Value = serde_json::from_slice(&out).expect("JSON answer");
+            assert_eq!(
+                answer,
+                serde_json::json!({
+                    "hookSpecificOutput": { "hookEventName": event, "sessionTitle": title }
+                })
+            );
+        }
+        assert!(!marker.exists(), "the title ran as a command");
+        // The prompt is never saved; the title is no event.
+        let store = Store::default();
+        store.counts(id);
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(left, ["title"]);
+        // An agent without hooks has nowhere to put one.
+        set_title(ProcessId::new(), title);
     }
 
     #[cfg(unix)]

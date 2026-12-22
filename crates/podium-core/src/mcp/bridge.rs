@@ -71,22 +71,7 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let http = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|e| CoreError::Config(format!("http client: {e}")))?;
-    let mut bridge = Bridge {
-        http,
-        server_json,
-        timing,
-        connect: None,
-        session_id: None,
-        protocol_version: None,
-        init_request: None,
-        initialized_note: None,
-        needs_reinit: false,
-        out: output,
-    };
+    let mut bridge = Bridge::new(server_json, timing, output)?;
     let mut lines = BufReader::new(input).lines();
     while let Some(line) = lines.next_line().await? {
         // Framing is one JSON-RPC message per line; skip anything else.
@@ -133,6 +118,25 @@ struct Bridge<W> {
 }
 
 impl<W: AsyncWrite + Unpin> Bridge<W> {
+    fn new(server_json: PathBuf, timing: BridgeTiming, out: W) -> CoreResult<Self> {
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .build()
+            .map_err(|e| CoreError::Config(format!("http client: {e}")))?;
+        Ok(Bridge {
+            http,
+            server_json,
+            timing,
+            connect: None,
+            session_id: None,
+            protocol_version: None,
+            init_request: None,
+            initialized_note: None,
+            needs_reinit: false,
+            out,
+        })
+    }
+
     /// Relay one client message, retrying with backoff while Podium is
     /// unreachable. Errors returned here are stdio errors (client gone).
     async fn handle(&mut self, msg: Value) -> std::io::Result<()> {
@@ -318,6 +322,110 @@ impl<W: AsyncWrite + Unpin> Bridge<W> {
     }
 }
 
+/// A one-shot MCP client over the bridge's `server.json` discovery and HTTP
+/// transport, behind the `podium todo-title` / `scratchpad-create` CLI
+/// subcommands. Unlike the bridge it never retries: a statusline or hook
+/// wants an answer now, and "Podium is not running" is an answer.
+pub struct OneShotClient {
+    bridge: Bridge<tokio::io::Sink>,
+    next_id: u64,
+}
+
+impl OneShotClient {
+    /// Read `server_json` and run the MCP handshake.
+    pub async fn connect(server_json: PathBuf) -> Result<Self, String> {
+        let bridge = Bridge::new(server_json, BridgeTiming::default(), tokio::io::sink())
+            .map_err(|e| e.to_string())?;
+        let mut client = Self { bridge, next_id: 1 };
+        let init = json!({
+            "jsonrpc": "2.0",
+            "id": 0,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "podium-cli", "version": env!("CARGO_PKG_VERSION") },
+            },
+        });
+        client.deliver(&init, true).await?;
+        client
+            .deliver(
+                &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+                false,
+            )
+            .await?;
+        Ok(client)
+    }
+
+    /// Call one tool; returns its result text parsed as JSON (or as a JSON
+    /// string when it is plain text). A tool error becomes `Err`.
+    pub async fn call_tool(&mut self, name: &str, arguments: Value) -> Result<Value, String> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let responses = self
+            .deliver(&tool_call_request(id, name, arguments), false)
+            .await?;
+        let response = responses
+            .into_iter()
+            .find(|r| r["id"] == id)
+            .ok_or_else(|| format!("no response to {name}"))?;
+        tool_result(&response)
+    }
+
+    /// End the server-side session so frequent CLI calls (a statusline
+    /// every few seconds) don't pile up idle sessions until they time out.
+    pub async fn close(self) {
+        let (Some(connect), Some(session)) = (self.bridge.connect, self.bridge.session_id) else {
+            return;
+        };
+        let url = format!("{}/mcp", connect.url.trim_end_matches('/'));
+        let _ = self
+            .bridge
+            .http
+            .delete(&url)
+            .bearer_auth(&connect.token)
+            .header("mcp-session-id", session)
+            .send()
+            .await;
+    }
+
+    async fn deliver(&mut self, msg: &Value, is_initialize: bool) -> Result<Vec<Value>, String> {
+        self.bridge
+            .try_deliver(msg, is_initialize)
+            .await
+            .map_err(|e| match e {
+                DeliverError::Retry => "Podium is not running".to_string(),
+                DeliverError::Fail(reason) => reason,
+            })
+    }
+}
+
+/// The JSON-RPC `tools/call` request for `name` with `arguments`.
+fn tool_call_request(id: u64, name: &str, arguments: Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "tools/call",
+        "params": { "name": name, "arguments": arguments },
+    })
+}
+
+/// Unwrap a `tools/call` response: a JSON-RPC error or an `isError` result
+/// becomes `Err` with its message; otherwise the first text block, parsed
+/// as JSON when it is JSON.
+fn tool_result(response: &Value) -> Result<Value, String> {
+    if let Some(message) = response["error"]["message"].as_str() {
+        return Err(message.to_string());
+    }
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    if response["result"]["isError"] == true {
+        return Err(text.to_string());
+    }
+    Ok(serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_string())))
+}
+
 /// Extract the `data:` payloads from a complete SSE body.
 fn parse_sse(body: &str) -> Vec<Value> {
     let mut messages = Vec::new();
@@ -340,8 +448,36 @@ fn parse_sse(body: &str) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_sse;
+    use super::{parse_sse, tool_call_request, tool_result};
     use serde_json::json;
+
+    #[test]
+    fn builds_a_tools_call_request() {
+        assert_eq!(
+            tool_call_request(3, "list_todos", json!({ "project_id": "p" })),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": { "name": "list_todos", "arguments": { "project_id": "p" } },
+            })
+        );
+    }
+
+    #[test]
+    fn unwraps_tool_results_and_errors() {
+        let ok = json!({ "result": { "content": [{ "type": "text", "text": "{\"id\":\"x\"}" }] } });
+        assert_eq!(tool_result(&ok), Ok(json!({ "id": "x" })));
+        let text = json!({ "result": { "content": [{ "type": "text", "text": "removed" }] } });
+        assert_eq!(tool_result(&text), Ok(json!("removed")));
+        let rpc_error = json!({ "error": { "code": -32602, "message": "project not found" } });
+        assert_eq!(
+            tool_result(&rpc_error),
+            Err("project not found".to_string())
+        );
+        let tool_error = json!({ "result": { "isError": true, "content": [{ "type": "text", "text": "nope" }] } });
+        assert_eq!(tool_result(&tool_error), Err("nope".to_string()));
+    }
 
     #[test]
     fn parses_data_events_and_ignores_other_fields() {

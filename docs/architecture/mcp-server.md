@@ -35,7 +35,7 @@ route (see [Routes](#routes)).
 | `add_todo_link` | Pin an issue/PR URL to the top of a to-do. |
 | `set_todo_archived` | Archive or unarchive a to-do. |
 | `assign_todo` | A running agent self-assigns a to-do via its `PODIUM_PROCESS_ID`, so the user sees who owns it. Blocked if the to-do is already owned by another live session. |
-| `rename_session` | A running agent renames itself via its `PODIUM_PROCESS_ID` to reflect what the session is about. |
+| `rename_session` | A running agent renames itself via its `PODIUM_PROCESS_ID` to reflect what the session is about. A Claude Code agent's session title follows at its next prompt (`podium-<tag> <name>`). |
 
 ### Scratchpads and worktrees
 
@@ -135,6 +135,62 @@ binary, `mcp/bridge.rs`) once. The bridge proxies stdio ↔ HTTP, re-reads
 backoff when the app restarts, so client config never goes stale even though
 port and token rotate every launch. `PODIUM_APP_DATA_DIR` overrides the app
 data dir.
+
+## CLI subcommands for statuslines and hooks
+
+Two more subcommands of the app binary make one-shot MCP calls over the same
+`server.json` discovery (`mcp/cli.rs`, client `OneShotClient` in
+`mcp/bridge.rs`). Unlike the bridge they never retry: no Podium means an
+immediate answer. Each run does the `initialize` handshake, its tool calls,
+then `DELETE`s the session so a polling statusline doesn't pile up idle
+sessions until rmcp's keep-alive times them out.
+
+- `podium todo-title [--process-id <id>]` (default `$PODIUM_PROCESS_ID`):
+  prints the title of the first open to-do assigned to that process
+  (`get_process_status` → `list_todos`). Built for a statusline: always exits
+  0, prints nothing and writes no stderr when Podium is not running, the
+  process or to-do is unknown, or the call takes over 2 s.
+- `podium scratchpad-create --title <t> [--project <id>]` (default
+  `$PODIUM_PROJECT_ID`): reads the body from stdin, creates a scratchpad
+  (`create_scratchpad` + `update_scratchpad`) whose content is `# <t>`, a blank
+  line, then the body, and prints the new scratchpad's id. Exits non-zero with
+  a `podium scratchpad-create: …` message on stderr on failure.
+
+Agents Podium spawns carry both env vars, so inside a Podium agent session
+neither flag is needed. On macOS the binary is
+`/Applications/Podium.app/Contents/MacOS/podium` (not on `PATH`).
+
+A [ccstatusline](https://github.com/sirmalloc/ccstatusline) Custom Command
+widget (in `~/.config/ccstatusline/settings.json`) showing the session's to-do:
+
+```json
+{
+  "id": "podium-todo",
+  "type": "custom-command",
+  "commandPath": "/Applications/Podium.app/Contents/MacOS/podium todo-title",
+  "timeout": 3000
+}
+```
+
+A Claude Code `SessionEnd` hook (in `~/.claude/settings.json`) that leaves a
+3-line note in the project's scratchpads:
+
+```json
+{
+  "hooks": {
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -z \"$PODIUM_PROJECT_ID\" ] || printf 'Session ended: %s\\nBranch: %s\\nDir: %s\\n' \"$(date '+%F %R')\" \"$(git branch --show-current 2>/dev/null)\" \"$PWD\" | /Applications/Podium.app/Contents/MacOS/podium scratchpad-create --title 'Session notes'"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
 
 ## Client install
 

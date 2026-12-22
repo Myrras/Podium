@@ -613,6 +613,9 @@ last) line, so a multi-line draft still navigates normally.
   "you"/"user" falls back to `agent`.
 - Spawned agents get `PODIUM_PROJECT_ID` and `PODIUM_PROCESS_ID` in their
   environment; that's how an agent claims a to-do or renames its own session.
+- A Claude Code agent's session title follows its Podium name, as
+  `podium-<tag> <name>`, so `claude --resume` lists it by name. A rename shows
+  up there at the agent's next prompt.
 - `PODIUM_APP_DATA_DIR` overrides where the app (and the bridge) looks for its
   data directory.
 - Podium's own sessions can message each other, and `verify_sender` is the
@@ -635,6 +638,12 @@ For Auggie:
 ```sh
 auggie mcp add podium --command /path/to/podium --args mcp-bridge --replace
 ```
+
+Two more subcommands help statuslines and hooks: `podium todo-title` prints the
+title of the to-do assigned to the current agent session (nothing when there is
+none), and `podium scratchpad-create --title <t>` saves stdin as a new
+scratchpad. See [the MCP server notes](docs/architecture/mcp-server.md#cli-subcommands-for-statuslines-and-hooks)
+for a ccstatusline widget and a Claude Code `SessionEnd` hook.
 
 Agents Podium spawns itself get the URL + token automatically. The token never
 crosses the Tauri IPC bridge, is never logged, and reaches agents and the

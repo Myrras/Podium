@@ -3717,8 +3717,10 @@ impl Orchestrator {
     }
 
     /// Rename a process's display name. Blank names are rejected. The rename
-    /// only affects the sidebar/window label — it does not restart the
-    /// process or touch its command. Returns the updated snapshot.
+    /// does not restart the process or touch its command. A Claude Code agent
+    /// with Podium's hooks also gets the Claude session title
+    /// `podium-<tag> <name>` ([`crate::agent::peer_session_title`]) at its
+    /// next prompt or launch. Returns the updated snapshot.
     pub fn rename_process(&self, id: ProcessId, name: &str) -> CoreResult<ProcessInfo> {
         let name = name.trim();
         if name.is_empty() {
@@ -3741,6 +3743,11 @@ impl Orchestrator {
             let info = process_info_in(&inner, id).ok_or(CoreError::ProcessNotFound)?;
             (project_id, info)
         };
+        // Claude Code's own title follows at the agent's next prompt.
+        hooks::set_title(
+            id,
+            &crate::agent::peer_session_title(&crate::agent::peer_tag(&id.to_string()), name),
+        );
         self.events.publish(PodiumEvent::ProcessUpdated {
             project_id,
             process_id: id,
@@ -5240,6 +5247,15 @@ fn do_start(
     }
     // Every run counts its sub-agents and shells from zero.
     hooks.reset(id);
+    // `-n` stamps the bare `podium-<tag>` on every launch, a resume included;
+    // the `SessionStart` hook then puts the Podium name back.
+    hooks::set_title(
+        id,
+        &crate::agent::peer_session_title(
+            &crate::agent::peer_tag(&id.to_string()),
+            &proc.spec.name,
+        ),
+    );
     if manual {
         proc.restart.cancel();
         proc.restart.reset();
@@ -9305,8 +9321,42 @@ mod tests {
         std::fs::write(events.join(".2.tmp"), "{").unwrap();
 
         orch.start_process(id).await.unwrap();
-        assert_eq!(std::fs::read_dir(&events).unwrap().count(), 0);
+        // Only the session title for its hooks is left.
+        let left: Vec<_> = std::fs::read_dir(&events)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(left, ["title"]);
         assert_eq!(store.counts(id), Some(hooks::Counts::default()));
+        orch.shutdown().await;
+    }
+
+    /// A rename reaches Claude Code's session title through the agent's
+    /// hooks, as `podium-<tag> <name>`, and every start writes it again
+    /// (a start clears the hooks' directory).
+    // Unix-only: the hooks (and so their directory) exist only there.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_rename_hands_the_session_title_to_the_hooks() {
+        let dir = tempfile::tempdir().unwrap();
+        let orch = Orchestrator::new();
+        let project_id = orch.open_project(dir.path().to_path_buf()).await.unwrap();
+        let mut spec = spec_of(agent_kind(), dir.path());
+        spec.command = "sleep 30".to_string();
+        let id = orch.add_process(project_id, spec).await.unwrap();
+        hooks::settings(id, dir.path()).expect("hooks on unix");
+        let file = dir.path().join("hooks").join(id.to_string()).join("title");
+        let tag = crate::agent::peer_tag(&id.to_string());
+        let title =
+            || serde_json::from_str::<String>(&std::fs::read_to_string(&file).unwrap()).unwrap();
+
+        orch.rename_process(id, "  Fictitious login fix ").unwrap();
+        assert_eq!(title(), format!("podium-{tag} Fictitious login fix"));
+
+        std::fs::remove_file(&file).unwrap();
+        orch.start_process(id).await.unwrap();
+        assert_eq!(title(), format!("podium-{tag} Fictitious login fix"));
         orch.shutdown().await;
     }
 
