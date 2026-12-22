@@ -565,6 +565,12 @@ For Auggie:
 auggie mcp add podium --command /path/to/podium --args mcp-bridge --replace
 ```
 
+Two more subcommands help statuslines and hooks: `podium todo-title` prints the
+title of the to-do assigned to the current agent session (nothing when there is
+none), and `podium scratchpad-create --title <t>` saves stdin as a new
+scratchpad. See [the MCP server notes](docs/architecture/mcp-server.md#cli-subcommands-for-statuslines-and-hooks)
+for a ccstatusline widget and a Claude Code `SessionEnd` hook.
+
 Agents Podium spawns itself get the URL + token automatically. The token never
 crosses the Tauri IPC bridge, is never logged, and reaches agents and the
 stdio bridge only through 0600 files that are wiped on every start.
