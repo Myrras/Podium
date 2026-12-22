@@ -885,12 +885,23 @@ pub fn peer_session_name(tag: &str) -> String {
     format!("{PEER_NAME_PREFIX}{tag}")
 }
 
+/// The CLI session title for the Podium session with tag `tag` once it has
+/// a Podium name: `podium-<tag> <name>`. Carries the tag for
+/// [`peer_name_carries`], and keeps [`peer_session_name`] as its prefix
+/// because `SendMessage` resolves a target name by prefix: the assistant
+/// still reaches the agent as `podium-<tag>`.
+pub fn peer_session_title(tag: &str, name: &str) -> String {
+    format!("{} {name}", peer_session_name(tag))
+}
+
 /// Whether `sender_name` — a peer message's sender name, as Claude Code
 /// reports it — carries `tag`.
 ///
 /// A substring match, not equality: Claude Code appends a variant suffix when
-/// two live sessions want the same name. A session the user renamed loses the
-/// tag and so reads as unverified, which is the safe direction to fail in.
+/// two live sessions want the same name, and Podium's own renames append the
+/// name ([`peer_session_title`]). A session the user renamed inside Claude
+/// Code (`/rename`) loses the tag and so reads as unverified until its next
+/// prompt restores Podium's title, which is the safe direction to fail in.
 pub fn peer_name_carries(sender_name: &str, tag: &str) -> bool {
     tag.len() == PEER_TAG_LEN && sender_name.contains(tag)
 }
@@ -2569,5 +2580,10 @@ mod tests {
         assert!(!peer_name_carries("podium-3f2a1b0d", &tag));
         // A short id can never match by accident.
         assert!(!peer_name_carries("podium-abc", "abc"));
+        // Podium's own rename keeps the tag, and the name as the prefix.
+        let title = peer_session_title(&tag, "Fictitious login fix");
+        assert_eq!(title, "podium-3f2a1b0c Fictitious login fix");
+        assert!(peer_name_carries(&title, &tag));
+        assert!(title.starts_with(&peer_session_name(&tag)));
     }
 }

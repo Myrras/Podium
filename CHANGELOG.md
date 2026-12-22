@@ -20,6 +20,18 @@ when it merges.
 
 - Agents whose Claude Code uses another config folder (`CLAUDE_CONFIG_DIR`, e.g. `~/.claude-personal`) are resumed after a restart again.
 
+### Changed
+
+- Claude Code agents now carry their Podium name in their Claude session title (`podium-<tag> <name>`), so `/resume` lists them by name instead of only `podium-<tag>`. Renaming an agent updates it at the agent's next prompt.
+
+## [3.5.0] - 2026-12-21
+
+### Added
+
+- `podium todo-title` prints the to-do assigned to the current agent session,
+  for a Claude Code statusline; `podium scratchpad-create --title <t>` saves
+  stdin as a new scratchpad, for hooks.
+
 ## [3.4.1] - 2026-11-26
 
 ### Fixed
