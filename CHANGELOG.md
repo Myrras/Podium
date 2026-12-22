@@ -41,6 +41,8 @@ when it merges.
 - The Start my day button.
 - The assistant's nudges about silent agents, escalations and lingering to-dos.
 
+## [3.6.0] - 2026-12-22
+
 ### Changed
 
 - Claude Code agents now carry their Podium name in their Claude session title (`podium-<tag> <name>`), so `/resume` lists them by name instead of only `podium-<tag>`. Renaming an agent updates it at the agent's next prompt.
