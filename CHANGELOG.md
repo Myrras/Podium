@@ -10,6 +10,8 @@ when it merges.
 
 ## [Unreleased]
 
+## [3.6.0] - 2026-12-22
+
 ### Changed
 
 - Claude Code agents now carry their Podium name in their Claude session title (`podium-<tag> <name>`), so `/resume` lists them by name instead of only `podium-<tag>`. Renaming an agent updates it at the agent's next prompt.
