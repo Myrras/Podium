@@ -990,8 +990,12 @@ impl PodiumTools {
         ))
     }
 
+    /// Renames the agent in Podium and, for a Claude Code agent with Podium's
+    /// hooks, sets its Claude session title (`/resume`, prompt box) to
+    /// `podium-<tag> <name>` at its next prompt or launch (see
+    /// [`crate::Orchestrator::rename_process`]).
     #[tool(
-        description = "Rename your own session (agent process) to reflect what it is about, so the user can tell your sessions apart in Podium. Pick a short, descriptive name yourself. If you were started standalone (not handed a to-do at launch), do this right after the user's first prompt. Pass your own process_id from the PODIUM_PROCESS_ID environment variable. Returns the updated process snapshot."
+        description = "Rename your own session (agent process) to reflect what it is about, so the user can tell your sessions apart in Podium and in Claude Code's /resume list. Pick a short, descriptive name yourself. If you were started standalone (not handed a to-do at launch), do this right after the user's first prompt. Pass your own process_id from the PODIUM_PROCESS_ID environment variable. Returns the updated process snapshot."
     )]
     pub async fn rename_session(
         &self,

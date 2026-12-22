@@ -70,7 +70,8 @@ pub fn read(probe: &Probe) -> Option<ClaudeStatus> {
     };
 
     // The tag is fixed-length and random, so a prefix match only adds the
-    // suffix Claude appends on a name clash.
+    // suffix Claude appends on a name clash, or the name Podium's hooks
+    // append (`agent::peer_session_title`).
     let by_name = fs::read_dir(&dir)
         .into_iter()
         .flatten()
