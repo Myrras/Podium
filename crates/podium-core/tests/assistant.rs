@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use podium_core::assistant::{AssistantEvent, AssistantPolling, TranscriptRole};
+use podium_core::assistant::{AssistantEvent, AssistantPolling, SweepScopeEntry, TranscriptRole};
 use podium_core::{
     AdapterRegistry, AgentAdapter, AgentLaunchCtx, AssistantConfig, Attachment, AutonomyMode,
     CoreError, CoreResult, LaunchPlan, McpConnectInfo, Orchestrator, PendingId, PodiumEvent,
@@ -247,6 +247,7 @@ fn slack_every_tick(orch: &Orchestrator) {
         interval_minutes: 1,
         slack: true,
         teams: false,
+        scope: Default::default(),
     })
     .expect("set polling");
 }
@@ -1728,6 +1729,63 @@ async fn waiting_messages_become_responses_items_that_follow_the_sweep() {
     orch.shutdown().await;
 }
 
+#[tokio::test]
+async fn a_narrowed_scope_reaches_the_sweep_and_drops_what_it_no_longer_reports() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let orch = Arc::new(setup_in(dir.path(), &sweep_fake(SWEEP_ANSWERS_FROM_FILES)));
+    slack_every_tick(&orch);
+    podium_core::proactivity::spawn(&orch, fast_polling());
+    let asked = chrono::Utc::now() - chrono::Duration::hours(1);
+    let ada = waiting_dms(&[("Ada", "D0FAKE1", asked)]);
+    sweep_answers(dir.path(), 1, &ada).await;
+    assert_eq!(orch.assistant_responses().len(), 1);
+
+    let mut polling = orch.assistant_polling();
+    polling.scope.slack_dms = false;
+    polling.scope.slack_channels = vec![SweepScopeEntry {
+        id: "C0FAKE".into(),
+        label: None,
+        enabled: true,
+    }];
+    orch.set_assistant_polling(polling).expect("set scope");
+    // Sweep 2 was already on its way; sweep 3 carries the scope.
+    sweep_answers(dir.path(), 2, &ada).await;
+    let turns = recorded_lines(dir.path(), "sweep-stdin.jsonl", 3).await;
+    assert!(
+        turn_text(&turns[2]).contains("look only at the channels C0FAKE;"),
+        "{turns:?}"
+    );
+    sweep_answers(dir.path(), 3, r#"{"messages":[]}"#).await;
+    assert!(orch.assistant_responses().is_empty());
+    orch.shutdown().await;
+}
+
+#[tokio::test]
+async fn switching_every_source_off_clears_the_message_items() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let orch = Arc::new(setup_in(dir.path(), &sweep_fake(SWEEP_ANSWERS_FROM_FILES)));
+    slack_every_tick(&orch);
+    podium_core::proactivity::spawn(&orch, fast_polling());
+    let asked = chrono::Utc::now() - chrono::Duration::hours(1);
+    sweep_answers(dir.path(), 1, &waiting_dms(&[("Ada", "D0FAKE1", asked)])).await;
+    assert_eq!(orch.assistant_responses().len(), 1);
+
+    // Slack stays "on" with no kind of conversation left, and Teams is off.
+    let mut polling = orch.assistant_polling();
+    polling.scope.slack_dms = false;
+    polling.scope.slack_public_channels = false;
+    polling.scope.slack_private_channels = false;
+    orch.set_assistant_polling(polling).expect("all off");
+    timeout(TEST_TIMEOUT, async {
+        while !orch.assistant_responses().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the items leave");
+    orch.shutdown().await;
+}
+
 /// Sweep settings for a fake CLI in `dir`, with `turn_timeout`.
 fn sweep_config(dir: &Path, turn_timeout: Duration) -> SweepConfig {
     SweepConfig {
@@ -1762,6 +1820,7 @@ async fn a_hung_sweep_is_killed_and_the_next_one_runs() {
         interval_minutes: 1,
         slack: false,
         teams: true,
+        scope: Default::default(),
     })
     .expect("set polling");
     podium_core::proactivity::spawn(&orch, fast_polling());
@@ -1907,6 +1966,7 @@ async fn the_external_sweep_stays_off_without_a_source() {
         interval_minutes: 1,
         slack: false,
         teams: false,
+        scope: Default::default(),
     })
     .expect("set polling");
     podium_core::proactivity::spawn(&orch, fast_polling());
@@ -1941,6 +2001,7 @@ async fn a_zero_interval_turns_the_external_sweep_off() {
         interval_minutes: 0,
         slack: true,
         teams: true,
+        scope: Default::default(),
     })
     .expect("set polling");
     podium_core::proactivity::spawn(&orch, fast_polling());

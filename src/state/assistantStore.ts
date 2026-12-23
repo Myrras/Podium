@@ -424,7 +424,19 @@ export const useAssistantStore = create<AssistantState>((set, get) => ({
   autonomy: "confirm-destructive",
   proactive: true,
   enabled: true,
-  polling: { intervalMinutes: 10, slack: true, teams: true },
+  polling: {
+    intervalMinutes: 10,
+    slack: true,
+    teams: true,
+    scope: {
+      slackDms: true,
+      slackPublicChannels: true,
+      slackPrivateChannels: true,
+      slackChannels: [],
+      slackPeople: [],
+      teams: [],
+    },
+  },
   memory: null,
   hydrated: false,
   pending: [],
@@ -726,6 +738,7 @@ export const useAssistantStore = create<AssistantState>((set, get) => ({
           settings.intervalMinutes,
           settings.slack,
           settings.teams,
+          settings.scope,
         ),
       });
     } catch (e) {

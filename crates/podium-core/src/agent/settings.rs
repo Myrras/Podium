@@ -287,6 +287,7 @@ impl AgentSettingsStore {
         inner.settings.assistant.poll_interval_minutes = polling.interval_minutes;
         inner.settings.assistant.poll_slack = polling.slack;
         inner.settings.assistant.poll_teams = polling.teams;
+        inner.settings.assistant.sweep_scope = polling.scope;
         save(&inner)?;
         Ok(inner.settings.clone())
     }
@@ -369,6 +370,7 @@ fn save(inner: &Inner) -> CoreResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::assistant::{SweepScope, SweepScopeEntry};
 
     fn args(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
@@ -665,6 +667,14 @@ mod tests {
                 interval_minutes: 0,
                 slack: false,
                 teams: true,
+                scope: SweepScope {
+                    slack_channels: vec![SweepScopeEntry {
+                        id: "C1".into(),
+                        label: Some("#general".into()),
+                        enabled: false,
+                    }],
+                    ..SweepScope::default()
+                },
             })
             .unwrap();
         assert_eq!(updated.assistant.poll_interval_minutes, 0);
@@ -675,6 +685,29 @@ mod tests {
         let back = reloaded.get().assistant;
         assert_eq!(back.poll_interval_minutes, 0);
         assert!(!back.poll_slack && back.poll_teams);
+        assert_eq!(back.sweep_scope.slack_channels[0].id, "C1");
+        assert!(!back.sweep_scope.slack_channels[0].enabled);
+        assert!(back.sweep_scope.teams.is_empty());
+    }
+
+    #[test]
+    fn sweep_scope_defaults_empty_and_parses_partial() {
+        assert_eq!(
+            AgentSettings::default().assistant.sweep_scope,
+            SweepScope::default()
+        );
+        let legacy: AgentSettings = serde_json::from_str(r#"{"mergeMode":"merge"}"#).unwrap();
+        assert_eq!(legacy.assistant.sweep_scope, SweepScope::default());
+        let s: AgentSettings = serde_json::from_str(
+            r##"{"assistant":{"sweepScope":{"slackChannels":[{"id":"C1","label":"#general"}]}}}"##,
+        )
+        .unwrap();
+        let scope = s.assistant.sweep_scope;
+        assert_eq!(scope.slack_channels[0].label.as_deref(), Some("#general"));
+        assert!(scope.slack_people.is_empty() && scope.teams.is_empty());
+        // Written before the switches existed: everything on.
+        assert!(scope.slack_channels[0].enabled);
+        assert!(scope.slack_dms && scope.slack_public_channels && scope.slack_private_channels);
     }
 
     #[test]

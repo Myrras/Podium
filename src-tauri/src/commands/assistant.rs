@@ -10,7 +10,7 @@
 
 use tauri::{AppHandle, Manager, State};
 
-use podium_core::assistant::AssistantPolling;
+use podium_core::assistant::{AssistantPolling, SweepScope};
 use podium_core::{
     Attachment, AutonomyMode, LabelledResponse, PendingId, ProcessId, ProposalId, ResponseId,
     ResponseState, SubagentInfo, TranscriptEntry,
@@ -168,11 +168,13 @@ pub async fn assistant_polling_set(
     interval_minutes: u64,
     slack: bool,
     teams: bool,
+    scope: SweepScope,
 ) -> Result<AssistantPolling, IpcError> {
     Ok(state.orchestrator.set_assistant_polling(AssistantPolling {
         interval_minutes,
         slack,
         teams,
+        scope,
     })?)
 }
 

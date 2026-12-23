@@ -287,7 +287,7 @@ pub enum AutonomyMode {
 }
 
 /// Assistant preferences, persisted alongside the agent settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssistantSettings {
     #[serde(default)]
@@ -313,6 +313,9 @@ pub struct AssistantSettings {
     /// Whether that sweep looks at Microsoft Teams. Defaults to on.
     #[serde(default = "default_true")]
     pub poll_teams: bool,
+    /// Limits the sweep to these channels/people; empty = sweep everything.
+    #[serde(default)]
+    pub sweep_scope: SweepScope,
 }
 
 fn default_true() -> bool {
@@ -335,37 +338,217 @@ impl Default for AssistantSettings {
             poll_interval_minutes: DEFAULT_POLL_INTERVAL_MINUTES,
             poll_slack: true,
             poll_teams: true,
+            sweep_scope: SweepScope::default(),
+        }
+    }
+}
+
+/// One channel, chat or person the sweep is limited to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SweepScopeEntry {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Switched off: stays listed, but is not looked at.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+/// What the sweep may look at. The three switches say which kinds of Slack
+/// conversation are read at all; `slack_channels` then narrows the channels and
+/// `slack_people` the direct messages. An empty list narrows nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SweepScope {
+    /// Direct messages, group ones included.
+    pub slack_dms: bool,
+    pub slack_public_channels: bool,
+    pub slack_private_channels: bool,
+    pub slack_channels: Vec<SweepScopeEntry>,
+    pub slack_people: Vec<SweepScopeEntry>,
+    /// Teams chats or people.
+    pub teams: Vec<SweepScopeEntry>,
+}
+
+impl Default for SweepScope {
+    fn default() -> Self {
+        Self {
+            slack_dms: true,
+            slack_public_channels: true,
+            slack_private_channels: true,
+            slack_channels: Vec::new(),
+            slack_people: Vec::new(),
+            teams: Vec::new(),
         }
     }
 }
 
 /// The external-sweep settings as one value — both what
 /// [`crate::Orchestrator::assistant_polling`] answers and the shape the
-/// Tauri command puts on the wire (`{ intervalMinutes, slack, teams }`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Tauri command puts on the wire (`{ intervalMinutes, slack, teams, scope }`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssistantPolling {
     /// Minutes between sweeps; 0 = off.
     pub interval_minutes: u64,
     pub slack: bool,
     pub teams: bool,
+    #[serde(default)]
+    pub scope: SweepScope,
 }
 
 impl AssistantPolling {
     /// Whether the sweep should run at all: an interval and something to look
     /// at. (`proactive` only gates desktop notifications, not the sweep.)
     pub fn is_active(&self) -> bool {
-        self.interval_minutes > 0 && (self.slack || self.teams)
+        self.interval_minutes > 0 && (self.scans_slack() || self.scans_teams())
+    }
+
+    /// Slack is on and at least one kind of conversation is left to read.
+    pub(crate) fn scans_slack(&self) -> bool {
+        self.slack_dms() != Allowed::Nothing || self.slack_channels() != Allowed::Nothing
+    }
+
+    pub(crate) fn scans_teams(&self) -> bool {
+        self.teams && Allowed::from_list(&self.scope.teams) != Allowed::Nothing
+    }
+
+    fn slack_dms(&self) -> Allowed {
+        if self.slack && self.scope.slack_dms {
+            Allowed::from_list(&self.scope.slack_people)
+        } else {
+            Allowed::Nothing
+        }
+    }
+
+    fn slack_channels(&self) -> Allowed {
+        let scope = &self.scope;
+        if self.slack && (scope.slack_public_channels || scope.slack_private_channels) {
+            Allowed::from_list(&scope.slack_channels)
+        } else {
+            Allowed::Nothing
+        }
     }
 }
 
 /// The enabled sources, as the sweep's wording names them.
-pub(crate) fn poll_sources(polling: AssistantPolling) -> &'static str {
-    match (polling.slack, polling.teams) {
+pub(crate) fn poll_sources(polling: &AssistantPolling) -> &'static str {
+    match (polling.scans_slack(), polling.scans_teams()) {
         (true, true) => "Slack and Microsoft Teams",
         (false, true) => "Microsoft Teams",
         _ => "Slack",
     }
+}
+
+/// How much of one kind of conversation the sweep may read.
+#[derive(Debug, PartialEq, Eq)]
+enum Allowed {
+    All,
+    Nothing,
+    /// Only these: `C0123 (#general), U0456`.
+    Only(String),
+}
+
+impl Allowed {
+    /// Blank ids don't count. A list whose entries are all switched off
+    /// allows nothing: only an empty one means no limit.
+    fn from_list(entries: &[SweepScopeEntry]) -> Self {
+        let mut listed = entries
+            .iter()
+            .filter(|e| !e.id.trim().is_empty())
+            .peekable();
+        if listed.peek().is_none() {
+            return Self::All;
+        }
+        let on = listed
+            .filter(|e| e.enabled)
+            .map(|e| {
+                let id = e.id.trim();
+                match e.label.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
+                    Some(label) => format!("{id} ({label})"),
+                    None => id.to_string(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        if on.is_empty() {
+            Self::Nothing
+        } else {
+            Self::Only(on)
+        }
+    }
+}
+
+/// The sentences that limit the sweep's Slack reading, or empty when it may
+/// read all of Slack (or none, and then Slack is not named at all).
+fn slack_wording(polling: &AssistantPolling) -> String {
+    let (dms, channels) = (polling.slack_dms(), polling.slack_channels());
+    let public = polling.scope.slack_public_channels;
+    let private = polling.scope.slack_private_channels;
+    let everything = dms == Allowed::All && channels == Allowed::All && public && private;
+    if everything || !polling.scans_slack() {
+        return String::new();
+    }
+    let kind = match (public, private) {
+        (true, true) => "public and private",
+        (true, false) => "public",
+        _ => "private",
+    };
+    let mut read = Vec::new();
+    let mut skip = Vec::new();
+    match dms {
+        Allowed::All => read.push("direct and group messages".to_string()),
+        Allowed::Only(people) => read.push(format!("direct and group messages with {people}")),
+        Allowed::Nothing => skip.push("direct or group messages"),
+    }
+    match channels {
+        Allowed::All => read.push(format!("{kind} channels")),
+        Allowed::Only(list) if public && private => read.push(format!("the channels {list}")),
+        Allowed::Only(list) => {
+            read.push(format!("those of the channels {list} that are {kind}"));
+        }
+        Allowed::Nothing => {}
+    }
+    if polling.slack_channels() == Allowed::Nothing {
+        skip.push("any channel");
+    } else {
+        if !public {
+            skip.push("public channels");
+        }
+        if !private {
+            skip.push("private channels");
+        }
+    }
+    let mut out = format!(
+        " In Slack, look only at {}; ignore everything else in Slack.",
+        read.join(", and at ")
+    );
+    if !skip.is_empty() {
+        out.push_str(&format!(
+            " Do not read {}, not even for mentions of the user.",
+            skip.join(", ")
+        ));
+    }
+    out
+}
+
+/// The sentences that limit the sweep to the configured scope, or empty.
+fn scope_wording(polling: &AssistantPolling) -> String {
+    let mut out = slack_wording(polling);
+    if polling.teams {
+        if let Allowed::Only(teams) = Allowed::from_list(&polling.scope.teams) {
+            out.push_str(&format!(
+                " In Microsoft Teams, look only at the chats or people {teams}; ignore \
+                 everything else in Teams."
+            ));
+        }
+    }
+    out
 }
 
 /// The turn the external sweep sends — to its own Haiku session
@@ -377,8 +560,9 @@ pub(crate) fn poll_sources(polling: AssistantPolling) -> &'static str {
 /// Slack/Teams — the sweep session inherits the user's own MCP servers
 /// (`--strict-mcp-config` is deliberately not passed), so this is wording,
 /// not an integration.
-pub fn poll_prompt(polling: AssistantPolling, now: DateTime<Utc>) -> String {
+pub fn poll_prompt(polling: &AssistantPolling, now: DateTime<Utc>) -> String {
     let sources = poll_sources(polling);
+    let scope = scope_wording(polling);
     let days = crate::sweep::MESSAGE_WINDOW_DAYS;
     let now = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     format!(
@@ -387,7 +571,7 @@ pub fn poll_prompt(polling: AssistantPolling, now: DateTime<Utc>) -> String {
          something (a question, a request, a review) and the user has not replied to it \
          since. Leave out anything the user already answered, anything that asks nothing, and \
          the user's own messages. List each conversation or thread once, with its newest \
-         waiting message. Reply with exactly one JSON object and nothing else (no code \
+         waiting message.{scope} Reply with exactly one JSON object and nothing else (no code \
          fence, no prose):\n\
          {{\"messages\":[{{\"source\":\"slack\" or \"teams\",\"conversation\":\"<channel or \
          chat id>\",\"thread\":\"<thread id, or the conversation id when it is not in a \
@@ -406,6 +590,7 @@ impl From<AssistantSettings> for AssistantPolling {
             interval_minutes: settings.poll_interval_minutes,
             slack: settings.poll_slack,
             teams: settings.poll_teams,
+            scope: settings.sweep_scope,
         }
     }
 }
@@ -4456,7 +4641,7 @@ mod tests {
         // Zero minutes is the off switch, and so is having nothing to look at.
         assert!(!AssistantPolling {
             interval_minutes: 0,
-            ..polling
+            ..polling.clone()
         }
         .is_active());
         assert!(!AssistantPolling {
@@ -4465,5 +4650,172 @@ mod tests {
             ..polling
         }
         .is_active());
+    }
+
+    fn entry(id: &str, label: Option<&str>) -> SweepScopeEntry {
+        SweepScopeEntry {
+            id: id.to_string(),
+            label: label.map(str::to_string),
+            enabled: true,
+        }
+    }
+
+    fn polling(slack: bool, teams: bool, scope: SweepScope) -> AssistantPolling {
+        AssistantPolling {
+            interval_minutes: 10,
+            slack,
+            teams,
+            scope,
+        }
+    }
+
+    fn prompt(polling: &AssistantPolling) -> String {
+        poll_prompt(polling, DateTime::UNIX_EPOCH)
+    }
+
+    #[test]
+    fn poll_prompt_without_scope_adds_no_limit() {
+        let plain = prompt(&polling(true, true, SweepScope::default()));
+        assert!(!plain.contains("look only at"), "{plain}");
+        // Blank ids count as no scope.
+        let blank = SweepScope {
+            slack_channels: vec![entry("  ", Some("#x"))],
+            ..SweepScope::default()
+        };
+        assert_eq!(prompt(&polling(true, true, blank)), plain);
+    }
+
+    #[test]
+    fn poll_prompt_scope_names_channels_and_people() {
+        let scope = SweepScope {
+            slack_channels: vec![entry("C0123", Some("#general")), entry("C0999", None)],
+            slack_people: vec![entry("U0456", Some("Jane Doe"))],
+            ..SweepScope::default()
+        };
+        let prompt = prompt(&polling(true, true, scope));
+        assert!(prompt.contains(
+            "In Slack, look only at direct and group messages with U0456 (Jane Doe), and at the \
+             channels C0123 (#general), C0999; ignore everything else in Slack."
+        ));
+        // Teams has no list: unrestricted.
+        assert!(!prompt.contains("In Microsoft Teams"));
+    }
+
+    /// Slack with the given `[direct messages, public, private]` switches.
+    fn switches([dms, public, private]: [bool; 3]) -> SweepScope {
+        SweepScope {
+            slack_dms: dms,
+            slack_public_channels: public,
+            slack_private_channels: private,
+            ..SweepScope::default()
+        }
+    }
+
+    #[test]
+    fn poll_prompt_leaves_out_the_slack_types_that_are_off() {
+        let dms = prompt(&polling(true, false, switches([true, false, false])));
+        assert!(
+            dms.contains(
+                "In Slack, look only at direct and group messages; ignore everything else in \
+                 Slack. Do not read any channel, not even for mentions of the user."
+            ),
+            "{dms}"
+        );
+        let public = prompt(&polling(true, false, switches([false, true, false])));
+        assert!(
+            public.contains(
+                "look only at public channels; ignore everything else in Slack. Do not read \
+                 direct or group messages, private channels,"
+            ),
+            "{public}"
+        );
+    }
+
+    #[test]
+    fn a_type_that_is_off_wins_over_a_list() {
+        let mut scope = switches([false, false, true]);
+        scope.slack_people = vec![entry("U0456", None)];
+        scope.slack_channels = vec![entry("C0123", None)];
+        let text = prompt(&polling(true, false, scope.clone()));
+        assert!(!text.contains("U0456"), "{text}");
+        assert!(
+            text.contains("look only at those of the channels C0123 that are private;"),
+            "{text}"
+        );
+        scope.slack_private_channels = false;
+        scope.slack_dms = true;
+        let text = prompt(&polling(true, false, scope));
+        assert!(!text.contains("C0123"), "{text}");
+        assert!(
+            text.contains("direct and group messages with U0456"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_channel_switched_off_is_not_read_and_all_off_reads_no_channel() {
+        let off = |id: &str| SweepScopeEntry {
+            enabled: false,
+            ..entry(id, None)
+        };
+        let mut scope = SweepScope {
+            slack_channels: vec![entry("C0123", None), off("C0999")],
+            ..SweepScope::default()
+        };
+        let text = prompt(&polling(true, false, scope.clone()));
+        assert!(text.contains("C0123") && !text.contains("C0999"), "{text}");
+        scope.slack_channels = vec![off("C0123"), off("C0999")];
+        let text = prompt(&polling(true, false, scope));
+        assert!(
+            text.contains(
+                "look only at direct and group messages; ignore everything else in Slack. Do \
+                 not read any channel,"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn slack_with_nothing_left_to_read_is_not_a_source() {
+        let off = polling(true, true, switches([false, false, false]));
+        let text = prompt(&off);
+        assert!(text.contains("Look at Microsoft Teams and"), "{text}");
+        assert!(!text.contains("In Slack"), "{text}");
+        assert!(off.is_active());
+        assert!(!polling(true, false, switches([false, false, false])).is_active());
+        // Channel types on but every listed channel off, and no direct
+        // messages: nothing, never everything.
+        let mut scope = switches([false, true, true]);
+        scope.slack_channels = vec![SweepScopeEntry {
+            enabled: false,
+            ..entry("C0123", None)
+        }];
+        assert!(!polling(true, false, scope).is_active());
+    }
+
+    #[test]
+    fn poll_prompt_scope_ignores_disabled_source() {
+        let scope = SweepScope {
+            slack_channels: vec![entry("C0123", None)],
+            teams: vec![entry("19:abc", Some("Team Chat"))],
+            ..SweepScope::default()
+        };
+        let prompt = prompt(&polling(false, true, scope));
+        assert!(!prompt.contains("C0123") && !prompt.contains("In Slack"));
+        assert!(prompt.contains(
+            "In Microsoft Teams, look only at the chats or people 19:abc (Team Chat); ignore \
+             everything else in Teams."
+        ));
+    }
+
+    #[test]
+    fn poll_prompt_teams_only_scope_leaves_slack_unrestricted() {
+        let scope = SweepScope {
+            teams: vec![entry("19:abc", None)],
+            ..SweepScope::default()
+        };
+        let prompt = prompt(&polling(true, true, scope));
+        assert!(!prompt.contains("In Slack"));
+        assert!(prompt.contains("look only at the chats or people 19:abc;"));
     }
 }

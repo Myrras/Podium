@@ -144,7 +144,23 @@ app-data dir is invisible to it. Such a sweep has no Slack/Teams tools: the
 prompt asks it to name the unreachable source in one plain line instead of
 JSON, which is an unreadable answer and so a failed sweep (see below). Slack and Teams need no integration: the session inherits the user's own
 user-scope MCP servers (`--strict-mcp-config` deliberately not passed, or
-they would be hidden), so this is `poll_prompt` wording plus a timer. That
+they would be hidden), so this is `poll_prompt` wording plus a timer.
+`assistant.sweepScope` (`SweepScope`) limits the sweep. Three switches,
+`slackDms` (group DMs included), `slackPublicChannels` and
+`slackPrivateChannels` (all default on), pick the kinds of Slack conversation;
+`slackChannels` then narrows the channels and `slackPeople` the direct
+messages (each a list of `{ id, label?, enabled? }`, `enabled` default on);
+`teams` narrows Teams. A kind that is off wins over its list. An empty list
+(blank ids don't count) narrows nothing; a list with every entry off allows
+nothing of its kind, never everything. `poll_prompt` names what to read and
+what not to; with everything on and no lists it adds nothing. A source with
+nothing left to read is off: it is not named, its parsed messages are dropped,
+and with neither source left no sweep runs and the watcher takes every `msg:`
+item off on its next tick (the reconcile below with an empty set). A listed
+message item that falls outside a narrowed scope is not reported by the next
+sweep, so it leaves like any other. The scope is a wording limit,
+not an access control: the session still holds the user's full Slack/Teams
+access. That session
 also loads the user's own `podium mcp-bridge` server (the agents' route:
 spawn/stop/remove agents, ungated), whose input here is untrusted
 Slack/Teams text — so the whole `podium` server is denied: the
@@ -230,7 +246,7 @@ stays until its `newest` is over 2 days old, so a sweep that misses a thread
 once cannot bring it back as new when the next one finds it. Same `newest` is
 `Unchanged` (nothing written, a dismissed item stays dismissed); a newer one
 is `Changed` and back to open. Message items never ping (the frontend skips
-reason `message`). With both sources off or a zero interval no sweep runs at
+reason `message`). With nothing to read or a zero interval no sweep runs at
 all; the `proactive` setting does not affect it.
 
 ## The silence contract

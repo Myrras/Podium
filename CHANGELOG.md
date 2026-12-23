@@ -22,6 +22,8 @@ when it merges.
 - Voice for the assistant (macOS): hold the mic button to talk, transcribed on your Mac by whisper.cpp; the speaker button reads replies aloud. Nothing leaves the machine.
 - Ticket triage: the assistant reads the 2nd-line ticket queue out one ticket at a time, takes your dictated verdict and drafts the answer in the chat. Drafts only, nothing is posted.
 - Floor mode: keep agents in view; edge beacons show focused agents that are off screen.
+- The routine Slack/Teams check can be limited to specific channels and people (Settings → External polling).
+- Settings → External polling has switches for Slack direct messages, public channels and private channels, and each listed Slack channel can be switched off without removing it. Message items that fall out of scope leave the overview, also when nothing is left to check.
 
 ### Changed
 
@@ -40,6 +42,13 @@ when it merges.
 
 - The Start my day button.
 - The assistant's nudges about silent agents, escalations and lingering to-dos.
+
+## [3.6.1] - 2026-12-23
+
+### Fixed
+
+- macOS no longer reports the downloaded app as "damaged". The app is still not
+  notarized: allow it once via System Settings → Privacy & Security → Open Anyway.
 
 ## [3.6.0] - 2026-12-22
 

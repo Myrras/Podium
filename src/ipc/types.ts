@@ -745,6 +745,33 @@ export interface TranscriptEntry {
  */
 export type AutonomyMode = "full" | "confirm-destructive" | "propose-all";
 
+/** One channel, chat or person the sweep is limited to. */
+export interface SweepScopeEntry {
+  /** Source-side id (e.g. a Slack channel id). */
+  id: string;
+  /** Optional human-readable name, shown in Settings only. */
+  label?: string;
+  /** `false` keeps the entry listed but not looked at; absent = on. */
+  enabled?: boolean;
+}
+
+/**
+ * What the polling sweep may look at (`podium_core::assistant::SweepScope`).
+ * The switches pick the kinds of Slack conversation; `slackChannels` narrows
+ * the channels, `slackPeople` the direct messages. An empty list narrows
+ * nothing; a list with every entry off allows nothing.
+ */
+export interface SweepScope {
+  /** Direct messages, group ones included. */
+  slackDms: boolean;
+  slackPublicChannels: boolean;
+  slackPrivateChannels: boolean;
+  slackChannels: SweepScopeEntry[];
+  slackPeople: SweepScopeEntry[];
+  /** Teams chats or people. */
+  teams: SweepScopeEntry[];
+}
+
 /**
  * Settings for the assistant's proactive external-source polling sweep
  * (`podium_core::assistant::AssistantPolling`). `intervalMinutes` is how often the sweep
@@ -755,6 +782,8 @@ export interface PollingSettings {
   intervalMinutes: number;
   slack: boolean;
   teams: boolean;
+  /** Limits the sweep to these channels/people; all empty = look at everything. */
+  scope: SweepScope;
 }
 
 /** Structured error every IPC command can reject with (`IpcError`). */

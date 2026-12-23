@@ -1,5 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+const SCOPE = vi.hoisted(() => ({
+  slackDms: true,
+  slackPublicChannels: true,
+  slackPrivateChannels: true,
+  slackChannels: [],
+  slackPeople: [],
+  teams: [],
+}));
+
 // Mock the IPC command layer so the store talks to a fixture, not Tauri.
 vi.mock("../ipc/commands", () => ({
   assistantSend: vi.fn(() => Promise.resolve(true)),
@@ -8,11 +17,16 @@ vi.mock("../ipc/commands", () => ({
     Promise.resolve(enabled),
   ),
   assistantPollingGet: vi.fn(() =>
-    Promise.resolve({ intervalMinutes: 10, slack: true, teams: true }),
+    Promise.resolve({
+      intervalMinutes: 10,
+      slack: true,
+      teams: true,
+      scope: SCOPE,
+    }),
   ),
   assistantPollingSet: vi.fn(
-    (intervalMinutes: number, slack: boolean, teams: boolean) =>
-      Promise.resolve({ intervalMinutes, slack, teams }),
+    (intervalMinutes: number, slack: boolean, teams: boolean, scope: unknown) =>
+      Promise.resolve({ intervalMinutes, slack, teams, scope }),
   ),
   assistantEnabledSet: vi.fn((enabled: boolean) => Promise.resolve(enabled)),
   assistantQueueEdit: vi.fn(() => Promise.resolve()),
@@ -117,8 +131,8 @@ describe("assistantStore", () => {
     vi.mocked(assistantPollingGet).mockClear();
     vi.mocked(assistantPollingSet).mockClear();
     vi.mocked(assistantPollingSet).mockImplementation(
-      (intervalMinutes, slack, teams) =>
-        Promise.resolve({ intervalMinutes, slack, teams }),
+      (intervalMinutes, slack, teams, scope) =>
+        Promise.resolve({ intervalMinutes, slack, teams, scope }),
     );
     vi.mocked(assistantQueueEdit).mockClear();
     vi.mocked(assistantQueueEdit).mockResolvedValue(undefined);
@@ -133,7 +147,12 @@ describe("assistantStore", () => {
       busy: false,
       activity: null,
       proactive: true,
-      polling: { intervalMinutes: 10, slack: true, teams: true },
+      polling: {
+        intervalMinutes: 10,
+        slack: true,
+        teams: true,
+        scope: SCOPE,
+      },
       pending: [],
       responses: [],
     });
@@ -409,22 +428,25 @@ describe("assistantStore", () => {
   });
 
   it("loads the polling settings and rolls back a failed save", async () => {
+    const scope = SCOPE;
     await useAssistantStore.getState().loadPolling();
     expect(assistantPollingGet).toHaveBeenCalled();
     expect(useAssistantStore.getState().polling).toEqual({
       intervalMinutes: 10,
       slack: true,
       teams: true,
+      scope,
     });
 
     await useAssistantStore
       .getState()
-      .setPolling({ intervalMinutes: 30, slack: false, teams: true });
-    expect(assistantPollingSet).toHaveBeenCalledWith(30, false, true);
+      .setPolling({ intervalMinutes: 30, slack: false, teams: true, scope });
+    expect(assistantPollingSet).toHaveBeenCalledWith(30, false, true, scope);
     expect(useAssistantStore.getState().polling).toEqual({
       intervalMinutes: 30,
       slack: false,
       teams: true,
+      scope,
     });
 
     vi.mocked(assistantPollingSet).mockRejectedValueOnce({
@@ -433,12 +455,13 @@ describe("assistantStore", () => {
     });
     await useAssistantStore
       .getState()
-      .setPolling({ intervalMinutes: 0, slack: false, teams: false });
+      .setPolling({ intervalMinutes: 0, slack: false, teams: false, scope });
     // Rolled back to what the backend last confirmed.
     expect(useAssistantStore.getState().polling).toEqual({
       intervalMinutes: 30,
       slack: false,
       teams: true,
+      scope,
     });
     const msgs = useAssistantStore.getState().messages;
     expect(msgs[msgs.length - 1]?.text).toBe("disk is full");
