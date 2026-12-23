@@ -671,6 +671,7 @@ mod tests {
                     slack_channels: vec![SweepScopeEntry {
                         id: "C1".into(),
                         label: Some("#general".into()),
+                        enabled: false,
                     }],
                     ..SweepScope::default()
                 },
@@ -685,6 +686,7 @@ mod tests {
         assert_eq!(back.poll_interval_minutes, 0);
         assert!(!back.poll_slack && back.poll_teams);
         assert_eq!(back.sweep_scope.slack_channels[0].id, "C1");
+        assert!(!back.sweep_scope.slack_channels[0].enabled);
         assert!(back.sweep_scope.teams.is_empty());
     }
 
@@ -703,6 +705,9 @@ mod tests {
         let scope = s.assistant.sweep_scope;
         assert_eq!(scope.slack_channels[0].label.as_deref(), Some("#general"));
         assert!(scope.slack_people.is_empty() && scope.teams.is_empty());
+        // Written before the switches existed: everything on.
+        assert!(scope.slack_channels[0].enabled);
+        assert!(scope.slack_dms && scope.slack_public_channels && scope.slack_private_channels);
     }
 
     #[test]

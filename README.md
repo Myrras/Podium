@@ -382,6 +382,12 @@ they did.
   ages out; a dismissed or parked one stays away until a newer message
   arrives in that conversation. Nothing goes into the chat, except one line if the check
   keeps failing.
+  Under **Settings → Assistant → External polling** you can switch Slack's
+  direct messages (group ones included), public channels and private channels
+  off, and list channels, each with its own switch. A type that is off is never
+  read; the channel list narrows channels and the people list narrows direct
+  messages. No channels listed means all of them, all switched off means none.
+  These are instructions to the checking session, not access control.
 - **Park and dismiss** — A Slack or Teams message only has **Reply** and
   **Done** (marks it as read here, not in Slack or Teams; it stays away until a
   newer message arrives). **Dismiss** clears an item and it stays away after a

@@ -174,8 +174,8 @@ impl Watcher {
                         SweepOutcome::Messages(mut messages) => {
                             // A source switched off since: none of its items.
                             messages.retain(|m| match m.source {
-                                "slack" => polling_now.slack,
-                                _ => polling_now.teams,
+                                "slack" => polling_now.scans_slack(),
+                                _ => polling_now.scans_teams(),
                             });
                             if let Err(e) = orchestrator.sync_message_responses(&messages) {
                                 tracing::warn!("could not update the message items: {e}");
@@ -271,6 +271,13 @@ impl Watcher {
     async fn poll_external(&mut self, orchestrator: &Orchestrator) {
         let polling = orchestrator.assistant_polling();
         if !polling.is_active() {
+            // Nothing is in scope any more: no sweep will come to take the
+            // message items off.
+            if !polling.scans_slack() && !polling.scans_teams() {
+                if let Err(e) = orchestrator.sync_message_responses(&[]) {
+                    tracing::warn!("could not update the message items: {e}");
+                }
+            }
             // Keep the clock rolling forward while it is off, so switching it
             // back on waits a full interval instead of firing at once.
             self.last_poll = Instant::now();

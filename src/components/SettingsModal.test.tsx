@@ -133,6 +133,9 @@ const invoke = vi.fn((cmd: string, args?: unknown) => {
         slack: true,
         teams: true,
         scope: {
+          slackDms: true,
+          slackPublicChannels: true,
+          slackPrivateChannels: true,
           slackChannels: [],
           slackPeople: [{ id: "U0456DEF", label: "Dana" }],
           teams: [],
@@ -368,6 +371,9 @@ describe("SettingsModal — Agents tab", () => {
 });
 
 const SCOPE = {
+  slackDms: true,
+  slackPublicChannels: true,
+  slackPrivateChannels: true,
   slackChannels: [],
   slackPeople: [{ id: "U0456DEF", label: "Dana" }],
   teams: [],
@@ -454,30 +460,81 @@ describe("SettingsModal — Assistant tab", () => {
     const people = await screen.findByLabelText("Only these Slack people");
     await waitFor(() => expect(people).toHaveValue("U0456DEF Dana"));
 
-    const channels = screen.getByLabelText("Only these Slack channels");
-    fireEvent.change(channels, {
-      target: { value: "C0123ABC #general\n\n  C0999XYZ  " },
+    fireEvent.change(people, {
+      target: { value: "U0456DEF Dana\n\n  U0999XYZ  " },
     });
     expect(invoke).not.toHaveBeenCalledWith(
       "assistant_polling_set",
       expect.anything(),
     );
-    fireEvent.blur(channels);
+    fireEvent.blur(people);
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("assistant_polling_set", {
         intervalMinutes: 10,
         slack: true,
         teams: true,
         scope: {
-          slackChannels: [
-            { id: "C0123ABC", label: "#general" },
-            { id: "C0999XYZ" },
-          ],
-          slackPeople: [{ id: "U0456DEF", label: "Dana" }],
-          teams: [],
+          ...SCOPE,
+          slackPeople: [{ id: "U0456DEF", label: "Dana" }, { id: "U0999XYZ" }],
         },
       }),
     );
+  });
+
+  it("switches Slack conversation types off", async () => {
+    render(<SettingsModal open onClose={() => undefined} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
+    await screen.findByDisplayValue("U0456DEF Dana");
+
+    const dms = screen.getByRole("switch", { name: "Direct messages" });
+    expect(dms).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(dms);
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("assistant_polling_set", {
+        intervalMinutes: 10,
+        slack: true,
+        teams: true,
+        scope: { ...SCOPE, slackDms: false },
+      }),
+    );
+    // An off type wins over its list.
+    await waitFor(() =>
+      expect(screen.getByLabelText("Only these Slack people")).toBeDisabled(),
+    );
+  });
+
+  it("adds, switches off and removes Slack channels", async () => {
+    render(<SettingsModal open onClose={() => undefined} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
+    await screen.findByDisplayValue("U0456DEF Dana");
+    const saved = (slackChannels: unknown[]) =>
+      waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith("assistant_polling_set", {
+          intervalMinutes: 10,
+          slack: true,
+          teams: true,
+          scope: { ...SCOPE, slackChannels },
+        }),
+      );
+
+    const input = screen.getByLabelText("Add Slack channel");
+    fireEvent.change(input, { target: { value: " C0123ABC #general " } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    await saved([{ id: "C0123ABC", label: "#general" }]);
+    expect(input).toHaveValue("");
+
+    const row = await screen.findByRole("switch", {
+      name: "C0123ABC #general",
+    });
+    expect(row).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(row);
+    await saved([{ id: "C0123ABC", label: "#general", enabled: false }]);
+    await waitFor(() => expect(row).toHaveAttribute("aria-checked", "false"));
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Remove C0123ABC #general" }),
+    );
+    await saved([]);
   });
 
   it("resets the conversation from the settings tab", async () => {

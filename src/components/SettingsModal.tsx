@@ -7,7 +7,7 @@
  * Claude Code and Auggie).
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { Modal } from "./Modal";
 import { useThemeStore, type ThemeMode } from "../state/themeStore";
@@ -122,11 +122,16 @@ function SettingToggle({
   label,
   help,
   value,
+  disabled,
+  action,
   onChange,
 }: {
   label: string;
   help?: string;
   value: boolean;
+  disabled?: boolean;
+  /** A control shown before the switch. */
+  action?: ReactNode;
   onChange: (v: boolean) => void;
 }) {
   return (
@@ -135,15 +140,19 @@ function SettingToggle({
         {label}
         {help && <small className={styles.rowHelp}>{help}</small>}
       </span>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={value}
-        className={styles.toggle}
-        data-on={value ? "true" : "false"}
-        onClick={() => onChange(!value)}
-        aria-label={label}
-      />
+      <span className={styles.clientActions}>
+        {action}
+        <button
+          type="button"
+          role="switch"
+          aria-checked={value}
+          className={styles.toggle}
+          data-on={value ? "true" : "false"}
+          disabled={disabled}
+          onClick={() => onChange(!value)}
+          aria-label={label}
+        />
+      </span>
     </div>
   );
 }
@@ -315,6 +324,87 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
   );
 }
 
+const SLACK_TYPES = [
+  ["slackDms", "Direct messages"],
+  ["slackPublicChannels", "Public channels"],
+  ["slackPrivateChannels", "Private channels"],
+] as const;
+
+/** The listed Slack channels: a switch per row, remove, and an add input. */
+function ChannelList({
+  disabled,
+  entries,
+  onSave,
+}: {
+  disabled: boolean;
+  entries: SweepScopeEntry[];
+  onSave: (entries: SweepScopeEntry[]) => void;
+}) {
+  const [draft, setDraft] = useState("");
+  return (
+    <div
+      className={styles.field}
+      role="group"
+      aria-label="Only these Slack channels"
+    >
+      <span className={styles.rowLabel}>Only these Slack channels</span>
+      {entries.map((entry, i) => {
+        const name = formatScopeLines([entry]);
+        return (
+          <SettingToggle
+            // Index too: a hand-edited list may repeat an id.
+            key={`${entry.id} ${i}`}
+            label={name}
+            value={entry.enabled !== false}
+            disabled={disabled}
+            onChange={(enabled) =>
+              onSave(entries.map((e, j) => (j === i ? { ...e, enabled } : e)))
+            }
+            action={
+              <button
+                type="button"
+                className="ghost"
+                aria-label={`Remove ${name}`}
+                disabled={disabled}
+                onClick={() => onSave(entries.filter((_, j) => j !== i))}
+              >
+                Remove
+              </button>
+            }
+          />
+        );
+      })}
+      <form
+        className={styles.clientCommandRow}
+        onSubmit={(e) => {
+          e.preventDefault();
+          const [added] = parseScopeLines(draft);
+          if (!added) return;
+          if (!entries.some((entry) => entry.id === added.id)) {
+            onSave([...entries, added]);
+          }
+          setDraft("");
+        }}
+      >
+        <input
+          aria-label="Add Slack channel"
+          placeholder="C0123ABC #general"
+          disabled={disabled}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+        />
+        <button type="submit" disabled={disabled || !draft.trim()}>
+          Add
+        </button>
+      </form>
+      <small className={styles.rowHelp}>
+        The channel id, then an optional name. No rows = all channels; all rows
+        off = no channels.
+      </small>
+    </div>
+  );
+}
+
 /** One scope list as a textarea: "id label" per line, saved on blur. */
 function ScopeField({
   id,
@@ -353,7 +443,7 @@ function ScopeField({
         }}
       />
       <small className={styles.rowHelp}>
-        One per line: the id, then an optional name. Empty = look at everything.
+        One per line: the id, then an optional name. Empty = no limit.
       </small>
     </div>
   );
@@ -460,10 +550,33 @@ function AssistantTab() {
             void setPolling({ ...polling, slack: enabled })
           }
         />
-        <ScopeField
-          id="scope-slack-channels"
-          label="Only these Slack channels"
-          disabled={!polling.slack}
+        <small className={styles.rowHelp}>
+          A type that is off is never read; the channel rows narrow channels,
+          the people list narrows direct messages.
+        </small>
+        {SLACK_TYPES.map(([key, label]) => (
+          <SettingToggle
+            key={key}
+            label={label}
+            help={key === "slackDms" ? "Group messages included." : undefined}
+            value={polling.scope[key]}
+            disabled={!polling.slack}
+            onChange={(enabled) =>
+              void setPolling({
+                ...polling,
+                scope: { ...polling.scope, [key]: enabled },
+              })
+            }
+          />
+        ))}
+        <ChannelList
+          disabled={
+            !polling.slack ||
+            !(
+              polling.scope.slackPublicChannels ||
+              polling.scope.slackPrivateChannels
+            )
+          }
           entries={polling.scope.slackChannels}
           onSave={(slackChannels) =>
             void setPolling({
@@ -475,7 +588,7 @@ function AssistantTab() {
         <ScopeField
           id="scope-slack-people"
           label="Only these Slack people"
-          disabled={!polling.slack}
+          disabled={!polling.slack || !polling.scope.slackDms}
           entries={polling.scope.slackPeople}
           onSave={(slackPeople) =>
             void setPolling({

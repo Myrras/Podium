@@ -751,13 +751,21 @@ export interface SweepScopeEntry {
   id: string;
   /** Optional human-readable name, shown in Settings only. */
   label?: string;
+  /** `false` keeps the entry listed but not looked at; absent = on. */
+  enabled?: boolean;
 }
 
 /**
  * What the polling sweep may look at (`podium_core::assistant::SweepScope`).
- * An empty list means no limit for that kind.
+ * The switches pick the kinds of Slack conversation; `slackChannels` narrows
+ * the channels, `slackPeople` the direct messages. An empty list narrows
+ * nothing; a list with every entry off allows nothing.
  */
 export interface SweepScope {
+  /** Direct messages, group ones included. */
+  slackDms: boolean;
+  slackPublicChannels: boolean;
+  slackPrivateChannels: boolean;
   slackChannels: SweepScopeEntry[];
   slackPeople: SweepScopeEntry[];
   /** Teams chats or people. */

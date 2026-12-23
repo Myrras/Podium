@@ -1,5 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+const SCOPE = vi.hoisted(() => ({
+  slackDms: true,
+  slackPublicChannels: true,
+  slackPrivateChannels: true,
+  slackChannels: [],
+  slackPeople: [],
+  teams: [],
+}));
+
 // Mock the IPC command layer so the store talks to a fixture, not Tauri.
 vi.mock("../ipc/commands", () => ({
   assistantSend: vi.fn(() => Promise.resolve(true)),
@@ -12,7 +21,7 @@ vi.mock("../ipc/commands", () => ({
       intervalMinutes: 10,
       slack: true,
       teams: true,
-      scope: { slackChannels: [], slackPeople: [], teams: [] },
+      scope: SCOPE,
     }),
   ),
   assistantPollingSet: vi.fn(
@@ -134,7 +143,7 @@ describe("assistantStore", () => {
         intervalMinutes: 10,
         slack: true,
         teams: true,
-        scope: { slackChannels: [], slackPeople: [], teams: [] },
+        scope: SCOPE,
       },
       pending: [],
       responses: [],
@@ -411,7 +420,7 @@ describe("assistantStore", () => {
   });
 
   it("loads the polling settings and rolls back a failed save", async () => {
-    const scope = { slackChannels: [], slackPeople: [], teams: [] };
+    const scope = SCOPE;
     await useAssistantStore.getState().loadPolling();
     expect(assistantPollingGet).toHaveBeenCalled();
     expect(useAssistantStore.getState().polling).toEqual({
