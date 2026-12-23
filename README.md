@@ -9,6 +9,12 @@ including spawning more agents.
 
 ![Podium — the sidebar, a running agent's terminal and the assistant panel](docs/media/overview.gif)
 
+## Install on macOS
+
+The released app is not notarized. On first launch macOS blocks it: allow it once via System Settings → Privacy & Security → Open Anyway.
+
+Copies of v3.6.0 and older are reported as "damaged"; run `xattr -cr /Applications/Podium.app` on those.
+
 ## The shape of it
 
 One window, three columns:

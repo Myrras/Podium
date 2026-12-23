@@ -41,6 +41,13 @@ when it merges.
 - The Start my day button.
 - The assistant's nudges about silent agents, escalations and lingering to-dos.
 
+## [3.6.1] - 2026-12-23
+
+### Fixed
+
+- macOS no longer reports the downloaded app as "damaged". The app is still not
+  notarized: allow it once via System Settings → Privacy & Security → Open Anyway.
+
 ## [3.6.0] - 2026-12-22
 
 ### Changed
