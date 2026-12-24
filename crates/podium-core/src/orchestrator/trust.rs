@@ -331,6 +331,8 @@ mod tests {
                 "move_board_item",
                 "report_to_assistant",
                 "message_assistant",
+                "job_list",
+                "job_handover",
             ] {
                 let args = json!({ "process_id": process.to_string() });
                 let refused = call(argv, tool, args).await.unwrap_err();
@@ -499,6 +501,10 @@ mod tests {
             full(&free_argv);
             let listed = tools(&free_argv).await;
             assert!(listed.iter().any(|t| t == "add_todo"), "{listed:?}");
+            // The user's other jobs are still not theirs to see.
+            assert!(!listed
+                .iter()
+                .any(|t| t == "job_list" || t == "job_handover"));
             let cwd = |process| {
                 rig.orch.inner.lock().unwrap().processes[&process]
                     .spec
@@ -651,13 +657,51 @@ mod tests {
         rig.orch
             .jobs
             .edit(first, |job| {
-                job.dispatch.rules = Some(vec!["- Ada owes me fifty euros".to_string()]);
+                job.dispatch.rules = Some(vec!["Ada owes me fifty euros".to_string()]);
             })
             .unwrap();
         rig.orch.stop_process(process).await.unwrap();
         rig.orch.job_allow_changes(first).await.unwrap();
         let (_, argv) = agent(&rig, first, Some(process)).await;
         assert!(!argv.iter().any(|a| a.contains("fifty euros")), "{argv:?}");
+        rig.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_colleagues_job_gets_no_project_rules_and_no_word_about_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let rig = open(dir.path()).await;
+        project(&rig).await;
+        // More than fits, so an own job would have the router pick.
+        for at in 0..10 {
+            let text = format!("Secret {at} {}", "x".repeat(990));
+            rig.orch.rules().add(&text, None).unwrap();
+        }
+        let shop = rig.dir.join("webshop").canonicalize().unwrap();
+        let shop = crate::jobs::JobProject {
+            id: None,
+            root: shop.to_string_lossy().into_owned(),
+            name: "webshop".to_string(),
+        };
+        rig.orch
+            .rules()
+            .add("Secret of the shop", Some(shop.clone()))
+            .unwrap();
+        assert_eq!(rig.orch.rules().on(Some(&shop.root)).len(), 11);
+        let id = from(&rig, "Ada", "webshop").await;
+        press(&rig, id, "Start").await;
+        let (process, argv) = agent(&rig, id, None).await;
+        assert_eq!(rig.summary(id).project.unwrap().root, shop.root);
+        assert!(!argv.iter().any(|a| a.contains("Secret")), "{argv:?}");
+        // Nor one that takes over: its session is not stored.
+        rig.orch.stop_process(process).await.unwrap();
+        rig.orch.remove_process(process).await.unwrap();
+        rig.orch.job_send(id, "Any news?").await.unwrap();
+        let (_, argv) = agent(&rig, id, Some(process)).await;
+        assert!(argv.iter().any(|a| a.contains("Check the export")));
+        assert!(!argv.iter().any(|a| a.contains("Secret")), "{argv:?}");
+        let thread = rig.orch.job_get(id).unwrap().thread;
+        assert!(!thread.iter().any(|e| e.text.contains("fit")), "{thread:?}");
         rig.stop().await;
     }
 

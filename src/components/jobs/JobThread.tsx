@@ -4,6 +4,7 @@
  */
 
 import {
+  Fragment,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -12,6 +13,7 @@ import {
 } from "react";
 
 import type { JobSummary, ThreadEntry } from "../../ipc/jobs";
+import { askerOf } from "../../lib/jobs";
 import { subagentProcess } from "../../lib/subagents";
 import { watchInThread } from "../../state/agentActivityStore";
 import { useAssistantStore } from "../../state/assistantStore";
@@ -19,6 +21,7 @@ import { useJobStore } from "../../state/jobStore";
 import { useProcessStore } from "../../state/processStore";
 import { CloseIcon, SendIcon } from "../icons";
 import { Markdown } from "../Markdown";
+import { RuleOffer } from "../RulesSection";
 import { TerminalPane } from "../TerminalPane";
 import { JobQuestion, QuestionAnnouncer } from "./JobQuestion";
 import { JobStatePill } from "./JobStatePill";
@@ -38,27 +41,14 @@ const AT_BOTTOM_PX = 40;
 /** Unsent messages per job, for as long as the app runs. */
 const drafts = new Map<string, string>();
 
-/** As people read a name: "Y o\u200bu" and "ＹＯＵ" are "You" too. */
-const looks = (name: string) =>
-  name
-    .normalize("NFKC")
-    .replace(/[\p{C}\p{Z}]/gu, "")
-    .toLowerCase();
-
 /** The name above each sender's messages. */
 function senderNames(job: JobSummary): Record<ThreadEntry["from"], string> {
-  const own = {
+  return {
     you: "You",
     agent: job.agent?.name ?? "Agent",
     dispatcher: "Dispatcher",
     podium: "Podium",
-  };
-  const name = job.origin.type === "colleague" ? job.origin.name : "Colleague";
-  // Anyone can call themselves "You" in Slack.
-  const taken = [...Object.values(own), "Agent"].map(looks);
-  return {
-    ...own,
-    colleague: taken.includes(looks(name)) ? `${name} (colleague)` : name,
+    colleague: askerOf(job) ?? "Colleague",
   };
 }
 
@@ -68,6 +58,8 @@ interface Props {
   defaultTab?: JobTab;
   /** The host shows this agent's terminal elsewhere; this moves it here. */
   onShowHere?: () => void;
+  /** Open another job in this place. */
+  onOpenJob?: (id: string) => void;
 }
 
 export function JobThread(props: Props) {
@@ -75,8 +67,15 @@ export function JobThread(props: Props) {
   return <Thread key={props.id} {...props} />;
 }
 
-function Thread({ id, onClose, defaultTab = "thread", onShowHere }: Props) {
+function Thread({
+  id,
+  onClose,
+  defaultTab = "thread",
+  onShowHere,
+  onOpenJob,
+}: Props) {
   const job = useJobStore((s) => s.jobs[id]);
+  const jobs = useJobStore((s) => s.jobs);
   const thread = useJobStore((s) => s.threads[id]);
   const loadThread = useJobStore((s) => s.loadThread);
   const seen = useJobStore((s) => s.seen);
@@ -161,10 +160,23 @@ function Thread({ id, onClose, defaultTab = "thread", onShowHere }: Props) {
             <JobStatePill job={job} />
             <span className={styles.asker}>
               {job.origin.type === "colleague"
-                ? `Asked by ${senderNames(job).colleague} · ${job.origin.source}`
+                ? `Asked by ${askerOf(job)} · ${job.origin.source}`
                 : "You asked"}
             </span>
           </div>
+          {job.linked.map(
+            (other) =>
+              jobs[other] && (
+                <button
+                  key={other}
+                  type="button"
+                  className={`${styles.linked} ghost`}
+                  onClick={() => onOpenJob?.(other)}
+                >
+                  Works in the same files as {jobs[other].title}
+                </button>
+              ),
+          )}
         </div>
         {onClose && <Close onClose={onClose} />}
       </header>
@@ -262,10 +274,13 @@ function Entries({ job, thread }: { job: JobSummary; thread: ThreadEntry[] }) {
   return thread
     .filter((e) => e !== asked)
     .map((e) => (
-      <div key={e.id} className={styles.entry} data-from={e.from}>
-        <span className={styles.from}>{names[e.from]}</span>
-        <Markdown>{e.text}</Markdown>
-      </div>
+      <Fragment key={e.id}>
+        <div className={styles.entry} data-from={e.from}>
+          <span className={styles.from}>{names[e.from]}</span>
+          <Markdown>{e.text}</Markdown>
+        </div>
+        <RuleOffer entry={e} project={job.project} />
+      </Fragment>
     ));
 }
 

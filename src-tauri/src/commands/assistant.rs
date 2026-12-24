@@ -1,4 +1,5 @@
-//! Personal-assistant commands: sending a turn, replaying the stored transcript, starting over, its memory, the
+//! Personal-assistant commands: sending a turn, replaying the stored transcript, starting over, its memory and the user's
+//! rules, the
 //! autonomy, proactivity, external-poll and
 //! message-queue settings, the trusted colleagues, deciding on a proposed action, and managing the
 //! pending-input queue (edit/remove a waiting message, interrupt the running
@@ -9,10 +10,12 @@
 
 use tauri::State;
 
+use uuid::Uuid;
+
 use podium_core::assistant::{AssistantPolling, SweepScope};
 use podium_core::{
-    Attachment, AutonomyMode, Colleagues, JobId, LabelledResponse, PendingId, ProcessId,
-    ProposalId, ResponseId, ResponseState, SubagentInfo, TranscriptEntry,
+    Attachment, AutonomyMode, Colleagues, JobId, JobProject, LabelledResponse, PendingId,
+    ProcessId, ProposalId, ResponseId, ResponseState, Rule, Rules, SubagentInfo, TranscriptEntry,
 };
 
 use crate::error::IpcError;
@@ -101,6 +104,36 @@ pub async fn assistant_memory_set(
 ) -> Result<(), IpcError> {
     state.orchestrator.set_assistant_memory(&content)?;
     Ok(())
+}
+
+/// The user's rules (Settings → Assistant → Rules).
+#[tauri::command]
+pub async fn rules_list(state: State<'_, AppState>) -> Result<Rules, IpcError> {
+    Ok(state.orchestrator.rules().list())
+}
+
+#[tauri::command]
+pub async fn rule_add(
+    state: State<'_, AppState>,
+    text: String,
+    project: Option<JobProject>,
+) -> Result<Rules, IpcError> {
+    Ok(state.orchestrator.rules().add(&text, project)?)
+}
+
+/// Change a rule, or bring a removed one back at `at`.
+#[tauri::command]
+pub async fn rule_put(
+    state: State<'_, AppState>,
+    rule: Rule,
+    at: usize,
+) -> Result<Rules, IpcError> {
+    Ok(state.orchestrator.rules().put(rule, at)?)
+}
+
+#[tauri::command]
+pub async fn rule_remove(state: State<'_, AppState>, id: Uuid) -> Result<Rules, IpcError> {
+    Ok(state.orchestrator.rules().remove(id)?)
 }
 
 /// The assistant's current autonomy mode (how much it may do unasked).

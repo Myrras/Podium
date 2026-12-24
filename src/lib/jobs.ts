@@ -3,6 +3,31 @@ import type { ProcessId } from "../ipc/types";
 
 type Jobs = Record<JobId, JobSummary>;
 
+/** What the empty job list offers to try; a click fills the input. */
+export const EXAMPLE_REQUESTS = [
+  "Fix the failing test",
+  "Explain how this project is put together",
+  "Write release notes for the last changes",
+];
+
+/** As people read a name: "Y o\u200bu" and "ＹＯＵ" are "You" too. */
+const looks = (name: string) =>
+  name
+    .normalize("NFKC")
+    .replace(/[\p{C}\p{Z}]/gu, "")
+    .toLowerCase();
+
+/**
+ * The colleague who asked for the job, `null` when the user did. Anyone can
+ * call themselves "You" in Slack: then it says that this is a colleague.
+ */
+export function askerOf(job: JobSummary | null): string | null {
+  if (job?.origin.type !== "colleague") return null;
+  const { name } = job.origin;
+  const taken = ["You", "Agent", "Dispatcher", "Podium", job.agent?.name ?? ""];
+  return taken.map(looks).includes(looks(name)) ? `${name} (colleague)` : name;
+}
+
 /** The job the agent in this process works on; the latest one if it had several. */
 export function jobOfProcess(
   jobs: Jobs,

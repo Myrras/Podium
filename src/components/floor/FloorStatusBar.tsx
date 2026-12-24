@@ -47,7 +47,7 @@ function AgentDetails({ process }: { process: ProcessInfo }) {
     `${word}${since}`,
     todo?.text,
     process.worktree ? `worktree ${process.worktree}` : null,
-    activity.subagents > 0 ? plural(activity.subagents, "sub-agent") : null,
+    activity.subagents > 0 ? plural(activity.subagents, "helper") : null,
     activity.shells > 0 ? plural(activity.shells, "background shell") : null,
   ].filter(Boolean);
   return <>{parts.join(" · ")}</>;

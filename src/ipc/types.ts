@@ -758,6 +758,25 @@ export interface TranscriptEntry {
  */
 export type AutonomyMode = "full" | "confirm-destructive" | "propose-all";
 
+/** One rule of the user's (`podium_core::rules`). */
+export interface Rule {
+  id: string;
+  /** One line. */
+  text: string;
+  on: boolean;
+  /** Where it counts; absent = everywhere. */
+  project?: { root: string; name: string };
+  /** Added or changed by the user. */
+  own: boolean;
+  createdAt: string;
+}
+
+export interface Rules {
+  rules: Rule[];
+  /** A file that could not be read. */
+  problem?: string;
+}
+
 /** One channel, chat or person the sweep is limited to. */
 export interface SweepScopeEntry {
   /** A name or a source-side id, as typed. */

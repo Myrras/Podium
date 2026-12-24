@@ -339,6 +339,36 @@ describe("FloorMap", () => {
     });
   });
 
+  it("jumps to the room of a keyboard-focused desk that is out of view", () => {
+    render(<FloorMap />);
+    const desk = screen.getAllByRole("button", { name: "Desk" })[1];
+    desk.parentElement!.setAttribute("data-room", "p2");
+    const rect = (left: number) => () => new DOMRect(left, 10, 100, 50);
+    map().getBoundingClientRect = () => new DOMRect(0, 0, 800, 600);
+    // jsdom has no layout and no keyboard modality: fake both.
+    let keyboard = true;
+    for (const el of [desk, map()])
+      el.matches = (s: string) => s === ":focus-visible" && keyboard;
+    const focus = () => {
+      desk.blur();
+      act(() => desk.focus());
+    };
+
+    desk.getBoundingClientRect = rect(750);
+    focus();
+    expect(jumpTo).toHaveBeenCalledExactlyOnceWith("p2");
+    jumpTo.mockClear();
+
+    desk.getBoundingClientRect = rect(100);
+    focus();
+    desk.getBoundingClientRect = rect(750);
+    keyboard = false;
+    focus();
+    keyboard = true;
+    act(() => map().focus());
+    expect(jumpTo).not.toHaveBeenCalled();
+  });
+
   it("takes the focus back when a focused desk is removed", async () => {
     const { rerender } = render(<FloorMap />);
     expect(map()).toHaveAttribute("data-floor-map");

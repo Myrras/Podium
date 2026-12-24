@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use podium_core::activity::ReportedState;
 use podium_core::mcp::{self, McpServer, CALLER_HEADER};
 use podium_core::platform::WslBackend;
 use podium_core::proactivity::{self, ProactivityConfig};
@@ -92,6 +93,7 @@ impl AgentAdapter for FakeCli {
             bin,
             prompt: None,
             tail: String::new(),
+            tail_on_job: None,
             new_flag: "--session-id",
             resume_flag: "--resume",
         };
@@ -1056,4 +1058,165 @@ async fn an_office_agent_at_a_prompt_is_the_job_s_to_say() {
     rig.says(process, "idle", None);
     rig.screen(process, NUDGE).await;
     rig.stop().await;
+}
+
+/// The whole way with the real CLI: a prompt, a crash and an agent that was
+/// removed. It costs a few cents and marks its empty folder as trusted in
+/// Claude Code's own config, so it only runs by hand:
+/// `cargo test -p podium-core --test lifecycle -- --ignored --nocapture`
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "starts a real Claude Code session"]
+async fn a_real_agent_still_knows_the_code_word() {
+    // Started from inside a Claude Code session, the child would take itself
+    // for a part of it.
+    for (key, _) in std::env::vars() {
+        let inherited = key.starts_with("CLAUDE") && key != "CLAUDE_CONFIG_DIR";
+        if inherited || key == "AI_AGENT" {
+            std::env::remove_var(key);
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("webshop");
+    std::fs::create_dir(&root).unwrap();
+    let args = "agents:\n  extra_args: [--model, haiku, --strict-mcp-config, --permission-mode, \
+                default, --tools, Bash, --allowedTools, Bash(sleep 60)]\n";
+    std::fs::write(root.join("podium.yml"), args).unwrap();
+    let orch = Orchestrator::new();
+    orch.set_agent_settings_path(dir.path().join("agents.json"));
+    orch.set_jobs_path(dir.path().join("jobs.json"));
+    orch.set_assistant_autonomy(AutonomyMode::Full)
+        .await
+        .unwrap();
+    let orch = Arc::new(orch);
+    let server = mcp::start(Arc::clone(&orch), dir.path().join("mcp"))
+        .await
+        .unwrap();
+    orch.start_dispatcher();
+    orch.watch_jobs(JobWatchConfig::default());
+    let project = orch.open_project(root).await.unwrap();
+    let live = tokio::spawn(live(Arc::clone(&orch), project)).await;
+    orch.shutdown().await;
+    server.stop();
+    live.unwrap();
+}
+
+#[cfg(unix)]
+async fn live(orch: Arc<Orchestrator>, project: ProjectId) {
+    let started = std::time::Instant::now();
+    let process = |job: &Job| job.summary.agent.as_ref().and_then(|a| a.process_id);
+    let show = |process: Option<ProcessId>| {
+        let orch = Arc::clone(&orch);
+        async move {
+            let raw = match process {
+                Some(process) => orch.tail_text(process, usize::MAX).await.ok(),
+                None => None,
+            };
+            let text = strip_ansi_escapes::strip(raw.unwrap_or_default());
+            String::from_utf8_lossy(&text).replace(char::is_whitespace, "")
+        }
+    };
+    // Every look at the job, until it is as asked.
+    let until = |id: JobId, what: &'static str, done: Box<dyn Fn(&Job) -> bool + Send>| {
+        let orch = Arc::clone(&orch);
+        async move {
+            for _ in 0..900 {
+                let job = orch.job_get(id).unwrap();
+                if done(&job) {
+                    println!("{:>4} s  {what}", started.elapsed().as_secs());
+                    return job;
+                }
+                sleep(Duration::from_millis(200)).await;
+            }
+            let job = orch.job_get(id).unwrap();
+            println!("{}", show(process(&job)).await);
+            panic!("not seen: {what}: {job:?}");
+        }
+    };
+    let ready = |job: &Job| job.summary.state == JobState::Ready;
+    let at_prompt = |job: &Job| job.summary.question.as_ref().is_some_and(|q| q.terminal);
+
+    let request = "The code word is APRICOT. Keep it to yourself for now. Run the Bash command \
+                   `touch sample.txt` and then call job_done with the result TOUCHED.";
+    let id = orch
+        .job_create(request, Some(project), JobOrigin::You, Vec::new())
+        .await
+        .unwrap()
+        .id;
+    // The folder it may not trust, and the command that needs a yes.
+    let mut prompts = Vec::new();
+    loop {
+        let job = until(
+            id,
+            "a prompt or a result",
+            Box::new(move |j| at_prompt(j) || ready(j)),
+        )
+        .await;
+        let Some(question) = job.summary.question.clone() else {
+            break;
+        };
+        println!("        {:?}", question.text);
+        prompts.push(question.text);
+        assert!(prompts.len() < 5, "{prompts:?}");
+        let agent = process(&job).unwrap();
+        println!("        {:?}", orch.output_activity().get(&agent));
+        sleep(Duration::from_secs(2)).await;
+        // Whether to trust the folder starts at "No, exit".
+        let screen = show(Some(agent)).await;
+        println!("        {}", &screen[screen.rfind('❯').unwrap_or(0)..]);
+        if screen
+            .rsplit('❯')
+            .next()
+            .is_some_and(|at| at.starts_with("No"))
+        {
+            orch.write_stdin(agent, b"\x1b[B").await.unwrap();
+            sleep(Duration::from_millis(500)).await;
+        }
+        orch.write_stdin(agent, b"\r").await.unwrap();
+        until(id, "the prompt is gone", Box::new(move |j| !at_prompt(j))).await;
+    }
+    assert!(!prompts.is_empty());
+
+    let ask = "Run the Bash command `sleep 60` in the foreground, once. When you were cut off, do \
+               not run it again. Then call job_done with only the code word as the result.";
+    orch.job_send(id, ask).await.unwrap();
+    let first = process(&orch.job_get(id).unwrap()).unwrap();
+    // Some way into its turn.
+    for _ in 0..200 {
+        let activity = orch.output_activity().remove(&first).unwrap();
+        let busy = activity.state == Some(ReportedState::Working);
+        if busy && activity.state_ms > Some(8000) {
+            break;
+        }
+        sleep(Duration::from_millis(200)).await;
+    }
+    let pid = match orch.process_info(first).unwrap().status {
+        ProcessStatus::Running { pid, .. } => pid,
+        status => panic!("{status:?}"),
+    };
+    println!("{:>4} s  killed", started.elapsed().as_secs());
+    let killed = std::process::Command::new("kill")
+        .args(["-9", "--", &format!("-{pid}")])
+        .status();
+    assert!(killed.unwrap().success());
+    let restarted = |job: &Job| job.summary.status_line == "Restarted after a crash";
+    until(id, "restarted", Box::new(restarted)).await;
+    let knows = |job: &Job| {
+        let last = job.thread.last().unwrap();
+        job.summary.state == JobState::Ready
+            && last.from == ThreadFrom::Agent
+            && last.text.contains("APRICOT")
+    };
+    until(id, "the code word, after the crash", Box::new(knows)).await;
+
+    // Gone altogether.
+    orch.remove_process(first).await.unwrap();
+    let ask = "Call job_done with the code word again, and nothing else.";
+    orch.job_send(id, ask).await.unwrap();
+    let job = until(id, "the code word, on the session", Box::new(knows)).await;
+    assert_ne!(process(&job), Some(first));
+    assert!(!job
+        .thread
+        .iter()
+        .any(|e| e.text.contains("a new agent took over")));
 }

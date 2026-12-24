@@ -153,7 +153,17 @@ export function AssistantPane() {
             <JobList onOpen={open} />
           </div>
           {openId !== null && (
-            <OpenJob id={openId} tab={openTab} onBack={() => setOpenId(null)} />
+            <OpenJob
+              // Another job starts over, with the focus on Back.
+              key={openId}
+              id={openId}
+              tab={openTab}
+              onBack={() => setOpenId(null)}
+              onOpenJob={(id) => {
+                setOpenTab(undefined);
+                setOpenId(id);
+              }}
+            />
           )}
         </>
       )}
@@ -165,10 +175,12 @@ function OpenJob({
   id,
   tab,
   onBack,
+  onOpenJob,
 }: {
   id: string;
   tab?: JobTab;
   onBack: () => void;
+  onOpenJob: (id: string) => void;
 }) {
   const processId = useJobStore((s) => s.jobs[id]?.agent?.processId);
   const active = useProcessStore((s) => s.activeProcessId);
@@ -194,6 +206,7 @@ function OpenJob({
       <JobThread
         id={id}
         defaultTab={tab}
+        onOpenJob={onOpenJob}
         onShowHere={
           inWorkArea
             ? () => {

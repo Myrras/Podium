@@ -71,7 +71,12 @@ export function JobModal() {
             close();
         }}
       >
-        <JobThread id={jobId} defaultTab={tab} onClose={close} />
+        <JobThread
+          id={jobId}
+          defaultTab={tab}
+          onClose={close}
+          onOpenJob={useFloorStore.getState().openJob}
+        />
       </div>
     </div>,
     document.body,

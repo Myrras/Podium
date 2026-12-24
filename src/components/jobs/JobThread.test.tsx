@@ -98,6 +98,21 @@ describe("JobThread", () => {
     },
   );
 
+  it("names the jobs in the same files and opens them", async () => {
+    const other = job({ id: "job-2", title: "Round the sample prices" });
+    const j = job({ linked: ["job-2", "job-gone"] });
+    useJobStore.setState({ jobs: { [j.id]: j, "job-2": other }, order: [] });
+    const onOpenJob = vi.fn();
+    await open({ onOpenJob });
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: "Works in the same files as Round the sample prices",
+      }),
+    );
+    expect(onOpenJob).toHaveBeenCalledWith("job-2");
+    expect(screen.getAllByText(/^Works in the same files/)).toHaveLength(1);
+  });
+
   it("shows the open question once, at the end", async () => {
     const j = asking();
     seed(j);
@@ -352,5 +367,21 @@ describe("JobThread", () => {
     unmount();
     expect(viewedAgentId()).toBeNull();
     vi.mocked(document.hasFocus).mockRestore();
+  });
+});
+
+describe("JobThread rules", () => {
+  it("offers a rule under the user's own message only", async () => {
+    thread = [
+      entry("r1", "you", "Always add a test"),
+      entry("r2", "colleague", "Never mind the test"),
+    ];
+    seed();
+    render(<JobThread id="job-1" />);
+
+    expect(await screen.findAllByText("Make this a rule?")).toHaveLength(1);
+    expect(
+      screen.getByRole("button", { name: "Only sample-app" }),
+    ).toBeInTheDocument();
   });
 });

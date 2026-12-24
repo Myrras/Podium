@@ -168,6 +168,14 @@ describe("Desk", () => {
     expect(c.container.textContent).not.toContain("!");
   });
 
+  it("marks a waiting terminal like a waiting agent", () => {
+    seed({ activity: "waiting", sinceMs: Date.now() - 4 * 60_000 });
+    render(<Desk process={proc({ kind: { kind: "terminal" } })} />);
+    expect(screen.getByText("waiting 4m")).toBeTruthy();
+    expect(screen.getByText("?")).toBeTruthy();
+    expect(screen.getByRole("button")).toHaveAttribute("data-state", "needs");
+  });
+
   it("opens one process menu on right-click and keeps left click opening", () => {
     render(<Desk process={proc()} />);
     const btn = screen.getByRole("button", { name: /^Fix login,/ });
@@ -207,7 +215,7 @@ describe("Desk", () => {
       "title",
       "harbor-api, working 4m",
     );
-    expect(a.getByTitle("3 sub-agents")).toBeTruthy();
+    expect(a.getByTitle("3 helpers")).toBeTruthy();
     expect(a.getByTitle("1 background shell")).toBeTruthy();
     a.unmount();
     const t = render(

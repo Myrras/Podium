@@ -2,7 +2,8 @@
  * App settings dialog with four tabs: General (appearance, terminal, and on
  * Windows the WSL backend), Agents
  * (per-adapter command override + default arguments, the argument merge
- * mode, and when exited agents are removed), Assistant (autonomy mode, desktop notifications, external polling, trusted colleagues), and
+ * mode, and when exited agents are removed), Assistant (autonomy mode, rules,
+ * desktop notifications, external polling, trusted colleagues), and
  * MCP (one-click registration of the stdio bridge with external clients like
  * Claude Code and Auggie).
  */
@@ -10,6 +11,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { Modal } from "./Modal";
+import { RulesSection } from "./RulesSection";
 import { useThemeStore, type ThemeMode } from "../state/themeStore";
 import { useSettingsStore } from "../state/settingsStore";
 import {
@@ -485,6 +487,8 @@ function AssistantTab() {
         </select>
       </section>
 
+      <RulesSection />
+
       <section className={styles.section}>
         <h3 className={styles.sectionLabel}>Notifications</h3>
         <SettingToggle
@@ -564,7 +568,7 @@ function AssistantTab() {
         <h3 className={styles.sectionLabel}>Conversation</h3>
         <small className={styles.rowHelp}>
           Day to day you stay in the one ongoing session. Resetting starts a
-          fresh conversation; the assistant&apos;s memory is kept.
+          fresh conversation; your rules are kept.
         </small>
         <button
           type="button"
@@ -576,12 +580,12 @@ function AssistantTab() {
           <div
             className={styles.confirmBox}
             role="group"
-            aria-label="Sub-agents still running"
+            aria-label="Helpers still running"
           >
             <p className={styles.confirmText}>
               {liveSubagents === 1
-                ? "A sub-agent is still running or queued."
-                : `${liveSubagents} sub-agents are still running or queued.`}{" "}
+                ? "A helper is still running or queued."
+                : `${liveSubagents} helpers are still running or queued.`}{" "}
               Kept, they report into the new conversation.
             </p>
             <div className={styles.editActions}>

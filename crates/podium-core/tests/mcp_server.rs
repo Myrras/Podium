@@ -332,7 +332,13 @@ async fn tools_list_includes_scratchpad_tools() {
     }
     // A full sub-agent's question, on this route like its report.
     assert!(tools.contains(&"ask_assistant"), "{tools:?}");
-    for name in ["job_update", "job_ask", "job_done"] {
+    for name in [
+        "job_update",
+        "job_ask",
+        "job_done",
+        "job_list",
+        "job_handover",
+    ] {
         assert!(tools.contains(&name), "{name}: {tools:?}");
     }
 
@@ -821,7 +827,10 @@ async fn update_assistant_memory_round_trip_via_mcp() {
         .await
         .expect("update_assistant_memory");
     assert!(first_text(&saved).contains("Memory saved"));
-    assert_eq!(orch.assistant_memory(), "The user ships on Fridays.");
+    assert_eq!(orch.assistant_memory(), "- The user ships on Fridays.");
+    orch.rules()
+        .add("Never force push", None)
+        .expect("a rule of the user's");
 
     // The same tool clears it, so the assistant can drop stale notes.
     tools
@@ -830,7 +839,7 @@ async fn update_assistant_memory_round_trip_via_mcp() {
         }))
         .await
         .expect("clear memory");
-    assert_eq!(orch.assistant_memory(), "");
+    assert_eq!(orch.assistant_memory(), "- Never force push");
 
     orch.shutdown().await;
 }
@@ -872,7 +881,7 @@ async fn only_the_assistant_rewrites_the_users_notes() {
     let call = tools_call_request(3, tool, args("Push it."));
     let body = external_request(&server, &bridge_token(&config_dir), &call).await;
     assert!(body["error"].is_object(), "{EXTERNAL_PATH}: {body}");
-    assert_eq!(orch.assistant_memory(), "Ships on Fridays.");
+    assert_eq!(orch.assistant_memory(), "- Ships on Fridays.");
     server.stop();
     orch.shutdown().await;
 }
@@ -3306,6 +3315,7 @@ impl AgentAdapter for ResumableAdapter {
             bin: "printf '<%s>'".to_string(),
             prompt: Some("launch".to_string()),
             tail: "; sleep 30".to_string(),
+            tail_on_job: None,
             new_flag: "--session-id",
             resume_flag: "--resume",
         };
@@ -4995,7 +5005,7 @@ async fn only_the_bridge_token_and_route_reach_the_assistant_as_an_external_app(
     }
     assert!(!listed.contains(&"add_response"), "{listed:?}");
     assert!(!listed.contains(&"update_assistant_memory"), "{listed:?}");
-    for (path, count) in [("/mcp", 36), (ASSISTANT_PATH, 37), (LOOKUP_PATH, 11)] {
+    for (path, count) in [("/mcp", 38), (ASSISTANT_PATH, 37), (LOOKUP_PATH, 11)] {
         let session = open_session(&server, path).await;
         let listed = listed_tools(&server, path, &session).await;
         assert_eq!(listed.len(), count, "{path}: {listed:?}");

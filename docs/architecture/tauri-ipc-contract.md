@@ -149,10 +149,14 @@ desktop app); its `installCommand` is the config Podium adds.
 | `assistant_send`        | `{ text, attachments }` (`Attachment[]`)    | `bool` — delivered, not queued (reply streams as `assistant:event`) |
 | `assistant_transcript`  | –                                           | `TranscriptEntry[]` |
 | `assistant_new_conversation` | `{ stopSubagents }` (false = sub-agents keep running into the new conversation) | – |
-| `assistant_subagents_list` | –                                         | `SubagentInfo[]` (oldest first; changes stream as `subagentsChanged`) |
+| `assistant_subagents_list` | –                                         | `SubagentInfo[]` (oldest first; changes stream as `subagentsChanged`). `job`: the job it works on, or null |
 | `assistant_subagent_stop` | `{ id }` (process id; ungated user stop, queued = cancelled; the assistant is told) | –   |
 | `assistant_memory_get`  | –                                           | `string`          |
 | `assistant_memory_set`  | `{ content }` (blank clears)                | –                 |
+| `rules_list`            | –                                           | `Rules` (`{ rules: Rule[], problem? }`) |
+| `rule_add`              | `{ text, project? }`                        | `Rules`           |
+| `rule_put`              | `{ rule, at }` (change, or bring a removed one back at `at`) | `Rules` |
+| `rule_remove`           | `{ id }`                                    | `Rules`           |
 | `assistant_autonomy_get` | –                                          | `AutonomyMode`    |
 | `assistant_autonomy_set` | `{ mode }`                                 | `AutonomyMode`    |
 | `assistant_enabled_get` | –                                           | `boolean`         |
@@ -181,7 +185,7 @@ See [Jobs](jobs.md).
 | Command                 | Args                                        | Returns           |
 | ----------------------- | ------------------------------------------- | ----------------- |
 | `jobs_list`             | –                                           | `JobSummary[]` (newest update first) |
-| `job_get`               | `{ id }` (unknown id: `jobNotFound`)        | `Job` (with `thread`) |
+| `job_get`               | `{ id }` (unknown id: `jobNotFound`)        | `Job` (with `thread`). `question.terminal` is `true` for a prompt in the agent's terminal: no options, answered there; left out otherwise |
 | `job_create`            | `{ text, projectId?, attachments }` (`Attachment[]`, absolute paths; the origin is always `you`) | `JobSummary` |
 | `job_send`              | `{ id, text }` (reopens a `ready` or `done` job) | –            |
 | `job_answer`            | `{ id, questionId, answer }` (refused unless that is the open question for the user) | – |

@@ -27,7 +27,7 @@ use crate::error::{CoreError, CoreResult};
 use crate::events::{EventBus, PodiumEvent};
 use crate::ids::{CommentId, JobId, LinkId, TodoId};
 use crate::ids::{PendingId, ProcessId, ProjectId, ProposalId, ResponseId, ScratchpadId};
-use crate::jobs::{JobAgent, JobOrigin, JobState, JobStore};
+use crate::jobs::{JobAgent, JobOrigin, JobState, JobStore, OwnWorktree};
 use crate::platform::WslBackend;
 use crate::process::pty::{ExitCallback, PtyProcess, TermChunk};
 use crate::process::scrollback::{OutputActivity, ScrollbackBuffer};
@@ -50,6 +50,7 @@ mod intake;
 mod jobs;
 mod lifecycle;
 mod office;
+mod overlap;
 mod trust;
 
 pub use delivery::Delivery;
@@ -411,6 +412,8 @@ pub struct Orchestrator {
     /// When each process's reported state last changed, as of the latest
     /// [`Self::output_activity`] poll.
     reported_seen: Mutex<activity::Seen>,
+    /// What agents on jobs in one project said and did ([`overlap`]).
+    neighbours: Mutex<overlap::Neighbours>,
 }
 
 impl Default for Orchestrator {
@@ -448,6 +451,7 @@ impl Orchestrator {
             subagent_config: SubagentConfig::default(),
             subagent_driver: AtomicBool::new(false),
             reported_seen: Mutex::default(),
+            neighbours: Mutex::default(),
         }
     }
 
@@ -613,13 +617,20 @@ impl Orchestrator {
         }
     }
 
-    /// What the assistant remembers across conversations (`assistant-memory.md`).
+    /// The user's rules (Settings → Assistant).
+    pub fn rules(&self) -> &crate::rules::RuleStore {
+        self.assistant.store().rules()
+    }
+
+    /// What the assistant remembers across conversations: the rules that are
+    /// on everywhere, one per line.
     pub fn assistant_memory(&self) -> String {
         self.assistant.store().memory()
     }
 
-    /// Replace that memory; an empty `content` clears it. The running session
-    /// keeps the prompt it started with — the new text lands on its next spawn.
+    /// The user's replacement of that memory; an empty `content` clears it.
+    /// The running session keeps the prompt it started with — the new text
+    /// lands on its next spawn.
     pub fn set_assistant_memory(&self, content: &str) -> CoreResult<()> {
         self.assistant.store().set_memory(content)
     }
@@ -887,16 +898,14 @@ impl Orchestrator {
         };
         let scope = scope.ok_or_else(|| {
             CoreError::InvalidInput(
-                "the assistant workspace is not set up, so a sub-agent has nowhere to run"
-                    .to_string(),
+                "the assistant workspace is not set up, so a helper has nowhere to run".to_string(),
             )
         })?;
         // Its result can only come back over MCP: without the server, a
         // sub-agent would work and then have no way to say so.
         if self.mcp.lock().expect(LOCK_POISONED).is_none() {
             return Err(CoreError::InvalidInput(
-                "Podium's MCP server is not running, so a sub-agent could not report back"
-                    .to_string(),
+                "Podium's MCP server is not running, so a helper could not report back".to_string(),
             ));
         }
         self.ensure_subagent_driver();
@@ -1995,8 +2004,8 @@ impl Orchestrator {
         };
         let job = match job {
             Some(job) => {
-                let job = self.jobs.get(job.id)?.summary;
-                if job.state == JobState::Done || self.has_agent(&job) {
+                let job = self.jobs.get(job.id)?;
+                if job.summary.state == JobState::Done || self.has_agent(&job.summary) {
                     return Ok(());
                 }
                 Some(job)
@@ -2009,7 +2018,8 @@ impl Orchestrator {
         // A worktree the agent already made under the requested name is not
         // asked for again — nor offered by the "suggest worktree" setting —
         // since that would make a `-2` copy. An unnamed request cannot be
-        // matched, so it is passed on as it was.
+        // matched, so it is passed on as it was. An agent on a job is told
+        // again only when it did not make the one it was told to.
         let made = entry.worktree
             && entry
                 .worktree_name
@@ -2028,20 +2038,23 @@ impl Orchestrator {
                 prompt: None,
                 todo_ids: Vec::new(),
                 scratchpad_ids: Vec::new(),
-                worktree: entry.worktree && !made,
+                worktree: match &job {
+                    Some(job) => job.dispatch.worktree == OwnWorktree::Due,
+                    None => entry.worktree && !made,
+                },
                 worktree_name: entry.worktree_name.clone(),
-                suggest_worktree: !made,
+                suggest_worktree: !made && job.is_none(),
                 subagent: None,
                 subagent_lean: false,
-                job: job.as_ref().map(|j| j.id),
+                job: job.as_ref().map(|j| j.summary.id),
                 color: job
                     .as_ref()
-                    .and_then(|j| j.agent.as_ref())
+                    .and_then(|j| j.summary.agent.as_ref())
                     .and_then(|a| a.color.clone()),
             })
             .await?;
         if let Some(job) = &job {
-            self.link_agent(job.id, process_id, &[]);
+            self.link_agent(job.summary.id, process_id, &[]);
         }
         self.reassign_restored(
             project_id,
@@ -2051,7 +2064,7 @@ impl Orchestrator {
             &entry.scratchpad_ids,
         );
         if let Some(job) = job {
-            self.post_to_agent(job.id, process_id);
+            self.post_to_agent(job.summary.id, process_id);
         }
         Ok(())
     }
@@ -3292,7 +3305,7 @@ impl Orchestrator {
         let relaunch = match (resume_session_id, session.as_mut()) {
             (Some(id), Some(session)) => {
                 session.id = id;
-                let relaunch = restart_launch(session, true);
+                let relaunch = restart_launch(session, true, false);
                 if subagent.is_some() {
                     // It may have to wait for a slot, and `Hub::fill_slots`
                     // then starts what its spec says.
@@ -3958,7 +3971,11 @@ impl Orchestrator {
         let relaunch = match restart {
             Some((adapter, session, wsl)) => {
                 let stored = self.session_stored(&adapter, &session.id, wsl).await;
-                Some(restart_launch(&session, stored))
+                // Nothing about a worktree for the agent of a job, unless it
+                // still has to make it.
+                let job = self.jobs.by_process(id).and_then(|j| self.jobs.get(j).ok());
+                let settled = job.is_some_and(|j| j.dispatch.worktree != OwnWorktree::Due);
+                Some(restart_launch(&session, stored, settled))
             }
             None => None,
         };
@@ -5466,7 +5483,7 @@ fn do_start(
     // stopped (see `subagent_unstarted`).
     if guard.subagents.get(&id).is_some_and(|r| r.phase.is_ended()) {
         return Err(CoreError::InvalidInput(
-            "this sub-agent has already ended".to_string(),
+            "this helper has already ended".to_string(),
         ));
     }
     let hooks = Arc::clone(&guard.hooks);
@@ -5555,10 +5572,13 @@ fn do_start(
 /// the agent resumable from then on.
 /// A resume that already failed right away is not tried again
 /// ([`AgentSession::resume_failed`]), so the agent never crash-loops on it.
-fn restart_launch(session: &AgentSession, stored: bool) -> Relaunch {
+fn restart_launch(session: &AgentSession, stored: bool, on_job: bool) -> Relaunch {
     if stored && !session.resume_failed {
         Relaunch {
-            command: session.commands.resume(&session.id),
+            command: match on_job {
+                true => session.commands.resume_on_job(&session.id),
+                false => session.commands.resume(&session.id),
+            },
             session_id: session.id.clone(),
             resumed: true,
         }
@@ -5935,6 +5955,7 @@ mod tests {
                 bin: "claude".to_string(),
                 prompt: Some("'fix the login bug'".to_string()),
                 tail: String::new(),
+                tail_on_job: None,
                 new_flag: "--session-id",
                 resume_flag: "--resume",
             },
@@ -5943,13 +5964,13 @@ mod tests {
             resumed: false,
             resume_failed: false,
         };
-        let resume = restart_launch(&session, true);
+        let resume = restart_launch(&session, true, false);
         assert_eq!(resume.command, "claude --resume 0f0e0d0c");
         assert_eq!(resume.session_id, "0f0e0d0c");
         assert!(resume.resumed);
 
         // Not found: a new id, never the current one the CLI may still know.
-        let fresh = restart_launch(&session, false);
+        let fresh = restart_launch(&session, false, false);
         assert_ne!(fresh.session_id, session.id);
         assert!(!fresh.resumed);
         assert_eq!(
@@ -5965,7 +5986,7 @@ mod tests {
             resume_failed: true,
             ..session
         };
-        let next = restart_launch(&failed, true);
+        let next = restart_launch(&failed, true, false);
         assert!(!next.resumed);
         assert_ne!(next.session_id, failed.id);
     }
@@ -5977,6 +5998,7 @@ mod tests {
                 bin: "claude".to_string(),
                 prompt: None,
                 tail: String::new(),
+                tail_on_job: None,
                 new_flag: "--session-id",
                 resume_flag: "--resume",
             },
@@ -6961,6 +6983,7 @@ mod tests {
                 bin: bin.to_string(),
                 prompt: None,
                 tail: tail.to_string(),
+                tail_on_job: None,
                 new_flag: "--session-id",
                 resume_flag: "--resume",
             };

@@ -60,6 +60,8 @@ export interface ThreadEntry {
   at: string;
   from: "you" | "agent" | "dispatcher" | "colleague" | "podium";
   text: string;
+  /** A clicked answer: the words are not the user's own. */
+  picked?: boolean;
 }
 
 /** A job without its thread: what the list and `jobs:changed` carry. */

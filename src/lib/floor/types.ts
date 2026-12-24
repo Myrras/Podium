@@ -57,10 +57,10 @@ export interface RoomModel {
   agents: ProcessInfo[]; // all of them, also one whose finished job cleared its desk
   terminals: ProcessInfo[]; // [] when sections.terminals is off
   services: ProcessInfo[];
-  needs: number; // desks that wait on the user
+  needs: number; // desks and terminals that wait on the user
   working: number; // agents at work
   crashed: number; // crashed agents + crashed services
-  lit: boolean; // an agent is working or waiting
+  lit: boolean; // an agent is working, or `needs` is above 0
   variants: Record<ProcessId | JobId, number>; // bot design per desk, unique in the room
 }
 export interface FloorPopover {

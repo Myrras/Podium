@@ -71,11 +71,12 @@ Settings > General > Appearance > View.
   desk for the thread. The desk shows the job and the colleague it is for; a
   click on the **?** of an open question puts it away. A finished job clears its
   desk once you have closed the thread, and jobs without a project get their own
-  room, the **Front office**. An agent without a job has a desk under its own
+  room, the **Front office**. A line between two desks means their jobs change
+  the same files. An agent without a job has a desk under its own
   name. A working agent types in a lit room; an idle one is a grey bot with
   a floating Zzz in a quiet room (flat background), one that waits on you has an
   amber **?**, ended and crashed ones are grey without Zzz (crashed with a red
-  **!**). Each agent in a room has its own bot design (8 in all). Sub-agents
+  **!**). Each agent in a room has its own bot design (8 in all). Helpers
   stand in front of the desk as mini bots, grey unless the agent is working;
   background shells are monitors behind it (three each, then +N). Terminals are
   desks with a monitor and no bot, grey and labelled "stopped" once they end.
@@ -105,7 +106,7 @@ Settings > General > Appearance > View.
   the agent or terminal (stops and removes it) and asks first; Shift + click skips the
   question. Click beside the modal to hide it and keep the process running (services
   only hide). Click an agent's or terminal's name to rename it (a service's name comes from `podium.yml`); **Resume** is in the header, and
-  **Next: _name_** steps through waiting agents. There are no answer buttons: type the answer.
+  **Next: _name_** steps through waiting agents and terminals. There are no answer buttons: type the answer.
 - **Nameplate.** **+** starts an agent: with the assistant on it adds the project
   as assistant context (one project at a time) and opens the front desk's chat, otherwise (or with Cmd/Ctrl held) it opens the New
   agent screen. The board icon opens the Git board and the terminal icon a new terminal, opened in the modal. With
@@ -120,7 +121,7 @@ Settings > General > Appearance > View.
   click it to open the job. When a new job gets its project, a paper flies to
   that room. The tray holds the finished jobs, with **Reopen**. Behind the jobs
   queue the open items of the overview (below), except those about an agent that
-  has a job: hover one for Reply, Park and Dismiss (a message: Reply or Done);
+  has a job: hover one for Reply, Park and Dismiss;
   click it to fly to that agent (which takes the item off the queue). Past six,
   **+N** opens the full list; the bot opens the chat above the desk. The desk's
   power button turns the assistant on or off. Esc inside a popover closes it.
@@ -128,7 +129,7 @@ Settings > General > Appearance > View.
   clears it), and sleeps while its item is parked. While the assistant checks
   Slack and Teams, its bot reads through letters.
 - **Waypoints.** A room that needs you while out of view gets a marker on the edge
-  of the map with an amber **?** (waiting agents) or red **!** (crashed) count;
+  of the map with an amber **?** (waiting agents and terminals) or red **!** (crashed) count;
   click it to fly there. Counts also show in the header, the chips and nameplates.
 - **Focus.** Keep agents in view with the target button on a desk (shows on
   hover) or F. A focused agent whose desk is off screen gets a beacon on the
@@ -190,15 +191,15 @@ Every row, and the terminal's header, shows one **status pill**: **Working**, **
 **Crashed**, **Exited** or **Not started**. It is never hidden; on hover the
 row's buttons replace the time. The time in the state shows only when Podium
 knows it, which is for states the process reports itself. Counters show
-running **sub-agents** and **background shells** on any pill while above zero.
+running **helpers** and **background shells** on any pill while above zero.
 An agent whose turn ended while a background shell still runs reads Working. Where it can, Podium reads the state from the agent
 itself rather than guessing from output:
 
 - **Claude Code agents** (macOS and Linux, native) report through Claude Code's
   own session file, so Working, Needs you (with what it waits for) and Idle are
-  exact. Sub-agent and shell counts come from hooks Podium adds to the agent's
+  exact. Helper and shell counts come from hooks Podium adds to the agent's
   settings; they are off if you pass your own `--settings`, for lean
-  sub-agents, and on Windows and WSL.
+  helpers, and on Windows and WSL.
 - **Terminals** (macOS and Linux, your default shell) read **Running** while a
   command runs in the foreground and Idle at the prompt. A terminal still
   reads **Needs you** (and notifies) when stalled on a prompt such as `sudo` or
@@ -214,7 +215,7 @@ An agent that finished, crashed or was stopped **leaves the list by itself**
 5 minutes after it exited — its row, its terminal (an open one closes) and
 its to-do links go, the same as removing it by hand. Restarting it before
 then keeps it, and the 5 minutes count again from its next exit. Terminals,
-services and the assistant's sub-agents (which tidy themselves up) are never
+services and the assistant's helpers (which tidy themselves up) are never
 removed this way. Change the delay, or turn it off
 with `0`, in Settings → Agents.
 
@@ -247,7 +248,7 @@ choice rather than silently overwriting what someone else wrote.
 Podium manages worktrees at `<project_root>/.podium/worktrees/<name>`, each on
 a fresh `podium/<name>` branch (`.podium/` is excluded via
 `.git/info/exclude`, never your `.gitignore`). Agents create them themselves
-when asked to — they always *start* in the project root, where your tooling
+when asked to, and on a job when another agent works in the same project — they always *start* in the project root, where your tooling
 and caches live.
 
 Each worktree row in the sidebar can open a terminal rooted in it, open it in
@@ -309,24 +310,47 @@ away (**Chat** in its header). In Floor mode the front desk takes its place.
 
 - **Jobs** — a job is one request with its own thread. Type what needs doing at
   the top and press Enter; drop or paste files onto that line to send them
-  along. Podium finds the project and starts an agent there by itself, and asks
-  first when it is not sure or when your autonomy setting wants a yes. The list
-  has **For you** (questions, then results, the longest waiting first, then the
-  overview's items), **Underway** and **Done**. Answer a question on its card.
-  Click a card for its thread, where you can send a message and **Reopen** a
-  finished job, and for the agent's terminal; **Back** or Esc returns to the
-  list. The title-bar button counts the jobs that need you. The agent reports
-  through three tools: `job_update` (what it is doing), `job_ask` (a question)
-  and `job_done` (the result). Messages are typed into its terminal once it is
-  free: not over your unsent draft or an open menu. A stopped agent that is
-  still in the sidebar is resumed first; after a restart of Podium, a job's
-  agent is not brought back yet.
+  along. An empty list offers a few example requests. Podium finds the project
+  and starts an agent there by itself, and asks first when it is not sure or
+  when your autonomy setting wants a yes. A job that belongs to no project gets
+  a helper instead, which works the same way; when four are busy its card says
+  that it waits in line. The list has **For you** (questions, then results, the
+  longest waiting first, then the overview's items), **Underway** and **Done**.
+  Answer a question on its card. Click a card for its thread, where you can send
+  a message and **Reopen** a finished job, and for the agent's terminal;
+  **Back** or Esc returns to the list. The title-bar button counts the jobs that
+  need you.
+- **The agent on a job** — it reports through `job_update` (what it is doing),
+  `job_ask` (a question) and `job_done` (the result). Messages are typed into its
+  terminal once it is free: not over your unsent draft or an open menu. A job
+  keeps its agent: after a crash or a restart of Podium it comes back by itself,
+  after a stop when you write something, on its conversation, and it hears what
+  you wrote meanwhile. Podium asks first when it
+  crashes twice in 10 minutes, or when the job was at work more than 12 hours ago
+  or "remember agent sessions" is off. If the conversation is gone, a new agent
+  takes over with the whole thread. The job says so when the agent waits in its
+  terminal, and when it stopped without a result (not for Windows, WSL and Auggie
+  agents). The agent of a finished job leaves after 10 minutes; a message brings
+  it back.
+- **Jobs in the same files** — in a git repository an agent on your job makes its
+  own worktree, without asking, when "suggest worktree" is on or another agent
+  runs in that project. Agents that still change the same files are told about
+  each other once, and each thread names the other job. Your agents can see the
+  other jobs in their project (`job_list`) and leave one a note (`job_handover`),
+  which you see in its thread. An agent on a colleague's job can do neither.
+- **From Slack and Teams** — every message there that waits for you becomes a
+  job, one per thread, in the colleague's own words (see *External check*). No
+  agent starts on it, and an agent that is there gets nothing new of it, until
+  you say so: **Start** or **Cancel**, later **Go on** or **Ignore**. Only what
+  they add while the agent is at work goes to it directly, marked as a
+  colleague's. Answer the message yourself and the job closes, if no agent is on
+  it.
 
 The chat is backed by a long-lived headless Claude Code session with its own MCP
 endpoint into Podium. It reads and drives everything Podium manages, but
 **only orchestrates** — project code work goes out to a
-spawned agent, and lookups and other one-off work go to its own sub-agents (see
-below); the one thing it does itself is send a message you ask it to send. Its
+spawned agent, and lookups and other one-off work go to its own helpers, sub-agents
+of its own (see below); the one thing it does itself is send a message you ask it to send. Its
 replies stay short: real warnings and whether agents are done, no recap of what
 they did.
 
@@ -338,11 +362,11 @@ they did.
   session (between turns, keeping the conversation). The block applies from
   the next turn boundary: a turn already running when you switch can still
   message an agent until it ends.
-- **Sub-agents** — anything beyond a reply from what it already knows (a
-  lookup, a check, a one-off script) goes to a sub-agent, so the assistant
+- **Helpers** — anything beyond a reply from what it already knows (a
+  lookup, a check, a one-off script) goes to a helper, so the assistant
   answers you at once with one line and its result comes back later as a
   short summary, plus a to-do in the right project when follow-up is needed.
-  A *lookup* sub-agent only reads (Slack, Teams, tickets, your MCP servers,
+  A *lookup* helper only reads (Slack, Teams, tickets, your MCP servers,
   summaries across projects): no shell, no file edits, and of Podium's own
   tools only the read-only ones — Podium's server refuses the rest. It runs
   without permission prompts, so it can still call your *other* MCP servers
@@ -358,93 +382,89 @@ they did.
   is its output).
   At most 4 run at once, the rest queue and start by themselves; finished ones
   stay a few minutes, then drop off. They never show in a project's sidebar
-  and do not count towards its agent cap. A sub-agent you stop is reported to
+  and do not count towards its agent cap. A helper you stop is reported to
   the assistant without a summary. Resetting the conversation while some are
   queued or running asks whether to keep them (their results then report
   into the new conversation) or stop them; quitting Podium stops them, and the
   quit warning counts them. They are not restored after a restart. A
-  sub-agent stuck on a prompt is reported right away once you have opened its
+  helper stuck on a prompt is reported right away once you have opened its
   terminal; otherwise after five minutes of silence. **Questions:** a
-  sub-agent only asks when it is truly blocked on a decision that changes the
+  helper only asks when it is truly blocked on a decision that changes the
   outcome; anything else it decides itself and mentions in its report. Its
   question goes to the assistant (the row shows *Needs input*, the question on
   hover), which answers it itself whenever it can tell from the task, the
-  context, its memory or your to-dos — you only see it in the usual short
+  context, your rules or your to-dos — you only see it in the usual short
   report. Only a decision that is really yours (a preference, a risk, money,
   people) reaches you, as a *Needs you* item with the assistant's recommended
   answer and a desktop notification; reply to it and the assistant passes the
-  answer on. You can also answer in the sub-agent's terminal yourself.
+  answer on. You can also answer in the helper's terminal yourself.
   **Cheap to start:** without a model in the assistant's args or your
   default Claude Code args, a lookup runs on Haiku and a full one on Sonnet.
-  By default a sub-agent also starts *lean*: only Podium's MCP tools, no
+  By default a helper also starts *lean*: only Podium's MCP tools, no
   skills, no `CLAUDE.md`, hooks or auto-memory, and only the built-in tools
   its kind needs — about a quarter of the tokens of a normal first request.
   A lookup that needs your own MCP servers (Slack, Teams, a ticket system),
   a skill or a plugin is started without that, which the assistant decides
   per task. Your permission rules apply either way.
-  Sub-agents load only your
+  Helpers load only your
   own Claude Code settings, not ones a folder could carry. If your default
-  Claude Code args (Settings → Agents) carry your own `--settings`, sub-agents
+  Claude Code args (Settings → Agents) carry your own `--settings`, helpers
   use yours instead of Podium's: a lookup then shows Claude Code's one-time
   bypass-mode warning in its terminal, and a full one asks before it reports
   back. Podium marks its own assistant folder as trusted in your Claude Code
   config (`~/.claude.json`, or the one in `CLAUDE_CONFIG_DIR`), so
-  sub-agents never stop on Claude Code's folder-trust question. Only if it
+  helpers never stop on Claude Code's folder-trust question. Only if it
   cannot (a WSL backend, no Claude Code config yet) does the first one ask:
   open it from the list and answer "Yes, I trust this folder" once.
 - **Power switch** — the power button in the title bar (next to the assistant
   button; on the front desk in Floor mode) turns the assistant off: no session, no desktop
-  notifications, and its running sub-agents are stopped. The chat then shows
+  notifications, and its running helpers are stopped. The chat then shows
   "The assistant is off" with a *Turn on* button; the choice is remembered.
 - **From the Claude desktop app** — connect the app in Settings → MCP and it
   can message the assistant for you and read its answer. Those messages show
   in the chat as "External app". Actions waiting for your confirmation can
   only be confirmed in Podium.
-- **Memory** — a markdown file the assistant maintains itself and you can
-  edit; it is the continuity between days, since each app launch starts with
-  a blank conversation.
+- **Rules** — what holds for every job, one line each, in Settings → Assistant →
+  Rules: add, edit, remove, or switch one off, for everywhere or for one project.
+  Agents on a job follow the ones that are on, the assistant those for everywhere. A message in a
+  thread that starts with "always", "never" or "from now on" offers to save it as
+  one. When there are too many for one agent, Podium picks those that fit the job
+  and says in the thread how many were left out. The assistant adds rules too,
+  but never changes yours. The memory file of earlier versions was turned into
+  rules once and stays where it was.
 - **Overview** — the assistant is silent by default: it never writes to the
-  chat on its own. What needs you is kept as a list, *Needs you* and *Parked*
-  (the Responses list, under **For you** in the job list and pinned above the
-  chat, the front desk in Floor mode; the job list and the front desk leave out
-  agents that have a job):
-  an agent waiting on you, an agent that crashed, an agent ready to review
-  (it reported back or finished its to-do), and Slack/Teams messages waiting
-  for you. Each row shows the agent's bot with its state; click it to go to the
-  agent. An item goes by itself when it is handled (the agent resumes, you
-  reply to the message). An agent's item leaves the list at once when you open
-  the agent, type into it or reply to the item, and comes back only when the
-  agent asks something new, crashes or reports back again.
-- **External sweep** — every 10 minutes by default, the Slack channels, Slack
-  direct messages and Teams chats you listed (through your *own* MCP servers)
-  are checked by a separate
-  Haiku session told to only read, not by the assistant itself (Podium
-  cannot enforce that on your own MCP servers). Each check lists every
-  message from the last 2 days that asks you something and has no reply or
-  emoji reaction from you (where your tools show reactions); each becomes an item on the overview (sender and
-  place), without a desktop notification. It leaves once you reply or react,
-  or it ages out; a dismissed or parked one stays away until a newer message
-  arrives in that conversation. Nothing goes into the chat, except one line if the check
-  keeps failing.
+  chat on its own. What needs you besides your jobs is kept as a list, *Needs
+  you* and *Parked* (under **For you** in the job list and pinned above the chat,
+  the front desk in Floor mode; the job list and the front desk leave out agents
+  that have a job): an agent waiting on you, an agent that crashed, and an agent
+  ready to review (it reported back or finished its to-do). Each row shows the
+  agent's bot with its state; click it to go to the agent. An item goes by itself
+  when it is handled. It leaves the list at once when you open the agent, type
+  into it or reply to the item, and comes back only when the agent asks something
+  new, crashes or reports back again.
+- **External check** — every 5 minutes by default, and never more often, the
+  Slack channels, Slack direct messages and Teams chats you listed (through your
+  *own* MCP servers) are checked by a separate Haiku session told to only read,
+  not by the assistant itself (Podium cannot enforce that on your own MCP
+  servers). Each check looks for messages from the last 2 days that ask you
+  something and have no reply or emoji reaction from you (where your tools show
+  reactions); each thread becomes a job. Nothing goes into the chat, except one
+  line if the check keeps failing.
   Under **Settings → Assistant → External polling** you list what is checked,
   by name or id (`#release`, `Jane Doe`), each row with its own switch. Nothing
   listed means nothing is checked; there is no switch for all of Slack or Teams.
   These are instructions to the checking session, not access control.
-- **Park and dismiss** — A Slack or Teams message only has **Reply** and
-  **Done** (marks it as read here, not in Slack or Teams; it stays away until a
-  newer message arrives). **Dismiss** clears an item and it stays away after a
-  restart. **Park** ("Park until it changes") moves it to *Parked*: quiet and
-  not counted, until the agent or conversation changes, then it is open
-  again. Reply inline: the reply goes to the assistant as your message and
-  shows in the chat as a one-line "Re: …". Items survive restarts and new
-  conversations. The assistant itself only adds one when a sub-agent needs a
-  decision that is really yours, and a confirmation card for an action it
-  proposes shows up here too.
+- **Park and dismiss** — **Dismiss** clears an item of the overview. **Park**
+  ("Park until it changes") moves it to *Parked*: quiet and not counted, until
+  the agent changes, then it is open again. Reply inline: the reply goes to the
+  assistant as your message and shows in the chat as a one-line "Re: …". The
+  assistant itself only adds one when a helper needs a decision that is really
+  yours, and a confirmation card for an action it proposes shows up here too.
 - **Desktop notifications** — Settings → Assistant → Notifications → "Desktop
-  notifications". A crash, an agent ready to review and an agent asking a
-  question notify you (toast, system notification and sound), only while
-  Podium is not in front with the assistant open. Messages never notify; they
-  show in the overview. Chat replies never notify.
+  notifications". A job that needs you or has its result notifies you while
+  Podium is not in front. So do, for an agent without a job, a question, a crash
+  and work that is ready to review (toast, system notification and sound). Chat
+  replies never notify.
 - **The agent you are looking at stays quiet** — the assistant knows which
   agent you have open (the window is in front and its terminal is showing —
   not covered by a to-do, scratchpad or the Git board). It files
@@ -466,7 +486,7 @@ they did.
 - **Folded activity** — a run of actions is one collapsed line ("Ran 12
   actions · Slack, Podium, Notion, +2 ⚠ 1"); open it for each action with a count.
   Failures show as a ⚠ count, each with a clipped error inside (full text on hover), and Podium's own
-  Podium's own notices get a fainter line. The log keeps your scroll position while it
+  notices get a fainter line. The log keeps your scroll position while it
   streams; a "New activity ↓" button (shown only when a new reply or notice arrives) jumps back to the bottom.
 - **Attachments** — drop, paste or pick files; images are inlined (shrunk to
   1568 px), text is inlined, everything else travels as a path.
@@ -476,11 +496,12 @@ they did.
 ### Built-in MCP server
 
 Podium runs a bearer-authenticated MCP server on an ephemeral localhost port
-and exposes **43 tools** over it (37 to the agents it spawns; the assistant's route adds `add_response` and the sub-agent tools; external apps get the agents' ones without the three job tools, plus `message_assistant` and `read_assistant`; a lookup sub-agent's own route serves only the read-only tools and its report): process inspection and control, agent
+and exposes **45 tools** over it (38 to the agents it spawns; the assistant gets 37: without the job tools, but with `add_response`, `update_assistant_memory` and the ones for its helpers; external apps get 35: the agents' ones without the job tools, plus `message_assistant` and `read_assistant`; a lookup helper's own route serves only the read-only tools and those to report and ask with): process inspection and control, agent
 spawning (and respawning a stuck agent with the answer in its prompt), the
 full to-do, scratchpad and worktree surfaces, the Git board (`get_board`,
-`move_board_item`), assistant memory, Responses items and sub-agents, the job
-tools (`job_update`, `job_ask`, `job_done`), and sender
+`move_board_item`), the assistant's rules, Responses items and helpers, the job
+tools (`job_update`, `job_ask`, `job_done`, and between the agents on your jobs
+in one project `job_list` and `job_handover`), and sender
 verification for cross-session messages.
 
 Agents Podium spawns get the URL + token automatically. External clients go
@@ -543,7 +564,7 @@ you added by hand alone.
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | **General**   | View (**Project mode** or **Floor mode**), theme (**dark**, **light**, **retro**, **glass dark**, **glass light**), reduce motion, terminal font size and shell command, notification sound (including your own file); on Windows, the WSL backend distro and whether Windows-drive projects run natively |
 | **Agents**    | Default adapter, per-adapter command override and default args, how global and `podium.yml` args merge, "suggest worktree", "remember agent sessions" — when you quit Podium, each Claude Code agent in the list, running or not, is resumed on its conversation (after a `/clear`, the one from after it, with the same limits as a restart) the next time its project opens, with its to-dos and model; off by default, not for agents whose own args pick the session, kept for 14 days, forgotten when turned off; "remove exited agents after" — minutes after its last exit that a finished, crashed or stopped agent is removed from the list, with its terminal and to-do links (default 5, `0` = never, at most 1440; terminals and services stay) |
-| **Assistant** | Autonomy mode, desktop notifications on/off, external polling interval + the Slack channels, direct messages and Teams chats to check, reset conversation (asks keep or stop when sub-agents are running)                                 |
+| **Assistant** | Autonomy mode, rules (each with a switch, for everywhere or one project), desktop notifications on/off, external polling interval (off, or 5 to 60 minutes) + the Slack channels, direct messages and Teams chats to check, reset conversation (asks keep or stop when helpers are running)                                 |
 | **Issues**    | GitHub/GitLab setups for the Git board: name, URL (`http://` kept), `gh` account or GitLab token (stored in the OS keychain)          |
 | **MCP**       | One-click registration of the stdio bridge with Claude Code, Auggie and the Claude desktop app, with an installed indicator and a copyable command |
 

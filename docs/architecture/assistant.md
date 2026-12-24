@@ -175,7 +175,8 @@ calls `assistant_new_conversation` before the webview can ask for the
 transcript (`block_on`, not a spawned task — a task would race that call and
 replay a conversation the panel is about to drop). A transcript from days ago
 is therefore never dumped into a fresh panel, and any nudge backlog from an
-earlier run goes with it. That makes `assistant-memory.md` the *only*
+earlier run goes with it. That makes the memory (the user's
+[rules](assistant-memory-and-proactivity.md#memory)) the *only*
 continuity between days, which is why the identity prompt now insists on
 keeping it current.
 
@@ -349,7 +350,7 @@ idempotent, since a failed write re-queues the same item.
 
 Responses (`responses.rs`) are the user's overview of what needs them,
 shown as "Needs you" and "Parked". Podium files most of it itself
-(agent asks, crashes, "ready to review", Slack/Teams messages; see
+(agent asks, crashes, "ready to review"; see
 [proactivity](assistant-memory-and-proactivity.md#items)) and a parked
 proposal; the assistant files one via `add_response` only for a sub-agent
 decision that is genuinely the user's. The detail stays in the chat.
@@ -370,10 +371,11 @@ to-do at 60, the source at 40.
 
 Each item has a `key` (identity), a `fingerprint` (what "it changed" means)
 and a `state` (`open`, `parked`, `dismissed`), plus a `reason` (`question`,
-`crashed`, `review`, `message`, `other`). Keys: `agent:<processId>`,
-`msg:<source>:<conversation>:<thread>`, and for what the assistant files
-the old supersede identity (`process:<id>`, `todo:<id>`, `item:<id>`; a file
-from before keys derives it on load).
+`crashed`, `review`, `message`, `other`). Keys: `agent:<processId>`, and for what
+the assistant files the old supersede identity (`process:<id>`, `todo:<id>`, `item:<id>`; a file
+from before keys derives it on load). `msg:` items with reason `message` come only
+from an earlier version: Slack and Teams messages are [jobs](jobs.md#intake) now,
+and `take_in_messages` drops what is left of them.
 
 `ResponseStore::upsert` files by key:
 
@@ -384,7 +386,7 @@ from before keys derives it on load).
 - unknown key: `New`.
 
 `reconcile(prefix, live)` drops every item under a prefix that is not live
-(agents that are gone, messages no longer waiting). The list is capped at
+(agents that are gone). The list is capped at
 100, dismissed items go first. The assistant's own items keep the old rules
 (`superseded_by`): a newer item about the same agent or to-do replaces the
 open one, an FYI never replaces a needs-you, and an item about an agent is

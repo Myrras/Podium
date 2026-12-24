@@ -1,0 +1,28 @@
+/* Before the desks in the room, which are positioned too: they cover it. */
+.links {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  /* On the whole, so lines that share a gap do not add up. */
+  opacity: 0.7;
+  animation: appear var(--dur-3) var(--ease-out);
+}
+
+.link {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+/* The label stays. */
+:global([data-far]) .link {
+  opacity: 0;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}

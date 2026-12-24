@@ -82,7 +82,7 @@ describe("FloorStatusBar", () => {
     });
     render(<FloorStatusBar />);
     expect(screen.getByRole("status").textContent).toBe(
-      "Working for 1m 05s · Todo t1 · worktree feat-x · 2 sub-agents · 1 background shell",
+      "Working for 1m 05s · Todo t1 · worktree feat-x · 2 helpers · 1 background shell",
     );
     act(() => useFloorStore.getState().setHoverDesk("zz"));
     expect(screen.getByRole("status").textContent).toMatch(/^Working/);

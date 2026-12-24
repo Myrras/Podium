@@ -596,16 +596,16 @@ async fn a_session_id_that_no_longer_starts_is_forgotten() {
 }
 
 #[tokio::test]
-async fn the_memory_file_is_injected_into_the_session_prompt() {
+async fn the_memory_is_injected_into_the_session_prompt() {
     let (orch, dir) = setup(ARGV_RECORDING_CLAUDE);
 
     orch.set_assistant_memory("Prefers short answers. Ships on Fridays.")
         .expect("store memory");
     assert_eq!(
         orch.assistant_memory(),
-        "Prefers short answers. Ships on Fridays."
+        "- Prefers short answers. Ships on Fridays."
     );
-    assert!(dir.path().join("assistant-memory.md").exists());
+    assert!(dir.path().join("rules.json").exists());
 
     orch.assistant_send("hello").await.expect("send");
     recorded_argv(dir.path()).await;

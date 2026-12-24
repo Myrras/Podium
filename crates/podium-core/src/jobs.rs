@@ -181,6 +181,9 @@ pub struct ThreadEntry {
     pub at: DateTime<Utc>,
     pub from: ThreadFrom,
     pub text: String,
+    /// An answer the user clicked: the words are the asker's, not theirs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub picked: bool,
 }
 
 /// A job without its thread: what the list and `jobs:changed` carry.
@@ -258,6 +261,19 @@ pub(crate) struct DispatchNotes {
     pub owes: Owes,
     /// The agent was cut off in its work: it is told to go on once it runs.
     pub go_on: bool,
+    pub worktree: OwnWorktree,
+}
+
+/// The git worktree the agent works in. It has to outlive the agent's process:
+/// one that comes back is told to make it only when it did not yet.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum OwnWorktree {
+    #[default]
+    None,
+    /// The agent was told to make one.
+    Due,
+    Made(PathBuf),
 }
 
 /// Whether the agent still has to finish with a result or a question. Not
@@ -674,7 +690,7 @@ impl JobStore {
         answer: &str,
         waiting: bool,
     ) -> CoreResult<Updated> {
-        let entry = new_entry(ThreadFrom::You, answer)?;
+        let mut entry = new_entry(ThreadFrom::You, answer)?;
         let mut decided = None;
         let updated = self.update(id, |job| {
             let open = job.summary.question.as_ref();
@@ -683,8 +699,8 @@ impl JobStore {
                     "this question is no longer open".to_string(),
                 ));
             }
-            let button = job.dispatch.asked == Some(Asked::Resume)
-                && open.is_some_and(|q| q.options.iter().any(|o| o == answer));
+            entry.picked = open.is_some_and(|q| q.options.iter().any(|o| o == answer));
+            let button = entry.picked && job.dispatch.asked == Some(Asked::Resume);
             // Without an agent, or with a question of Podium's own, there is
             // no question the agent knows.
             if let (Some(asked), Some(_), None) = (open, &job.summary.agent, &job.dispatch.asked) {
@@ -839,6 +855,27 @@ impl JobStore {
         }
         job.seen = true;
         if jobs[at] == inner.jobs[at] {
+            return Ok(());
+        }
+        self.commit(&mut inner, jobs, Vec::new())
+    }
+
+    /// Link the jobs in each pair to each other and nothing else. Not an
+    /// update either.
+    pub fn set_links(&self, pairs: &[(JobId, JobId)]) -> CoreResult<()> {
+        let mut inner = self.inner.lock().expect(LOCK_POISONED);
+        let mut jobs = inner.jobs.clone();
+        for job in jobs.iter_mut().map(|j| &mut j.summary) {
+            job.linked = pairs
+                .iter()
+                .filter_map(|(a, b)| match job.id {
+                    id if id == *a => Some(*b),
+                    id if id == *b => Some(*a),
+                    _ => None,
+                })
+                .collect();
+        }
+        if jobs == inner.jobs {
             return Ok(());
         }
         self.commit(&mut inner, jobs, Vec::new())
@@ -1060,6 +1097,15 @@ impl JobStore {
 
     /// Put `agent` on the job, without that counting as news about the job.
     /// `knows`: the thread a new session was started with.
+    /// The agent in `process` made itself a worktree.
+    pub fn made_worktree(&self, process: ProcessId, path: &Path) {
+        self.amend(|job| {
+            if job.summary.agent.as_ref().and_then(|a| a.process_id) == Some(process) {
+                job.dispatch.worktree = OwnWorktree::Made(path.to_path_buf());
+            }
+        });
+    }
+
     pub fn link(&self, id: JobId, agent: &JobAgent, knows: &[ThreadEntry]) {
         self.amend(|job| {
             if job.summary.id != id {
@@ -1636,6 +1682,7 @@ fn new_entry(from: ThreadFrom, text: &str) -> CoreResult<ThreadEntry> {
         at: Utc::now(),
         from,
         text,
+        picked: false,
     })
 }
 
@@ -1744,6 +1791,8 @@ fn load(path: &Path) -> Result<Vec<Job>, String> {
         let notes = &mut job.dispatch;
         notes.go_on |=
             at_work(&job.summary, notes) && job.summary.agent.is_some() && notes.has_work();
+        // Between agents at work, of which there are none yet.
+        job.summary.linked.clear();
     }
     Ok(jobs)
 }

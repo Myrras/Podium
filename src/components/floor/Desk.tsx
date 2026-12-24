@@ -3,12 +3,8 @@ import type { HTMLAttributes, ReactElement, ReactNode } from "react";
 import { CrosshairIcon } from "../icons";
 import type { JobSummary } from "../../ipc/jobs";
 import type { ProcessInfo } from "../../ipc/types";
-import {
-  askerOf,
-  deskState,
-  jobDeskState,
-  overlayOf,
-} from "../../lib/floor/rooms";
+import { deskState, jobDeskState, overlayOf } from "../../lib/floor/rooms";
+import { askerOf } from "../../lib/jobs";
 import { formatSince, pillState } from "../../lib/processStatus";
 import { useProcessActivity } from "../../lib/useAgentActivity";
 import { followCamera } from "../../lib/floor/follow";
@@ -90,17 +86,18 @@ export function Desk({
     terminal && (ps === "exited" || ps === "crashed" || ps === "notStarted");
   const menu = useContextMenu(followCamera);
   const since = formatSince(act.sinceMs, now);
-  const word = terminal
-    ? stopped
-      ? "stopped"
-      : "terminal"
-    : parked
-      ? "parked"
-      : review
-        ? "ready to review"
-        : state === "ended" || state === "crashed"
-          ? state
-          : `${state === "needs" ? "waiting" : state}${since ? ` ${since}` : ""}`;
+  const word =
+    terminal && state !== "needs"
+      ? stopped
+        ? "stopped"
+        : "terminal"
+      : parked
+        ? "parked"
+        : review
+          ? "ready to review"
+          : state === "ended" || state === "crashed"
+            ? state
+            : `${state === "needs" ? "waiting" : state}${since ? ` ${since}` : ""}`;
   const title = job?.title ?? process.name;
   const asker = askerOf(job);
   // What a gone agent said last is no longer so.
@@ -164,7 +161,7 @@ export function Desk({
       <button
         type="button"
         className={styles.desk}
-        data-state={terminal ? "terminal" : state}
+        data-state={terminal && state !== "needs" ? "terminal" : state}
         data-overlay={shown ?? undefined}
         data-ring={ringed || undefined}
         data-working={working || undefined}
@@ -234,7 +231,7 @@ export function Desk({
             </span>
           )}
           {/* A question of its job brings its own mark: `children`. */}
-          {state === "needs" && !terminal && job?.question?.to !== "you" && (
+          {state === "needs" && job?.question?.to !== "you" && (
             <span className={`${styles.mark} ${styles.ask}`} aria-hidden="true">
               ?
             </span>
@@ -251,7 +248,7 @@ export function Desk({
         {!terminal && (
           <Row
             n={act.subagents}
-            title={`${act.subagents} ${act.subagents === 1 ? "sub-agent" : "sub-agents"}`}
+            title={`${act.subagents} ${act.subagents === 1 ? "helper" : "helpers"}`}
             className={styles.minis}
             dim={!working}
             item={(i) => (

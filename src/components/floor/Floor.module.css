@@ -3,5 +3,7 @@
   position: relative;
   flex: 1;
   min-height: 0;
+  /* clip, not hidden: hidden still scrolls to a focused desk, shifting the map off the camera. */
   overflow: hidden;
+  overflow: clip;
 }

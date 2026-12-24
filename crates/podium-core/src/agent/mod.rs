@@ -128,6 +128,9 @@ pub struct RestartCommands {
     pub prompt: Option<String>,
     /// Everything after the session flags (extra args, MCP config, …).
     pub tail: String,
+    /// `tail` for the agent of a job that comes back: without a word about a
+    /// worktree, when that is not `tail` itself. It may have one by now.
+    pub tail_on_job: Option<String>,
     /// Starts a new session under a given id (Claude Code's `--session-id`).
     pub new_flag: &'static str,
     /// Picks a stored session back up (Claude Code's `--resume`).
@@ -139,6 +142,12 @@ impl RestartCommands {
     /// in the conversation.
     pub fn resume(&self, session_id: &str) -> String {
         join_line(&self.bin, &[self.resume_flag, session_id], &self.tail)
+    }
+
+    /// [`Self::resume`] for the agent of a job.
+    pub fn resume_on_job(&self, session_id: &str) -> String {
+        let tail = self.tail_on_job.as_ref().unwrap_or(&self.tail);
+        join_line(&self.bin, &[self.resume_flag, session_id], tail)
     }
 
     /// A new session under `session_id`, with the original prompt. The id
@@ -328,6 +337,8 @@ impl AgentAdapter for CliAdapter {
         let bin = ctx.command_override.unwrap_or(self.binary);
         let bin = quote(bin)?;
         let mut args: Vec<String> = Vec::new();
+        // Where the identity stands in them, and how it reads on a job.
+        let mut on_job = None;
         for arg in ctx.extra_args {
             args.push(quote(arg)?);
         }
@@ -411,6 +422,15 @@ impl AgentAdapter for CliAdapter {
             match self.identity {
                 IdentityDelivery::Flag(flag) => {
                     args.push(flag.to_string());
+                    if ctx.worktree || ctx.suggest_worktree {
+                        let ctx = AgentLaunchCtx {
+                            worktree: false,
+                            suggest_worktree: false,
+                            ..*ctx
+                        };
+                        let identity = identity_prompt(&ctx, peer_messaging, podium_settings);
+                        on_job = Some((args.len(), quote(&identity)?));
+                    }
                     args.push(quote(&identity_prompt(
                         ctx,
                         peer_messaging,
@@ -435,6 +455,10 @@ impl AgentAdapter for CliAdapter {
         let user_picks_session = ctx.extra_args.iter().any(|a| user_picks_session(a));
         let prompt = ctx.prompt.map(quote).transpose()?;
         let tail = args.join(" ");
+        let tail_on_job = on_job.map(|(at, identity)| {
+            args[at] = identity;
+            args.join(" ")
+        });
         let restart =
             self.session_flags
                 .filter(|_| !user_picks_session)
@@ -442,6 +466,7 @@ impl AgentAdapter for CliAdapter {
                     bin: bin.clone(),
                     prompt: prompt.clone(),
                     tail: tail.clone(),
+                    tail_on_job,
                     new_flag,
                     resume_flag,
                 });
@@ -779,12 +804,15 @@ const GO_AHEAD_DENY_RULES: &[&str] = &[
     r"Bash(glab mr create*\\\\-s*)",
 ];
 
-/// The job tools, unprompted: they only write to the caller's own job, and a
-/// question that waits on a permission prompt never reaches the user.
+/// The job tools, unprompted: they write to the caller's own job, or a note to
+/// another job that says who it is from, and a question that waits on a
+/// permission prompt never reaches the user.
 const JOB_ALLOW_RULES: &[&str] = &[
     "mcp__podium__job_update",
     "mcp__podium__job_ask",
     "mcp__podium__job_done",
+    "mcp__podium__job_list",
+    "mcp__podium__job_handover",
 ];
 
 /// What an agent on a job always puts to the user, whatever else they let it
@@ -1538,6 +1566,42 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_back_on_its_job_hears_nothing_about_a_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let mcp = test_mcp(&dir);
+        let (root, id) = (Path::new("/"), ProcessId::new());
+        for (worktree, suggest_worktree) in [(true, false), (false, true), (false, false)] {
+            let ctx = AgentLaunchCtx {
+                project_id: ProjectId::new(),
+                process_id: id,
+                project_root: root,
+                wsl: None,
+                prompt: None,
+                extra_args: &[],
+                command_override: None,
+                mcp: Some(&mcp),
+                named: true,
+                worktree,
+                worktree_name: None,
+                suggest_worktree,
+                subagent: None,
+                subagent_lean: false,
+                on_job: true,
+                only_reads: false,
+                caller_key: None,
+            };
+            let restart = CLAUDE_CODE.build_launch(&ctx).unwrap().restart.unwrap();
+            let told = |line: &str| line.contains("isolated git worktree");
+            assert_eq!(told(&restart.resume("s")), worktree || suggest_worktree);
+            let line = restart.resume_on_job("s");
+            assert!(!told(&line), "{line}");
+            // The rest is as it was.
+            assert!(line.contains("--resume s") && line.contains("job_done"));
+            assert!(told(&restart.fresh("s")) == (worktree || suggest_worktree));
+        }
+    }
+
+    #[test]
     fn resume_command_resumes_the_session_without_the_prompt() {
         let extra = vec!["--verbose".to_string()];
         let (plan, _, process_id) = plan(Some("fix the login bug"), &extra, None);
@@ -2247,7 +2311,8 @@ mod tests {
                     .map(|rule| rule.as_str().unwrap().to_string())
                     .collect()
             };
-            assert_eq!(own(&mut settings), JOB_ALLOW_RULES);
+            // A sub-agent is in no project, so it has no other jobs to see.
+            assert_eq!(own(&mut settings), JOB_ALLOW_RULES[..3]);
             assert_eq!(own(&mut chat).len(), 2);
             // And merges, tags and force pushes are the user's, for the one
             // that has a shell.
@@ -2820,6 +2885,8 @@ mod tests {
                         "mcp__podium__job_update",
                         "mcp__podium__job_ask",
                         "mcp__podium__job_done",
+                        "mcp__podium__job_list",
+                        "mcp__podium__job_handover",
                     ],
                     "deny": GO_AHEAD_DENY_RULES,
                 },

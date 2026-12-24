@@ -135,7 +135,7 @@ export function StatusPill({
       {(subagents > 0 || shells > 0) && (
         <span className={styles.bgGroup}>
           {subagents > 0 && (
-            <Counter n={subagents} noun="sub-agent">
+            <Counter n={subagents} noun="helper">
               <svg viewBox="0 0 12 12" {...SVG}>
                 <path
                   d="M1.5 6h3M4.5 6c2.6 0 2.2-3 5-3M4.5 6c2.6 0 2.2 3 5 3"

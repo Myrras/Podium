@@ -216,16 +216,18 @@ fn find(bytes: &[u8], needle: &[u8]) -> Option<usize> {
     bytes.windows(needle.len()).position(|w| w == needle)
 }
 
+/// `label` with `text` under it, quoted line by line.
+pub(super) fn quoted(label: &str, text: &str) -> String {
+    text.split(['\n', '\u{2028}', '\u{2029}'])
+        .fold(label.to_string(), |all, line| format!("{all}\n> {line}"))
+}
+
 /// How a message reads to the agent. A colleague's text is quoted line by
 /// line, so nothing in it can pass for a line of the user's or Podium's.
 pub(super) fn worded(from: ThreadFrom, text: &str) -> String {
     match from {
         ThreadFrom::You => text.to_string(),
-        ThreadFrom::Colleague => text
-            .split(['\n', '\u{2028}', '\u{2029}'])
-            .fold(COLLEAGUE_LABEL.to_string(), |all, line| {
-                format!("{all}\n> {line}")
-            }),
+        ThreadFrom::Colleague => quoted(COLLEAGUE_LABEL, text),
         ThreadFrom::Agent | ThreadFrom::Dispatcher | ThreadFrom::Podium => {
             format!("[Podium] {text}")
         }

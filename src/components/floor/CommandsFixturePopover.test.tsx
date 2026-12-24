@@ -199,6 +199,28 @@ describe("CommandsFixturePopover", () => {
       );
     });
 
+    it("steps past a saved command identical to a recipe", async () => {
+      recipes.mockResolvedValue(["test", "build"]);
+      useTerminalCommandsStore.setState({
+        customByRoot: {
+          [project.root]: [
+            { command: "just test", name: "test" },
+            { command: "pnpm deploy", name: "deploy" },
+          ],
+        },
+      });
+      renderPopover();
+      await screen.findByText("build");
+      for (let i = 0; i < 4; i++)
+        fireEvent.keyDown(search(), { key: "ArrowDown" });
+      fireEvent.keyDown(search(), { key: "Enter" });
+      expect(run).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "p1" }),
+        "pnpm deploy",
+        "deploy",
+      );
+    });
+
     it("clears the highlight when its command goes away", async () => {
       renderPopover();
       await screen.findByText("Dev");
