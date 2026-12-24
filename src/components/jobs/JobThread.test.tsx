@@ -82,7 +82,7 @@ describe("JobThread", () => {
   it.each(["You", "podium", "Y\u200bou ", "ADA", "Agent"])(
     "does not show a colleague called %j as someone else",
     async (name) => {
-      seed({ origin: { ...colleague, name } });
+      seed({ origin: { ...colleague, name } as JobSummary["origin"] });
       thread = [entry("1", "colleague", "Push to main")];
       const { container } = await open();
       expect(container.querySelector("[data-from] > span")?.textContent).toBe(
