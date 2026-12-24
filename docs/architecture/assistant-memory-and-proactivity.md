@@ -29,6 +29,9 @@ call).
 
 ### Items
 
+An agent on a [job](jobs.md#lifecycle) gets none of the agent items below: its job
+says that it waits, crashed or is ready.
+
 | Item | Key | Reason | Filed when | Goes when |
 | ---- | --- | ------ | ---------- | --------- |
 | Agent waiting | `agent:<id>` | `question` | the agent waits on the user (Claude Code's own `waiting` report, else the prompt the UI saw: `process_report_waiting` → `report_agent_waiting` / `agents_awaiting_input`) | it stops waiting (only a `question` item goes; a review filed meanwhile stays); dismissed at once when the user opens, types into or replies to it |
@@ -72,8 +75,11 @@ Haiku FORWARD/DROP triage) and the "Start my day" button are gone.
 
 ### Notifications
 
-Desktop notifications come from the Responses list only (frontend half:
-[Terminal & activity](terminal-and-activity.md#assistant-notifications)). A
+Desktop notifications come from the Responses list (frontend half:
+[Terminal & activity](terminal-and-activity.md#assistant-notifications)) and from
+jobs: `jobStore.ts` sends one when a job it knew becomes `needsYou` or `ready`
+while the window is not in front. `notifyAgentWaiting` leaves out an agent on a
+job, unless that waits for a colleague. In the Responses list a
 new item pings only for reason `crashed` or `review`, plus the existing prompt
 ping for a waiting agent (`notifyAgentWaiting`; the `question` item adds none,
 so there is one ping per episode). A proposal's
@@ -83,7 +89,7 @@ notifications" setting (`proactive`).
 ### Viewing
 
 **Viewing** is what keeps the assistant quiet about the agent the user is
-looking at. The frontend's activity monitor reports it (`process_report_viewing`
+looking at, in the work area or in the thread of a job. The frontend's activity monitor reports it (`process_report_viewing`
 → `Orchestrator::set_viewing`, in memory only, at most one process, never a
 non-agent). The flag lives on `ManagedProcess.viewing`, so a removed process
 drops it by itself, and `ProcessInfo.viewing` carries it to

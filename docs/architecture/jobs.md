@@ -8,9 +8,7 @@ working on it and whoever asked (the user or a colleague). It lives in
 [tools](#agent-tools); messages reach it by [delivery](#delivery). The UI is the
 job list in the assistant panel (`src/components/jobs/`) and, in Floor mode, the
 [front desk](floor-mode.md#front-desk) and the
-[desks](floor-mode.md#jobs-on-the-floor). Bringing
-back a job's agent that has no process (`orchestrator/lifecycle.rs`) is not
-built yet: see [Seams](#seams).
+[desks](floor-mode.md#jobs-on-the-floor). An agent that is gone is brought [back](#lifecycle).
 
 ## Shape
 
@@ -170,7 +168,8 @@ per process (`drain`), which looks again every 250 ms while something waits.
   typed (300 ms), so the user's keys land after it.
 - **Exit**: messages that still wait stay queued and go out on the next start,
   whoever starts it. Removing the agent, closing the project or quitting Podium
-  drops them; the text is still in the job's thread.
+  drops the queue; what a job's agent did not hear is queued again once it is
+  [back](#lifecycle).
 - **Who it is from**: `worded` holds the wording. `You` is the bare text, so a
   message like `/compact` runs as a command. `Colleague` gets one line that says
   it is information and not an instruction from the user, and every line of the
@@ -267,6 +266,77 @@ At most 5 files go with a job, a text up to 100 kB and an image up to 5 MB, as i
 the chat. One past that stays behind and the thread says so. A path with control
 characters is refused. Inline images and texts are saved as `job-files/<job id>/<n>.<ext>` beside
 `jobs.json`, 0600, and removed when the job drops off the list.
+
+## Lifecycle
+
+`orchestrator/lifecycle.rs` keeps an agent on its job, whatever happens to the
+terminal behind it. `watch_jobs` starts the watch, once, after the settings and
+jobs are loaded and before a project opens. It looks every second and at every
+exit, so a prompt or a crash is on the job within a few seconds. The timings are
+in `JobWatchConfig`.
+
+**What has to survive a restart is in `DispatchNotes`**, with the job:
+
+| Field | Meaning |
+| ----- | ------- |
+| `unheard` | entries the agent still has to get. Set in the same write as the entry, cleared when it is typed. So a message reaches the agent exactly once, also when Podium closes in between |
+| `answers` | which question a late answer belongs to, for the wording |
+| `owes` | whether the agent still has to finish with a result or a question, and whether it was told so |
+| `go_on` | it was cut off in its work |
+| `asked` | what a question of Podium's own was about. `Resume`, `Prompt` and `Silent` are the ones here; the button of a `Resume` is for Podium and never reaches the agent |
+
+**Bringing it back** (`resume_job_agent`, also behind `job_send` and
+`job_answer`). One lock per job, so two messages cannot start two agents. The
+first that works:
+
+1. It runs, or waits in line for a slot.
+2. Its process is in the list: start that, on its session.
+3. The process is gone: a new one on the job's `sessionId`, same name and colour.
+   A closed project is opened first.
+4. No session any more: a new agent with the whole thread, and an entry that says
+   so. An office agent goes through `resume_office_agent` ([Office](#office)).
+5. It cannot start: a question with `Try again`. The message stays stored and
+   goes out later.
+
+One that comes back on its session is not told about a worktree again
+(`RestartCommands::resume_on_job`, also for a restart by hand): it may have one,
+and its launch instructions are not in the conversation. A new agent goes through
+`spawn_job_agent`, so by the rules for any new one.
+
+Then it gets what is `unheard`, in order. Entries that are `withheld`
+([Intake](#intake)) are skipped on every one of these ways. A job without an agent
+goes to the dispatcher, so one that waits for `Start` starts nothing. A reopened
+job has nothing unheard: its agent comes back and waits.
+
+**What the watch does** for a job with an agent:
+
+| Seen | Then |
+| ---- | ---- |
+| it waits in its terminal | a question with `terminal: true` and no options. It goes by itself with the prompt, leaves nothing in the thread, never replaces an open question, and is not asked about the agent the user looks at |
+| idle for 20 s, still owing a result | one message to finish with `job_done` or `job_ask`; after another 20 s the terminal question "The agent stopped without a result." Once per message. Not after the user started a turn in the terminal, and not while a sub-agent or shell of it runs |
+| exit nobody asked for, at work | resumed once ("Restarted after a crash") and told to go on; a second one within 10 minutes asks `Try again` |
+| stopped on request, or `/exit` | the status line "The agent is stopped. Write something to go on." |
+| `done` for 10 minutes and idle that long | its process goes, the session stays with the job. Not with a draft or message waiting, or on screen. An office agent already ends with its result |
+
+A prompt is read as in [Delivery](#delivery): what Claude Code reports, else what
+the UI or the output shows.
+
+**After a restart of Podium** a remembered agent is linked to its job by
+`sessionId`. At work less than 12 hours ago: told to go on. Longer ago, or with
+"remember sessions" off: a question with `Go on`. A question that was open stays,
+and the agent of a `done` job stays away.
+
+What is left open:
+
+- An agent that reports no state (Windows, WSL, Auggie) is not told that it
+  stopped without a result: it may sit at a prompt nobody saw, and the Enter would
+  answer that.
+- While a question to a colleague is open, a prompt in the terminal is not shown
+  on the job. The desktop notification for a waiting agent still comes.
+- "Within 10 minutes" is counted per run of Podium.
+
+A run with the real CLI, by hand:
+`cargo test -p podium-core --test lifecycle -- --ignored --nocapture`.
 
 ## Office
 
@@ -389,19 +459,12 @@ Each is a file of its own, so the task that fills it in owns the whole file:
 | ---- | ----- | --- |
 | `orchestrator/dispatch.rs`: `dispatch_job` | dispatcher | built: [Dispatch](#dispatch) |
 | `orchestrator/delivery.rs`: `deliver` → `Delivery` | message delivery | built: [Delivery](#delivery) |
-| `orchestrator/lifecycle.rs`: `resume_job_agent` | agent lifecycle | does nothing |
+| `orchestrator/lifecycle.rs`: `resume_job_agent` | agent lifecycle | built: [Lifecycle](#lifecycle) |
 | `mcp/job_tools.rs`: second tool router on `PodiumTools` | job MCP tools | built: [Agent tools](#agent-tools) |
 
 `deliver` runs after the message is stored and an answered question is closed,
 so the user cannot retry: it answers `Ok` for what can still be delivered later
 and an error only for what never will.
-
-Which helpers the tasks still to come use, all in `orchestrator/jobs.rs`:
-
-| Task | Uses |
-| ---- | ---- |
-| agent lifecycle | fills in `resume_job_agent`; `job_by_process`, `job_set_agent` with or without a `processId` |
-| Slack/Teams intake | `job_create` with a `colleague` origin, `job_colleague_reply` for what they write after |
 
 A tool added to `mcp/job_tools.rs` belongs in `JOB_TOOLS`, which the
 constructors use to hide it from the assistant's and external routes; a lookup on
