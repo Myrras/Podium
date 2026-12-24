@@ -13,8 +13,8 @@ import type {
 } from "../lib/floor/types";
 import { useAssistantStore } from "./assistantStore";
 
-/** The front desk's popovers: the chat (bot) and the overview list (count). */
-export type DeskPopover = "chat" | "list";
+/** The front desk's popovers: the chat (bot), what needs you (+N) and the tray. */
+export type DeskPopover = "chat" | "list" | "tray";
 
 interface FloorData {
   camera: Camera;
@@ -54,7 +54,7 @@ export interface FloorState extends FloorData {
   /** Open a front desk popover, closing any other popover. */
   openDesk: (desk: DeskPopover) => void;
   closeDesk: () => void;
-  /** The bot, the count chip and the title-bar button: open, or close when open. */
+  /** The bot, the +N and the tray: open, or close when open. */
   toggleDesk: (desk: DeskPopover) => void;
   /** Open a terminal in the modal; also closes the popovers. */
   openTerminal: (id: ProcessId) => void;

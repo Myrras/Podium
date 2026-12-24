@@ -1,6 +1,7 @@
 /**
- * The front desk's popovers, above the desk: the overview list (count chip)
- * and the assistant chat (house bot). Anchored on `data-desk="<chat|list>"`;
+ * The front desk's popovers, above the desk: what needs the user (+N), the
+ * finished jobs (tray) and the assistant chat (house bot). Anchored on
+ * `data-desk="<chat|list|tray>"`;
  * closes when the anchor is gone (the Git board replaced the map). The chat
  * stays mounted (hidden) after its first open, so reopening shows the log as
  * it was, without re-rendering or refetching it.
@@ -8,11 +9,16 @@
 
 import { useEffect, useState } from "react";
 
+import { groupJobs } from "../../lib/jobs";
+import { useAssistantStore } from "../../state/assistantStore";
 import { useFloorStore } from "../../state/floorStore";
+import { useJobStore } from "../../state/jobStore";
 import { AssistantChat } from "../AssistantChat";
 import { deskLine, useAssistantDesk } from "../AssistantDesk";
 import { Popover, PopoverSlot } from "../Popover";
 import { ResponsesSection } from "../ResponsesSection";
+import { JobBrief } from "./FrontDesk";
+import { TrayList } from "./FrontDeskTray";
 import styles from "./FrontDeskPopovers.module.css";
 
 export function FrontDeskPopovers() {
@@ -43,7 +49,21 @@ export function FrontDeskPopovers() {
         >
           {/* As in the pane: selecting text here is reading, not picking context. */}
           <div className={styles.list} data-assistant-pane="true">
-            <ResponsesSection />
+            <NeedsList />
+          </div>
+        </Popover>
+      )}
+      {desk === "tray" && anchor && (
+        <Popover
+          key="tray"
+          anchor={anchor}
+          title="Finished jobs"
+          width={360}
+          flush
+          onClose={closeDesk}
+        >
+          <div className={styles.list}>
+            <TrayList />
           </div>
         </Popover>
       )}
@@ -54,6 +74,29 @@ export function FrontDeskPopovers() {
           onClose={closeDesk}
         />
       )}
+    </>
+  );
+}
+
+/** Every job that needs the user, then the Responses list. */
+function NeedsList() {
+  const jobs = useJobStore((s) => s.jobs);
+  const order = useJobStore((s) => s.order);
+  const responses = useAssistantStore((s) => s.responses.length);
+  const { forYou } = groupJobs(jobs, order);
+  return (
+    <>
+      {forYou.length > 0 && (
+        <ul className={styles.jobs} role="list" aria-label="Jobs that need you">
+          {forYou.map((job) => (
+            <li key={job.id}>
+              <JobBrief job={job} inList />
+            </li>
+          ))}
+        </ul>
+      )}
+      {/* Its "Nothing needs you" would contradict the jobs above. */}
+      {(forYou.length === 0 || responses > 0) && <ResponsesSection />}
     </>
   );
 }

@@ -173,3 +173,14 @@ describe("jobs on the floor", () => {
     });
   });
 });
+
+describe("floorStore tray", () => {
+  it("shares the one-popover rule", () => {
+    useFloorStore.getState().reset();
+    useFloorStore.getState().toggleDesk("chat");
+    useFloorStore.getState().toggleDesk("tray");
+    expect(useFloorStore.getState().deskPopover).toBe("tray");
+    useFloorStore.getState().openJob("job-1");
+    expect(useFloorStore.getState().deskPopover).toBeNull();
+  });
+});

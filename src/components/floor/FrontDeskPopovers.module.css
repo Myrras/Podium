@@ -4,6 +4,17 @@
   overflow-y: auto;
 }
 
+.jobs {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.jobs li {
+  padding: var(--sp-2) var(--sp-3);
+  border-bottom: 1px solid var(--border);
+}
+
 /* A fixed height, so the log scrolls inside and the composer stays in view. */
 .chat {
   height: min(560px, calc(100vh - 200px));

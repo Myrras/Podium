@@ -27,7 +27,12 @@
   white-space: nowrap;
 }
 
-/* The wall strip with the floor's 3px baseline, as in a room. */
+/* The wall strip with the floor's 3px baseline, as in a room. It takes the
+   focus back when a figure leaves (useKeepFocus). */
+.top:focus {
+  outline: none;
+}
+
 .top {
   display: flex;
   flex-direction: column;
@@ -37,6 +42,13 @@
   background: color-mix(in srgb, var(--text) 5%, transparent);
   border-bottom: 3px solid var(--border-strong);
   border-radius: 7px 7px 0 0;
+}
+
+.botRow {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  align-self: stretch;
 }
 
 .bot {
@@ -60,7 +72,9 @@
   gap: 6px;
   min-width: 0;
   min-height: 46px;
+  margin: 0;
   padding: 0 0 6px;
+  list-style: none;
 }
 
 .q {
@@ -81,8 +95,67 @@
   outline-offset: 2px;
 }
 
-.more {
+/* The pad behind a job's figure says what it waits for, with the mark. */
+.pad {
+  position: relative;
+  display: block;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--warning) 35%, transparent);
+}
+
+.q[data-kind="result"] .pad {
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+/* A result's bot holds still. */
+.q[data-kind="result"] .pad [data-state] > i {
+  animation: none;
+}
+
+.person {
+  display: block;
+  width: 32px;
+  height: 32px;
+  background-size: 100% 100%;
+  image-rendering: pixelated;
+}
+
+.mark {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--needs-bg);
+  color: var(--needs-fg);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.q[data-kind="result"] .mark {
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.sender {
+  display: block;
+  max-width: 40px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.moreItem {
   align-self: center;
+}
+
+.more {
   padding: 1px var(--sp-2);
   border: none;
   border-radius: 999px;
@@ -128,6 +201,24 @@
   white-space: nowrap;
 }
 
+.state[data-need] {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* The job line: the desk is narrow, so the field and button are tight. */
+.compose {
+  padding: 0 var(--sp-2) var(--sp-2);
+}
+
+.compose textarea {
+  padding-inline: var(--sp-2);
+}
+
+.compose button[type="submit"] {
+  padding-inline: var(--sp-2);
+}
+
 /* The card above the desk; the bottom padding bridges the gap so hover holds. */
 .card {
   display: none;
@@ -145,6 +236,11 @@
   display: block;
 }
 
+/* Over the card of a figure that only keeps the focus. */
+.q:hover .card {
+  z-index: 4;
+}
+
 /* A desk popover is open above: the hover cards would cover it. */
 .fd[data-pop] .card {
   display: none;
@@ -152,6 +248,8 @@
 
 .cardIn {
   composes: glass from global;
+  max-height: calc(100vh - 260px);
+  overflow-y: auto;
   padding: var(--sp-2) var(--sp-3);
   background: var(--pop-surface);
   border: 1px solid var(--border);
@@ -181,6 +279,16 @@
   white-space: nowrap;
   font-size: var(--fs-sm);
   font-weight: 600;
+}
+
+/* A job's title is what tells the jobs apart: two lines before it is cut. */
+.title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .age {
@@ -223,6 +331,10 @@
   -webkit-line-clamp: 4;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+.ask {
+  margin-top: var(--sp-2);
 }
 
 .acts {

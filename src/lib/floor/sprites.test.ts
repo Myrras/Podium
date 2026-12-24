@@ -4,6 +4,7 @@ import {
   miniSheet,
   monitorSheet,
   noteSheet,
+  personSheet,
   shade,
   terminalDeskSheet,
 } from "./sprites";
@@ -19,6 +20,7 @@ describe("sprites", () => {
       monitorSheet(),
       terminalDeskSheet(),
       noteSheet(),
+      personSheet(),
     ]) {
       expect(v).toMatch(/^url\("data:image\/svg\+xml,/);
       expect(svg(v)).toContain("crispEdges");
