@@ -1,9 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const SCOPE = vi.hoisted(() => ({
-  slackDms: true,
-  slackPublicChannels: true,
-  slackPrivateChannels: true,
   slackChannels: [],
   slackPeople: [],
   teams: [],
@@ -19,14 +16,11 @@ vi.mock("../ipc/commands", () => ({
   assistantPollingGet: vi.fn(() =>
     Promise.resolve({
       intervalMinutes: 10,
-      slack: true,
-      teams: true,
       scope: SCOPE,
     }),
   ),
-  assistantPollingSet: vi.fn(
-    (intervalMinutes: number, slack: boolean, teams: boolean, scope: unknown) =>
-      Promise.resolve({ intervalMinutes, slack, teams, scope }),
+  assistantPollingSet: vi.fn((intervalMinutes: number, scope: unknown) =>
+    Promise.resolve({ intervalMinutes, scope }),
   ),
   assistantEnabledSet: vi.fn((enabled: boolean) => Promise.resolve(enabled)),
   assistantQueueEdit: vi.fn(() => Promise.resolve()),
@@ -123,8 +117,7 @@ describe("assistantStore", () => {
     vi.mocked(assistantPollingGet).mockClear();
     vi.mocked(assistantPollingSet).mockClear();
     vi.mocked(assistantPollingSet).mockImplementation(
-      (intervalMinutes, slack, teams, scope) =>
-        Promise.resolve({ intervalMinutes, slack, teams, scope }),
+      (intervalMinutes, scope) => Promise.resolve({ intervalMinutes, scope }),
     );
     vi.mocked(assistantQueueEdit).mockClear();
     vi.mocked(assistantQueueEdit).mockResolvedValue(undefined);
@@ -141,8 +134,6 @@ describe("assistantStore", () => {
       proactive: true,
       polling: {
         intervalMinutes: 10,
-        slack: true,
-        teams: true,
         scope: SCOPE,
       },
       pending: [],
@@ -425,19 +416,15 @@ describe("assistantStore", () => {
     expect(assistantPollingGet).toHaveBeenCalled();
     expect(useAssistantStore.getState().polling).toEqual({
       intervalMinutes: 10,
-      slack: true,
-      teams: true,
       scope,
     });
 
     await useAssistantStore
       .getState()
-      .setPolling({ intervalMinutes: 30, slack: false, teams: true, scope });
-    expect(assistantPollingSet).toHaveBeenCalledWith(30, false, true, scope);
+      .setPolling({ intervalMinutes: 30, scope });
+    expect(assistantPollingSet).toHaveBeenCalledWith(30, scope);
     expect(useAssistantStore.getState().polling).toEqual({
       intervalMinutes: 30,
-      slack: false,
-      teams: true,
       scope,
     });
 
@@ -447,12 +434,10 @@ describe("assistantStore", () => {
     });
     await useAssistantStore
       .getState()
-      .setPolling({ intervalMinutes: 0, slack: false, teams: false, scope });
+      .setPolling({ intervalMinutes: 0, scope });
     // Rolled back to what the backend last confirmed.
     expect(useAssistantStore.getState().polling).toEqual({
       intervalMinutes: 30,
-      slack: false,
-      teams: true,
       scope,
     });
     const msgs = useAssistantStore.getState().messages;

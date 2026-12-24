@@ -378,8 +378,9 @@ they did.
   reply to the message). An agent's item leaves the list at once when you open
   the agent, type into it or reply to the item, and comes back only when the
   agent asks something new, crashes or reports back again.
-- **External sweep** — every 10 minutes by default, the sources you enabled
-  (Slack, Teams — through your *own* MCP servers) are checked by a separate
+- **External sweep** — every 10 minutes by default, the Slack channels, Slack
+  direct messages and Teams chats you listed (through your *own* MCP servers)
+  are checked by a separate
   Haiku session told to only read, not by the assistant itself (Podium
   cannot enforce that on your own MCP servers). Each check lists every
   message from the last 2 days that asks you something and has no reply or
@@ -388,11 +389,9 @@ they did.
   or it ages out; a dismissed or parked one stays away until a newer message
   arrives in that conversation. Nothing goes into the chat, except one line if the check
   keeps failing.
-  Under **Settings → Assistant → External polling** you can switch Slack's
-  direct messages (group ones included), public channels and private channels
-  off, and list channels, each with its own switch. A type that is off is never
-  read; the channel list narrows channels and the people list narrows direct
-  messages. No channels listed means all of them, all switched off means none.
+  Under **Settings → Assistant → External polling** you list what is checked,
+  by name or id (`#release`, `Jane Doe`), each row with its own switch. Nothing
+  listed means nothing is checked; there is no switch for all of Slack or Teams.
   These are instructions to the checking session, not access control.
 - **Park and dismiss** — A Slack or Teams message only has **Reply** and
   **Done** (marks it as read here, not in Slack or Teams; it stays away until a
@@ -506,7 +505,7 @@ you added by hand alone.
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | **General**   | View (**Project mode** or **Floor mode**), theme (**dark**, **light**, **retro**, **glass dark**, **glass light**), reduce motion, terminal font size and shell command, notification sound (including your own file); on Windows, the WSL backend distro and whether Windows-drive projects run natively |
 | **Agents**    | Default adapter, per-adapter command override and default args, how global and `podium.yml` args merge, "suggest worktree", "remember agent sessions" — when you quit Podium, each Claude Code agent in the list, running or not, is resumed on its conversation (after a `/clear`, the one from after it, with the same limits as a restart) the next time its project opens, with its to-dos and model; off by default, not for agents whose own args pick the session, kept for 14 days, forgotten when turned off; "remove exited agents after" — minutes after its last exit that a finished, crashed or stopped agent is removed from the list, with its terminal and to-do links (default 5, `0` = never, at most 1440; terminals and services stay) |
-| **Assistant** | Autonomy mode, desktop notifications on/off, external polling interval + Slack/Teams (optionally limited to listed channels/people), reset conversation (asks keep or stop when sub-agents are running)                                 |
+| **Assistant** | Autonomy mode, desktop notifications on/off, external polling interval + the Slack channels, direct messages and Teams chats to check, reset conversation (asks keep or stop when sub-agents are running)                                 |
 | **Issues**    | GitHub/GitLab setups for the Git board: name, URL (`http://` kept), `gh` account or GitLab token (stored in the OS keychain)          |
 | **MCP**       | One-click registration of the stdio bridge with Claude Code and Auggie, with an installed indicator and a copyable command             |
 

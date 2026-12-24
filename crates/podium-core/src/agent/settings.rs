@@ -281,12 +281,10 @@ impl AgentSettingsStore {
     }
 
     /// Set the assistant's external-sweep settings (interval in minutes, 0 =
-    /// off; which sources it looks at); returns the updated settings.
+    /// off; what it looks at); returns the updated settings.
     pub fn set_assistant_polling(&self, polling: AssistantPolling) -> CoreResult<AgentSettings> {
         let mut inner = self.inner.lock().expect(LOCK_POISONED);
         inner.settings.assistant.poll_interval_minutes = polling.interval_minutes;
-        inner.settings.assistant.poll_slack = polling.slack;
-        inner.settings.assistant.poll_teams = polling.teams;
         inner.settings.assistant.sweep_scope = polling.scope;
         save(&inner)?;
         Ok(inner.settings.clone())
@@ -648,15 +646,13 @@ mod tests {
     }
 
     #[test]
-    fn assistant_polling_defaults_to_ten_minutes_on_both_sources_and_persists() {
+    fn assistant_polling_defaults_to_ten_minutes_and_persists() {
         let defaults = AgentSettings::default().assistant;
         assert_eq!(defaults.poll_interval_minutes, 10);
-        assert!(defaults.poll_slack && defaults.poll_teams);
         // A legacy file without the fields loads as those same defaults —
-        // an existing install gets the sweep, not a silent 0-minute off.
+        // an existing install keeps its interval, not a silent 0-minute off.
         let legacy: AgentSettings = serde_json::from_str(r#"{"mergeMode":"merge"}"#).unwrap();
         assert_eq!(legacy.assistant.poll_interval_minutes, 10);
-        assert!(legacy.assistant.poll_slack && legacy.assistant.poll_teams);
 
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("agents.json");
@@ -665,8 +661,6 @@ mod tests {
         let updated = store
             .set_assistant_polling(AssistantPolling {
                 interval_minutes: 0,
-                slack: false,
-                teams: true,
                 scope: SweepScope {
                     slack_channels: vec![SweepScopeEntry {
                         id: "C1".into(),
@@ -678,13 +672,11 @@ mod tests {
             })
             .unwrap();
         assert_eq!(updated.assistant.poll_interval_minutes, 0);
-        assert!(!updated.assistant.poll_slack);
 
         let reloaded = AgentSettingsStore::new();
         reloaded.set_path(file);
         let back = reloaded.get().assistant;
         assert_eq!(back.poll_interval_minutes, 0);
-        assert!(!back.poll_slack && back.poll_teams);
         assert_eq!(back.sweep_scope.slack_channels[0].id, "C1");
         assert!(!back.sweep_scope.slack_channels[0].enabled);
         assert!(back.sweep_scope.teams.is_empty());
@@ -699,15 +691,15 @@ mod tests {
         let legacy: AgentSettings = serde_json::from_str(r#"{"mergeMode":"merge"}"#).unwrap();
         assert_eq!(legacy.assistant.sweep_scope, SweepScope::default());
         let s: AgentSettings = serde_json::from_str(
-            r##"{"assistant":{"sweepScope":{"slackChannels":[{"id":"C1","label":"#general"}]}}}"##,
+            // With the fields of the removed global switches: ignored.
+            r##"{"assistant":{"pollSlack":true,"pollTeams":true,"sweepScope":{"slackDms":true,"slackPublicChannels":false,"slackChannels":[{"id":"C1","label":"#general"}]}}}"##,
         )
         .unwrap();
         let scope = s.assistant.sweep_scope;
         assert_eq!(scope.slack_channels[0].label.as_deref(), Some("#general"));
         assert!(scope.slack_people.is_empty() && scope.teams.is_empty());
-        // Written before the switches existed: everything on.
+        // Written before a row could be switched off: on.
         assert!(scope.slack_channels[0].enabled);
-        assert!(scope.slack_dms && scope.slack_public_channels && scope.slack_private_channels);
     }
 
     #[test]

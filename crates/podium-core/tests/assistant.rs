@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use podium_core::assistant::{AssistantEvent, AssistantPolling, SweepScopeEntry, TranscriptRole};
+use podium_core::assistant::{
+    AssistantEvent, AssistantPolling, SweepScope, SweepScopeEntry, TranscriptRole,
+};
 use podium_core::{
     AdapterRegistry, AgentAdapter, AgentLaunchCtx, AssistantConfig, Attachment, AutonomyMode,
     CoreError, CoreResult, LaunchPlan, McpConnectInfo, Orchestrator, PendingId, PodiumEvent,
@@ -241,13 +243,23 @@ fn turn_text(line: &str) -> String {
         .to_string()
 }
 
-/// Slack on, swept every 10ms.
+/// A list entry as typed in Settings.
+fn listed(id: &str) -> Vec<SweepScopeEntry> {
+    vec![SweepScopeEntry {
+        id: id.into(),
+        label: None,
+        enabled: true,
+    }]
+}
+
+/// One Slack person listed, swept every 10ms.
 fn slack_every_tick(orch: &Orchestrator) {
     orch.set_assistant_polling(AssistantPolling {
         interval_minutes: 1,
-        slack: true,
-        teams: false,
-        scope: Default::default(),
+        scope: SweepScope {
+            slack_people: listed("Ada"),
+            ..Default::default()
+        },
     })
     .expect("set polling");
 }
@@ -1741,12 +1753,8 @@ async fn a_narrowed_scope_reaches_the_sweep_and_drops_what_it_no_longer_reports(
     assert_eq!(orch.assistant_responses().len(), 1);
 
     let mut polling = orch.assistant_polling();
-    polling.scope.slack_dms = false;
-    polling.scope.slack_channels = vec![SweepScopeEntry {
-        id: "C0FAKE".into(),
-        label: None,
-        enabled: true,
-    }];
+    polling.scope.slack_people.clear();
+    polling.scope.slack_channels = listed("C0FAKE");
     orch.set_assistant_polling(polling).expect("set scope");
     // Sweep 2 was already on its way; sweep 3 carries the scope.
     sweep_answers(dir.path(), 2, &ada).await;
@@ -1770,11 +1778,9 @@ async fn switching_every_source_off_clears_the_message_items() {
     sweep_answers(dir.path(), 1, &waiting_dms(&[("Ada", "D0FAKE1", asked)])).await;
     assert_eq!(orch.assistant_responses().len(), 1);
 
-    // Slack stays "on" with no kind of conversation left, and Teams is off.
+    // Nothing left listed.
     let mut polling = orch.assistant_polling();
-    polling.scope.slack_dms = false;
-    polling.scope.slack_public_channels = false;
-    polling.scope.slack_private_channels = false;
+    polling.scope = SweepScope::default();
     orch.set_assistant_polling(polling).expect("all off");
     timeout(TEST_TIMEOUT, async {
         while !orch.assistant_responses().is_empty() {
@@ -1818,9 +1824,10 @@ async fn a_hung_sweep_is_killed_and_the_next_one_runs() {
     orch.configure_sweep(sweep_config(dir.path(), Duration::from_secs(2)));
     orch.set_assistant_polling(AssistantPolling {
         interval_minutes: 1,
-        slack: false,
-        teams: true,
-        scope: Default::default(),
+        scope: SweepScope {
+            teams: listed("Grace"),
+            ..Default::default()
+        },
     })
     .expect("set polling");
     podium_core::proactivity::spawn(&orch, fast_polling());
@@ -1959,13 +1966,11 @@ async fn a_sweep_that_keeps_failing_tells_the_assistant_once() {
 
 #[tokio::test]
 async fn the_external_sweep_stays_off_without_a_source() {
-    // Both sources off: nothing to look at, so nothing to ask.
+    // Nothing listed: nothing to look at, so nothing to ask.
     let dir = tempfile::tempdir().expect("tempdir");
     let orch = Arc::new(setup_in(dir.path(), ARGV_RECORDING_CLAUDE));
     orch.set_assistant_polling(AssistantPolling {
         interval_minutes: 1,
-        slack: false,
-        teams: false,
         scope: Default::default(),
     })
     .expect("set polling");
@@ -1999,9 +2004,10 @@ async fn a_zero_interval_turns_the_external_sweep_off() {
     let orch = Arc::new(setup_in(dir.path(), ARGV_RECORDING_CLAUDE));
     orch.set_assistant_polling(AssistantPolling {
         interval_minutes: 0,
-        slack: true,
-        teams: true,
-        scope: Default::default(),
+        scope: SweepScope {
+            slack_people: listed("Ada"),
+            ..Default::default()
+        },
     })
     .expect("set polling");
     podium_core::proactivity::spawn(&orch, fast_polling());

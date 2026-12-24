@@ -165,14 +165,10 @@ pub async fn assistant_polling_get(
 pub async fn assistant_polling_set(
     state: State<'_, AppState>,
     interval_minutes: u64,
-    slack: bool,
-    teams: bool,
     scope: SweepScope,
 ) -> Result<AssistantPolling, IpcError> {
     Ok(state.orchestrator.set_assistant_polling(AssistantPolling {
         interval_minutes,
-        slack,
-        teams,
         scope,
     })?)
 }

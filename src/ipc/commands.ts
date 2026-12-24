@@ -779,14 +779,10 @@ export function assistantPollingGet(): Promise<PollingSettings> {
 /** Change the polling settings; returns what was stored. */
 export function assistantPollingSet(
   intervalMinutes: number,
-  slack: boolean,
-  teams: boolean,
   scope: SweepScope,
 ): Promise<PollingSettings> {
   return invoke("assistant_polling_set", {
     intervalMinutes,
-    slack,
-    teams,
     scope,
   });
 }
