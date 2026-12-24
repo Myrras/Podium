@@ -220,8 +220,9 @@ into one faint "Podium check" line.
 **The sweep is stateless and files Responses items itself.** Every sweep asks
 (`assistant::poll_prompt`, which carries the current time) for the *full* set
 of messages from the last `MESSAGE_WINDOW_DAYS` (2) days still waiting for the
-user — a message that asks the user something with no reply from them — as one
-strict JSON object:
+user — a message that asks the user something with no reply from them; their own
+emoji reaction (not anyone else's) counts as a reply, where the tools show
+reactions — as one strict JSON object:
 
 ```json
 {"messages":[{"source":"slack","conversation":"<id>","thread":"<id or the conversation id>",

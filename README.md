@@ -382,10 +382,10 @@ they did.
   (Slack, Teams — through your *own* MCP servers) are checked by a separate
   Haiku session told to only read, not by the assistant itself (Podium
   cannot enforce that on your own MCP servers). Each check lists every
-  message from the last 2 days that asks you something and has no reply from
-  you; each becomes an item on the overview (sender and
-  place), without a desktop notification. It leaves once you reply or it
-  ages out; a dismissed or parked one stays away until a newer message
+  message from the last 2 days that asks you something and has no reply or
+  emoji reaction from you (where your tools show reactions); each becomes an item on the overview (sender and
+  place), without a desktop notification. It leaves once you reply or react,
+  or it ages out; a dismissed or parked one stays away until a newer message
   arrives in that conversation. Nothing goes into the chat, except one line if the check
   keeps failing.
   Under **Settings → Assistant → External polling** you can switch Slack's

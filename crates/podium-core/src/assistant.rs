@@ -570,7 +570,10 @@ pub fn poll_prompt(polling: &AssistantPolling, now: DateTime<Utc>) -> String {
          from the last {days} days that is still waiting for the user: it asks the user \
          something (a question, a request, a review) and the user has not replied to it \
          since. Leave out anything the user already answered, anything that asks nothing, and \
-         the user's own messages. List each conversation or thread once, with its newest \
+         the user's own messages. A message the user put any emoji reaction on counts as \
+         answered: check the reactions on each waiting message and leave it out when one of \
+         them is the user's own. Reactions by others do not count, and where the tools do \
+         not show reactions or who reacted, this changes nothing. List each conversation or thread once, with its newest \
          waiting message.{scope} Reply with exactly one JSON object and nothing else (no code \
          fence, no prose):\n\
          {{\"messages\":[{{\"source\":\"slack\" or \"teams\",\"conversation\":\"<channel or \
@@ -4683,6 +4686,13 @@ mod tests {
             ..SweepScope::default()
         };
         assert_eq!(prompt(&polling(true, true, blank)), plain);
+    }
+
+    #[test]
+    fn poll_prompt_counts_only_the_users_own_reaction_as_answered() {
+        let prompt = prompt(&polling(true, true, SweepScope::default()));
+        assert!(prompt.contains("leave it out when one of them is the user's own."));
+        assert!(prompt.contains("Reactions by others do not count"));
     }
 
     #[test]
