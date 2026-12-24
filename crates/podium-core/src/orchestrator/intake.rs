@@ -40,7 +40,6 @@ impl Orchestrator {
         if found.complete {
             self.close_answered(found, polling);
         }
-        self.drop_message_responses();
     }
 
     async fn take_in_thread(
@@ -174,18 +173,6 @@ impl Orchestrator {
             });
         if let Err(e) = closed {
             tracing::warn!("a job the user answered themselves could not be closed: {e}");
-        }
-    }
-
-    /// Take the items off the Responses list that messages were before they
-    /// became jobs.
-    pub(crate) fn drop_message_responses(&self) {
-        let dropped = self.responses().remove_where(
-            |item| item.key.starts_with("msg:"),
-            |items| self.publish_responses(items),
-        );
-        if let Err(e) = dropped {
-            tracing::warn!("could not remove the old message items: {e}");
         }
     }
 }
@@ -980,32 +967,6 @@ mod tests {
         );
         assert_eq!(job.summary.state, JobState::NeedsYou);
         assert_eq!(job.dispatch.held.len(), 2);
-    }
-
-    #[tokio::test]
-    async fn the_old_message_items_go_with_the_first_check_that_works() {
-        let rig = rig();
-        let item = |key: &str| -> crate::responses::ResponseItem {
-            serde_json::from_value(json!({
-                "id": uuid::Uuid::new_v4(),
-                "kind": "needsYou",
-                "text": "Can you approve it?",
-                "createdAt": rig.now,
-                "key": key,
-            }))
-            .unwrap()
-        };
-        for key in ["msg:slack:D1:D1", "item:1"] {
-            rig.orch.responses().upsert(item(key), |_| {}).unwrap();
-        }
-        let keys = || -> Vec<String> {
-            let items = rig.orch.assistant_responses().into_iter();
-            items.map(|item| item.key).collect()
-        };
-        rig.check("Slack is unreachable (not signed in).").await;
-        assert_eq!(keys().len(), 2);
-        rig.check(&answer(&[])).await;
-        assert_eq!(keys(), ["item:1"]);
     }
 
     #[tokio::test]

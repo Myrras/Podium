@@ -6,10 +6,9 @@
 //! user can read the file. Until [`JobStore::set_path`] is called the list is
 //! in-memory only.
 //!
-//! Unlike the Responses list ([`crate::responses`]), a file that cannot be
+//! A file that cannot be
 //! read (corrupt, or from a newer version) is moved aside rather than
-//! overwritten by the next change: a job is the user's own request, not a
-//! summary that can be made again.
+//! overwritten by the next change: a job is the user's own request.
 //!
 //! What agents and colleagues write is untrusted: it is stripped of control
 //! characters and clipped on its way in, here, so no caller can forget to.

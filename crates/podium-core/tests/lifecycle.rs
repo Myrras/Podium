@@ -607,8 +607,6 @@ async fn a_prompt_in_the_terminal_is_a_question_until_it_is_answered() {
     assert!(question.terminal);
     assert_eq!(question.text, "Wants permission to use Bash");
     assert_eq!(question.options, Vec::<String>::new());
-    // The job says it, not an item about the agent.
-    assert!(rig.orch.assistant_responses().is_empty());
 
     rig.says(process, "busy", None);
     rig.state(id, JobState::Working).await;
@@ -1047,8 +1045,6 @@ async fn an_office_agent_at_a_prompt_is_the_job_s_to_say() {
     let question = rig.question(id).await;
     assert!(question.terminal);
     assert_eq!(question.text, "Wants your permission to go on");
-    sleep(Duration::from_millis(100)).await;
-    assert!(rig.orch.assistant_responses().is_empty());
 
     // It ends its turn like any other.
     rig.says(process, "idle", None);

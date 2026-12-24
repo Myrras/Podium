@@ -67,7 +67,6 @@ impl From<CoreError> for IpcError {
             CoreError::LinkNotFound => "linkNotFound",
             CoreError::ScratchpadNotFound => "scratchpadNotFound",
             CoreError::ScratchpadConflict => "scratchpadConflict",
-            CoreError::ResponseNotFound => "responseNotFound",
             CoreError::JobNotFound => "jobNotFound",
             CoreError::SessionNotFound => "sessionNotFound",
             CoreError::NotAGitRepo => "notAGitRepo",

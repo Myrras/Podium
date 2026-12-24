@@ -23,7 +23,7 @@ use crate::config::AgentsConfig;
 use crate::error::{CoreError, CoreResult};
 use crate::events::{EventBus, PodiumEvent};
 use crate::ids::{CommentId, JobId, LinkId, TodoId};
-use crate::ids::{ProcessId, ProjectId, ResponseId, ScratchpadId};
+use crate::ids::{ProcessId, ProjectId, ScratchpadId};
 use crate::jobs::{JobAgent, JobOrigin, JobState, JobStore, OwnWorktree};
 use crate::platform::WslBackend;
 use crate::process::pty::{ExitCallback, PtyProcess, TermChunk};
@@ -31,7 +31,6 @@ use crate::process::scrollback::{OutputActivity, ScrollbackBuffer};
 use crate::process::supervisor::{RestartState, SupervisorConfig};
 use crate::process::{ProcessInfo, ProcessKind, ProcessSpec, ProcessStatus, RestartPolicy};
 use crate::project::{self, ConfiguredProcess, ProjectSections};
-use crate::responses::{ResponseItem, ResponseKind, ResponseReason, ResponseState, ResponseStore};
 use crate::scratchpad::{ScratchpadInfo, ScratchpadStore};
 use crate::subagent::{
     SubagentBook, SubagentConfig, SubagentInfo, SubagentKind, SubagentPhase, SubagentRecord,
@@ -67,8 +66,8 @@ const DEFAULT_ADAPTER_ID: &str = "claude-code";
 
 const LOCK_POISONED: &str = "orchestrator lock poisoned";
 
-/// Longest Responses item text kept; the rest is clipped.
-const MAX_RESPONSE_TEXT_CHARS: usize = 500;
+/// Longest text of an agent that finished; the rest is clipped.
+const MAX_FINISHED_TEXT: usize = 500;
 
 /// Why a process call refuses one of the assistant's sub-agents.
 const SUBAGENT_MANAGED: &str = "this is one of the assistant's sub-agents, which Podium starts \
@@ -378,7 +377,6 @@ pub struct Orchestrator {
     assistant: Mutex<AssistantConfig>,
     /// The user's rules.
     rules: crate::rules::RuleStore,
-    responses: ResponseStore,
     /// The external sweep's own Haiku session ([`crate::sweep`]).
     sweep: Arc<SweepManager>,
     /// The sub-agents' cap and timings.
@@ -410,7 +408,6 @@ impl Orchestrator {
             inner: Arc::new(Mutex::new(Inner::default())),
             assistant: Mutex::default(),
             rules: crate::rules::RuleStore::default(),
-            responses: ResponseStore::new(),
             sweep: Arc::new(SweepManager::new()),
             jobs: Arc::new(JobStore::new(events.clone())),
             answer_waiters: Mutex::default(),
@@ -472,17 +469,6 @@ impl Orchestrator {
     /// load it. Until this is called, scratchpads are held in memory only.
     pub fn set_scratchpads_path(&self, path: PathBuf) {
         self.scratchpads.set_path(path);
-    }
-
-    /// Point the Responses list at its backing file (app data dir) and load
-    /// it. Until this is called, items are held in memory only.
-    pub fn set_responses_path(&self, path: PathBuf) {
-        self.responses().set_path(path);
-    }
-
-    /// The assistant's Responses list (survives restarts).
-    fn responses(&self) -> &ResponseStore {
-        &self.responses
     }
 
     /// Set the CLI binary and working directory of the router and the external
@@ -920,17 +906,6 @@ impl Orchestrator {
         process_info_in(&self.inner.lock().expect(LOCK_POISONED), id)
     }
 
-    /// Every process, the sub-agents included — for what has to see the
-    /// assistant's own agents too (stuck detection, sender verification).
-    pub(crate) fn processes_with_subagents(&self) -> Vec<ProcessInfo> {
-        let inner = self.inner.lock().expect(LOCK_POISONED);
-        inner
-            .processes
-            .keys()
-            .filter_map(|id| process_info_in(&inner, *id))
-            .collect()
-    }
-
     /// How recently and how steadily each running process has been printing,
     /// keyed by process id — what the UI polls for its "working…" indicator.
     /// Read off the scrollback, so it covers processes whose terminal was
@@ -1021,26 +996,29 @@ impl Orchestrator {
     /// none — another view, or the window is not in front). In memory only.
     /// Anything that is not an agent counts as `None`, and the previous value
     /// is always cleared, so at most one process is ever viewed. Shown as
-    /// [`ProcessInfo::viewing`], and read by [`crate::proactivity`] and
-    /// `add_response` so the assistant stays quiet about that agent.
-    ///
-    /// Opening an agent handles its Responses item, so it is dismissed at
-    /// once rather than on the watcher's next tick.
+    /// [`ProcessInfo::viewing`], so nobody is told about an agent they are
+    /// looking at.
     pub fn set_viewing(&self, id: Option<ProcessId>) {
-        let viewed = {
-            let mut inner = self.inner.lock().expect(LOCK_POISONED);
-            let mut viewed = None;
-            for (pid, p) in inner.processes.iter_mut() {
-                p.viewing = id == Some(*pid) && matches!(p.spec.kind, ProcessKind::Agent { .. });
-                if p.viewing {
-                    viewed = Some(*pid);
-                }
-            }
-            viewed
-        };
-        if let Some(id) = viewed {
-            self.dismiss_agent_response(id);
+        let mut inner = self.inner.lock().expect(LOCK_POISONED);
+        for (pid, p) in inner.processes.iter_mut() {
+            p.viewing = id == Some(*pid) && matches!(p.spec.kind, ProcessKind::Agent { .. });
         }
+    }
+
+    /// Tell the user that an agent says it finished `text`. One on a job says
+    /// it there, and nobody needs telling about the agent they look at.
+    pub(crate) fn agent_finished(&self, id: ProcessId, text: &str) {
+        let looking = self.viewing() == Some(id);
+        if looking || self.is_subagent(id) || self.jobs.by_process(id).is_some() {
+            return;
+        }
+        let text = crate::assistant::truncate(text, MAX_FINISHED_TEXT);
+        self.events.publish(PodiumEvent::AssistantEvent {
+            event: AssistantEvent::AgentFinished {
+                process_id: id,
+                text,
+            },
+        });
     }
 
     /// The agent the user is viewing, if any. A removed process drops out by
@@ -1053,256 +1031,6 @@ impl Orchestrator {
             .iter()
             .find(|(_, p)| p.viewing)
             .map(|(id, _)| *id)
-    }
-
-    /// The assistant's Responses list, newest first.
-    pub fn assistant_responses(&self) -> Vec<ResponseItem> {
-        self.responses().list()
-    }
-
-    /// File one Responses item (the assistant's `add_response`). Agent,
-    /// project and to-do names are resolved now, so the item still reads
-    /// right after the agent exits or the project closes. The project comes
-    /// from the agent when it is live, else from `project_id`. A `todo_id`
-    /// is refused without a `project_id` or `process_id` to find it by; a
-    /// project or to-do that is gone (including an agent that exited, so
-    /// there is no project to look in) is dropped from the item rather than
-    /// refusing it.
-    /// A newer item about the same agent or to-do replaces the open one.
-    /// An agent that is already gone keeps its id as the supersede key but
-    /// loses its name: it may well have exited between the nudge and this
-    /// call, which is no reason to drop the item.
-    ///
-    /// An item about the agent the user is viewing is not stored (`Ok(None)`):
-    /// they are looking at it, so it needs no second telling — and no
-    /// desktop notification.
-    pub fn add_assistant_response(
-        &self,
-        kind: ResponseKind,
-        text: &str,
-        process_id: Option<ProcessId>,
-        project_id: Option<ProjectId>,
-        todo_id: Option<TodoId>,
-        source: Option<&str>,
-    ) -> CoreResult<Option<ResponseItem>> {
-        let text = text.trim();
-        if text.is_empty() {
-            return Err(CoreError::InvalidInput(
-                "response text must not be blank".to_string(),
-            ));
-        }
-        if todo_id.is_some() && project_id.is_none() && process_id.is_none() {
-            return Err(CoreError::InvalidInput(
-                "todo_id needs project_id (or the process_id of an agent)".to_string(),
-            ));
-        }
-        // Sub-agents included: an item about one keeps its name (it has no
-        // project to show).
-        let process = process_id.and_then(|id| self.process_info(id));
-        // Responses are about agents: a terminal's or service's id would key
-        // and label the item after the wrong thing. (An id that is gone is
-        // fine — see above.)
-        if process
-            .as_ref()
-            .is_some_and(|p| !matches!(p.kind, ProcessKind::Agent { .. }))
-        {
-            return Err(CoreError::InvalidInput(
-                "process_id must be an agent's".to_string(),
-            ));
-        }
-        if process.as_ref().is_some_and(|p| p.viewing) {
-            return Ok(None);
-        }
-        // A live agent's own project wins over `project_id`: the agent is
-        // what the item is about, so a mismatched id would mislabel it.
-        let project_id = process.as_ref().map(|p| p.project_id).or(project_id);
-        // Context that has gone (project closed, to-do removed) is dropped,
-        // not an error — like a vanished agent, it is no reason to lose the
-        // item; the ids still work as supersede keys.
-        let project =
-            project_id.and_then(|id| self.list_projects().into_iter().find(|p| p.id == id));
-        let todo = match (todo_id, &project) {
-            (Some(id), Some(project)) => self.todos.get(project.id, &project.root, id),
-            _ => None,
-        };
-        let id = ResponseId::new();
-        let text = crate::assistant::truncate(text, MAX_RESPONSE_TEXT_CHARS);
-        let item = ResponseItem {
-            id,
-            kind,
-            // Capped like the list itself: the assistant writes these from
-            // content it read, and the panel row is meant to be a line or two.
-            fingerprint: format!("{kind:?}:{text}"),
-            text,
-            // Names are capped like the to-do and source: they travel into
-            // the label a reply carries back to the session.
-            project: project.map(|p| crate::assistant::truncate(&p.name, 40)),
-            agent: process
-                .as_ref()
-                .map(|p| crate::assistant::truncate(&p.name, 40)),
-            agent_color: process.as_ref().and_then(|p| p.color.clone()),
-            todo: todo.map(|t| crate::assistant::truncate(&t.text, 60)),
-            source: source
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| crate::assistant::truncate(s, 40)),
-            process_id,
-            todo_id,
-            created_at: Utc::now(),
-            key: crate::responses::legacy_key(id, process_id, todo_id),
-            state: ResponseState::Open,
-            reason: ResponseReason::Other,
-            sender: None,
-        };
-        // Unchanged (the same text re-filed, even after a tick) writes and
-        // announces nothing.
-        let (_, item) = self
-            .responses()
-            .upsert(item, |items| self.publish_responses(items))?;
-        Ok(Some(item))
-    }
-
-    /// File Podium's own item about an agent, keyed `agent:<id>`: a question
-    /// it waits on or a crash ([`crate::proactivity`]). Not for an agent on a
-    /// job. A re-file with the same fingerprint is `Unchanged` and publishes
-    /// nothing, so the UI only notifies about news.
-    pub(crate) fn file_agent_response(
-        &self,
-        process: &ProcessInfo,
-        kind: ResponseKind,
-        reason: ResponseReason,
-        fingerprint: String,
-        text: String,
-    ) -> CoreResult<()> {
-        // The job says it.
-        if self.job_by_process(process.id).is_some() {
-            return Ok(());
-        }
-        let item = self.agent_response_item(process, kind, reason, fingerprint, text);
-        self.responses()
-            .upsert(item, |items| self.publish_responses(items))
-            .map(|_| ())
-    }
-
-    fn agent_response_item(
-        &self,
-        process: &ProcessInfo,
-        kind: ResponseKind,
-        reason: ResponseReason,
-        fingerprint: String,
-        text: String,
-    ) -> ResponseItem {
-        let project = self
-            .list_projects()
-            .into_iter()
-            .find(|p| p.id == process.project_id);
-        ResponseItem {
-            id: ResponseId::new(),
-            kind,
-            // Capped like the assistant's own items: an agent's summary is
-            // its own text, and the row is meant to be a line or two.
-            text: crate::assistant::truncate(&text, MAX_RESPONSE_TEXT_CHARS),
-            project: project.map(|p| crate::assistant::truncate(&p.name, 40)),
-            agent: Some(crate::assistant::truncate(&process.name, 40)),
-            agent_color: process.color.clone(),
-            todo: None,
-            source: None,
-            process_id: Some(process.id),
-            todo_id: None,
-            created_at: Utc::now(),
-            key: agent_response_key(process.id),
-            fingerprint,
-            state: ResponseState::Open,
-            reason,
-            sender: None,
-        }
-    }
-
-    /// File a "ready to review" item for an agent, unless the user is
-    /// looking at it or it is on a job. `text` is the agent's summary. A
-    /// second filing while the first is still listed only updates its text
-    /// (see [`ResponseStore::upsert_review`]), so it notifies once.
-    pub(crate) fn file_review_response(
-        &self,
-        process: &ProcessInfo,
-        text: String,
-    ) -> CoreResult<()> {
-        if process.viewing || self.job_by_process(process.id).is_some() {
-            return Ok(());
-        }
-        let item = self.agent_response_item(
-            process,
-            ResponseKind::Fyi,
-            ResponseReason::Review,
-            format!("review:{}", Utc::now().timestamp_millis()),
-            text,
-        );
-        self.responses()
-            .upsert_review(item, |items| self.publish_responses(items))
-    }
-
-    /// The user opened or answered this agent: dismiss Podium's item about
-    /// it. Soft, so the watcher re-filing the same episode (fingerprint) is
-    /// `Unchanged` and stays out of sight; a new question or crash has a new
-    /// fingerprint and comes back open. No item is fine.
-    fn dismiss_agent_response(&self, id: ProcessId) {
-        match self.responses().set_state(
-            &agent_response_key(id),
-            ResponseState::Dismissed,
-            |items| self.publish_responses(items),
-        ) {
-            Ok(()) | Err(CoreError::ResponseNotFound) => {}
-            Err(e) => tracing::warn!("could not dismiss an agent's Responses item: {e}"),
-        }
-    }
-
-    /// Drop Podium's own item about this agent, if there is one.
-    pub(crate) fn remove_agent_response(&self, id: ProcessId) -> CoreResult<()> {
-        self.responses().remove(&agent_response_key(id), |items| {
-            self.publish_responses(items)
-        })
-    }
-
-    /// Drop Podium's own item about this agent only if it is there for
-    /// `reason`: a question that ended must not take a fresh review with it.
-    pub(crate) fn remove_agent_response_for(
-        &self,
-        id: ProcessId,
-        reason: ResponseReason,
-    ) -> CoreResult<()> {
-        let key = agent_response_key(id);
-        self.responses().remove_where(
-            |i| i.key == key && i.reason == reason,
-            |items| self.publish_responses(items),
-        )
-    }
-
-    /// Drop Podium's own agent items for every process not in `live`.
-    pub(crate) fn reconcile_agent_responses(&self, live: &[ProcessId]) -> CoreResult<()> {
-        let live: Vec<String> = live.iter().map(|id| agent_response_key(*id)).collect();
-        self.responses()
-            .reconcile("agent:", &live, |items| self.publish_responses(items))
-    }
-
-    /// Tick one Responses item off: dismissed, not deleted, so the same
-    /// item filed again does not come back.
-    pub fn dismiss_assistant_response(&self, id: ResponseId) -> CoreResult<()> {
-        self.responses()
-            .dismiss(id, |items| self.publish_responses(items))
-    }
-
-    /// Park, unpark (`Open`) or dismiss one Responses item by key.
-    pub fn set_assistant_response_state(&self, key: &str, state: ResponseState) -> CoreResult<()> {
-        self.responses()
-            .set_state(key, state, |items| self.publish_responses(items))
-    }
-
-    fn publish_responses(&self, items: &[ResponseItem]) {
-        self.events.publish(PodiumEvent::AssistantEvent {
-            event: AssistantEvent::ResponsesChanged {
-                items: items.to_vec(),
-            },
-        });
     }
 
     /// Point the global agent settings at their backing file (app data dir)
@@ -3795,12 +3523,6 @@ impl Orchestrator {
             self.jobs.user_took_over(id);
         }
         if is_user_input(bytes) {
-            // The user took it from here: a "ready to review" item is done,
-            // a question answered. Not worth failing the keystroke over.
-            if let Err(e) = self.remove_agent_response_for(id, ResponseReason::Review) {
-                tracing::warn!("could not clear an agent's review item: {e}");
-            }
-            self.dismiss_agent_response(id);
             if let Some(p) = self
                 .inner
                 .lock()
@@ -5251,11 +4973,6 @@ fn apply_live_session(inner: &mut Inner, probe: &LiveProbe, live: String) {
         session.resumed = false;
         session.resume_failed = false;
     }
-}
-
-/// The Responses key of Podium's own item about an agent.
-fn agent_response_key(id: ProcessId) -> String {
-    format!("agent:{id}")
 }
 
 /// Whether an agent run that just exited was a resume that failed: it
@@ -7582,100 +7299,6 @@ mod tests {
         }
         assert!(todos_changed, "the owner's to-dos are re-listed on restart");
         orch.shutdown().await;
-    }
-
-    /// Typing into an agent clears its "ready to review" item and answers a
-    /// question: dismissed, so the same episode re-filed stays out of sight.
-    #[tokio::test(flavor = "multi_thread")]
-    #[cfg_attr(windows, ignore = "runs `cat` in a PTY")]
-    async fn user_input_removes_a_review_item_and_dismisses_a_question() {
-        let dir = tempfile::tempdir().unwrap();
-        let orch = Orchestrator::new();
-        let project = orch.open_project(dir.path().to_path_buf()).await.unwrap();
-        let mut spec = spec_of(agent_kind(), dir.path());
-        spec.command = "cat".to_string();
-        let id = orch.add_process(project, spec).await.unwrap();
-        orch.start_process(id).await.unwrap();
-        let info = orch.process_info(id).unwrap();
-
-        orch.file_review_response(&info, "Done.".to_string())
-            .unwrap();
-        assert_eq!(orch.assistant_responses().len(), 1);
-        orch.write_stdin(id, b"ok\r").await.unwrap();
-        assert!(orch.assistant_responses().is_empty());
-
-        orch.file_agent_response(
-            &info,
-            ResponseKind::NeedsYou,
-            ResponseReason::Question,
-            "question:1".to_string(),
-            "Waiting for your input.".to_string(),
-        )
-        .unwrap();
-        assert_eq!(orch.assistant_responses().len(), 1);
-        orch.write_stdin(id, b"ok\r").await.unwrap();
-        assert!(orch.assistant_responses().is_empty());
-        orch.file_agent_response(
-            &info,
-            ResponseKind::NeedsYou,
-            ResponseReason::Question,
-            "question:1".to_string(),
-            "Waiting for your input.".to_string(),
-        )
-        .unwrap();
-        assert!(orch.assistant_responses().is_empty());
-        orch.shutdown().await;
-    }
-
-    /// A keystroke never fails because the review item could not be cleared.
-    #[tokio::test(flavor = "multi_thread")]
-    #[cfg_attr(windows, ignore = "runs `cat` in a PTY")]
-    async fn user_input_survives_a_failed_review_removal() {
-        let dir = tempfile::tempdir().unwrap();
-        let data = dir.path().join("data");
-        let orch = Orchestrator::new();
-        orch.set_responses_path(data.join("assistant-responses.json"));
-        let project = orch.open_project(dir.path().to_path_buf()).await.unwrap();
-        let mut spec = spec_of(agent_kind(), dir.path());
-        spec.command = "cat".to_string();
-        let id = orch.add_process(project, spec).await.unwrap();
-        orch.start_process(id).await.unwrap();
-        orch.file_review_response(&orch.process_info(id).unwrap(), "Done.".to_string())
-            .unwrap();
-        // A file where the data dir should be: every later write fails.
-        std::fs::remove_dir_all(&data).unwrap();
-        std::fs::write(&data, "").unwrap();
-
-        orch.write_stdin(id, b"ok\r").await.unwrap();
-        assert!(orch.last_user_input(id).is_some());
-        assert_eq!(orch.assistant_responses().len(), 1);
-        orch.shutdown().await;
-    }
-
-    /// `complete_todo` then `report_to_assistant`: one item, one ping, the
-    /// summary's text, clipped like any item.
-    #[tokio::test]
-    async fn a_second_review_filing_keeps_the_item_and_clips_its_text() {
-        let dir = tempfile::tempdir().unwrap();
-        let orch = Orchestrator::new();
-        let project = orch.open_project(dir.path().to_path_buf()).await.unwrap();
-        let id = orch
-            .add_process(project, spec_of(agent_kind(), dir.path()))
-            .await
-            .unwrap();
-        let info = orch.process_info(id).unwrap();
-        orch.file_review_response(&info, "Completed to-do: Fix login".to_string())
-            .unwrap();
-        let first = orch.assistant_responses()[0].clone();
-
-        let long = "x".repeat(MAX_RESPONSE_TEXT_CHARS + 50);
-        orch.file_review_response(&info, long).unwrap();
-        let items = orch.assistant_responses();
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0].id, first.id);
-        assert_eq!(items[0].fingerprint, first.fingerprint);
-        assert_eq!(items[0].text.chars().count(), MAX_RESPONSE_TEXT_CHARS + 1);
-        assert!(items[0].text.ends_with('…'));
     }
 
     const WINDOW: Duration = Duration::from_secs(5 * 60);

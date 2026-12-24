@@ -160,12 +160,6 @@ pub fn run() {
             state
                 .orchestrator
                 .set_boards_path(app.path().app_data_dir()?.join("boards.json"));
-            // The assistant's Responses list outlives a restart (and the
-            // blank conversation every launch starts with): items are the
-            // user's to clear.
-            state
-                .orchestrator
-                .set_responses_path(app.path().app_data_dir()?.join("assistant-responses.json"));
             // Jobs and their threads outlive a restart.
             state
                 .orchestrator
@@ -207,10 +201,8 @@ pub fn run() {
             }
             // With the assistant turned off (Settings → Assistant) nothing
             // below does anything.
-            // Watch the workspace: agents waiting or crashed become Responses
-            // items, and a slower lane sweeps the
-            // user's external sources (Slack, Teams) for messages waiting for
-            // them. Spawned from inside the async runtime:
+            // The routine check of the user's external sources (Slack, Teams)
+            // for messages waiting for them. Spawned from inside the async runtime:
             // `setup` runs on the main thread, where the watcher's
             // `tokio::spawn` has no reactor and aborts the app.
             let orchestrator = Arc::clone(&state.orchestrator);
@@ -307,8 +299,6 @@ pub fn run() {
             commands::assistant::assistant_colleague_trust,
             commands::assistant::assistant_colleague_auto_answer,
             commands::assistant::assistant_colleague_remove,
-            commands::assistant::assistant_responses_list,
-            commands::assistant::assistant_set_response_state,
             commands::assistant::assistant_subagents_list,
             commands::assistant::assistant_subagent_stop,
             commands::backend::backend_settings_get,

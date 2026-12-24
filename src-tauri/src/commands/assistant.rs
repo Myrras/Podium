@@ -1,6 +1,6 @@
 //! Assistant commands: its settings (start at once or ask, on or off,
 //! notifications, the routine check of Slack and Teams, trusted colleagues),
-//! the user's rules, the Responses list, and the agents without a project
+//! the user's rules, and the agents without a project
 //! (list, stop). Changes stream back as global `assistant:event` events (see
 //! `events.rs`). The jobs have commands of their own (`job.rs`).
 
@@ -10,8 +10,7 @@ use uuid::Uuid;
 
 use podium_core::assistant::{AssistantPolling, SweepScope};
 use podium_core::{
-    AutonomyMode, Colleagues, JobId, JobProject, LabelledResponse, ProcessId, ResponseState, Rule,
-    Rules, SubagentInfo,
+    AutonomyMode, Colleagues, JobId, JobProject, ProcessId, Rule, Rules, SubagentInfo,
 };
 
 use crate::error::IpcError;
@@ -174,28 +173,4 @@ pub async fn assistant_colleague_remove(
     id: String,
 ) -> Result<Colleagues, IpcError> {
     Ok(state.orchestrator.remove_colleague(&source, &id)?)
-}
-
-/// The assistant's Responses list, newest first.
-#[tauri::command]
-pub async fn assistant_responses_list(
-    state: State<'_, AppState>,
-) -> Result<Vec<LabelledResponse>, IpcError> {
-    Ok(state
-        .orchestrator
-        .assistant_responses()
-        .into_iter()
-        .map(LabelledResponse::from)
-        .collect())
-}
-
-/// Park, unpark (`open`) or dismiss one Responses item by key.
-#[tauri::command]
-pub async fn assistant_set_response_state(
-    app: State<'_, AppState>,
-    key: String,
-    state: ResponseState,
-) -> Result<(), IpcError> {
-    app.orchestrator.set_assistant_response_state(&key, state)?;
-    Ok(())
 }

@@ -1,4 +1,4 @@
-//! The 45 MCP tools Podium exposes — all thin calls into [`Orchestrator`],
+//! The 41 MCP tools Podium exposes — all thin calls into [`Orchestrator`],
 //! returning JSON (or plain text for output tails). The job tools are in
 //! [`super::job_tools`]. Agents get 38 of them, or 36 on a job without a
 //! project or on a colleague's once the user allowed changes; before that only
@@ -27,7 +27,6 @@ use super::job_tools::{ANSWER_WAIT, JOB_TOOLS, PROJECT_JOB_TOOLS};
 use crate::error::CoreError;
 use crate::ids::{JobId, ProcessId, ProjectId, ScratchpadId, TodoId};
 use crate::orchestrator::Orchestrator;
-use crate::responses::ResponseKind;
 use crate::subagent::SubagentKind;
 
 /// The plain answer to `report_to_assistant` / `spawn_subagent` while the
@@ -125,27 +124,6 @@ pub struct SetTodoArchivedParams {
     pub todo_id: String,
     /// `true` to archive, `false` to restore it to the active list.
     pub archived: bool,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct AddResponseParams {
-    /// `needsYou` when the user has to decide or act, `fyi` when it is only
-    /// worth knowing.
-    pub kind: ResponseKind,
-    /// The essential point in a sentence or two (must not be blank). The
-    /// detail belongs in your chat reply.
-    pub text: String,
-    /// UUID of the agent process the update is about (from `list_processes`).
-    /// A newer item about the same agent replaces the open one.
-    pub process_id: Option<String>,
-    /// Project UUID; derived from `process_id` when omitted.
-    pub project_id: Option<String>,
-    /// UUID of the to-do the update is about; needs `project_id` or
-    /// `process_id`. A newer item about the same to-do replaces the open one.
-    pub todo_id: Option<String>,
-    /// A short label for an item about neither an agent nor a project, e.g.
-    /// `Slack`.
-    pub source: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -431,7 +409,6 @@ impl PodiumTools {
             // does it rewrite the user's notes, which go into other agents'
             // prompts.
             tool_router: Self::router()
-                .with_disabled("add_response")
                 .with_disabled("spawn_subagent")
                 .with_disabled("list_subagents")
                 .with_disabled("answer_subagent"),
@@ -976,18 +953,9 @@ impl PodiumTools {
             .orchestrator
             .set_todo_done(project_id, todo_id, true)
             .map_err(core_error)?;
-        // The agent the to-do is assigned to finished it: ready to review.
         if let Some(agent) = self.orchestrator.agent_for_todo(todo_id) {
-            if let Ok(process) = self.find_process(agent) {
-                if self.orchestrator.assistant_enabled() {
-                    self.orchestrator
-                        .file_review_response(
-                            &process,
-                            format!("{}{}", crate::responses::COMPLETED_TODO, info.text),
-                        )
-                        .map_err(core_error)?;
-                }
-            }
+            self.orchestrator
+                .agent_finished(agent, &format!("Completed to-do: {}", info.text));
         }
         json_result(&without_comments(&info))
     }
@@ -1227,37 +1195,6 @@ impl PodiumTools {
         )
     }
 
-    #[tool(
-        description = "File one item on the user's Responses list (the only thing that reaches their desktop), pinned above the chat: the essential point of an agent or to-do update, kind `needsYou` (the user has to decide or act) or `fyi` (only worth knowing). Keep the detail in your chat reply. A newer item about the same agent (process_id) or to-do (todo_id) replaces the open one. An item about the agent the user is viewing is skipped. The user ticks an item off or replies to it; a reply reaches you as a message prefixed `[Reply to your Responses item — …]`. Only the assistant may call this."
-    )]
-    pub async fn add_response(
-        &self,
-        Parameters(p): Parameters<AddResponseParams>,
-    ) -> Result<CallToolResult, McpError> {
-        let process_id = p.process_id.as_deref().map(parse_process_id).transpose()?;
-        let project_id = p.project_id.as_deref().map(parse_project_id).transpose()?;
-        let todo_id = p.todo_id.as_deref().map(parse_todo_id).transpose()?;
-        let filed = self
-            .orchestrator
-            .add_assistant_response(
-                p.kind,
-                &p.text,
-                process_id,
-                project_id,
-                todo_id,
-                p.source.as_deref(),
-            )
-            .map_err(core_error)?;
-        match filed {
-            Some(item) => json_result(&crate::responses::LabelledResponse::from(item)),
-            // Not an error: nothing for the assistant to fix or retry.
-            None => Ok(text_result(
-                "Skipped: the user is viewing that agent right now, so nothing was filed."
-                    .to_string(),
-            )),
-        }
-    }
-
     /// One process by id, the assistant's sub-agents included (so it can
     /// read one's status and stop it).
     fn find_process(&self, id: ProcessId) -> Result<crate::process::ProcessInfo, McpError> {
@@ -1309,9 +1246,7 @@ impl PodiumTools {
             ));
         }
         let process = self.find_process(process_id)?;
-        self.orchestrator
-            .file_review_response(&process, summary.to_string())
-            .map_err(core_error)?;
+        self.orchestrator.agent_finished(process.id, summary);
         Ok(text_result(match job {
             Some(_) => "Reported to the assistant and saved as the result of your job.".to_string(),
             None => "Reported to the assistant.".to_string(),

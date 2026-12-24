@@ -64,7 +64,6 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "list_scratchpads",
     "list_worktrees",
     "get_board",
-    "add_response",
     "list_subagents",
 ];
 
@@ -1163,7 +1162,6 @@ mod tests {
             "rename_session",
             "spawn_subagent",
             "answer_subagent",
-            "add_response",
         ]
         .iter()
         .chain(other)

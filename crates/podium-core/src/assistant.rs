@@ -12,6 +12,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::error::CoreResult;
+use crate::ids::ProcessId;
 
 /// Whether an agent that may change something starts on a request right away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -347,11 +348,8 @@ pub enum AssistantEvent {
     Sweeping { active: bool },
     /// The sweep keeps failing; told once until it has worked again.
     SweepFailed { text: String },
-    /// The Responses list changed. The whole list, newest first.
-    ResponsesChanged {
-        #[serde(serialize_with = "crate::responses::serialize_labelled")]
-        items: Vec<crate::responses::ResponseItem>,
-    },
+    /// An agent that is on no job says it has finished something.
+    AgentFinished { process_id: ProcessId, text: String },
 }
 
 /// Temp file + rename, so a crash mid-write can never tear the file.
@@ -412,6 +410,14 @@ mod tests {
         assert_eq!(
             json(AssistantEvent::Sweeping { active: true }),
             serde_json::json!({ "type": "sweeping", "active": true })
+        );
+        let process_id = ProcessId::new();
+        let text = "Login fixed.".to_string();
+        assert_eq!(
+            json(AssistantEvent::AgentFinished { process_id, text }),
+            serde_json::json!({
+                "type": "agentFinished", "processId": process_id, "text": "Login fixed."
+            })
         );
     }
 

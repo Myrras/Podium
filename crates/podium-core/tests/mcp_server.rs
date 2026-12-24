@@ -5,19 +5,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use podium_core::mcp::tools::{
-    AddResponseParams, AddTodoLinkParams, AddTodoParams, AssignTodoParams, CommentTodoParams,
-    CreateScratchpadParams, CreateWorktreeParams, GetBoardParams, GetProcessOutputParams,
-    ListProcessesParams, ListScratchpadsParams, ListTodosParams, ListWorktreesParams,
-    MoveBoardItemParams, PodiumTools, ProcessParams, RemoveWorktreeParams, RenameSessionParams,
-    RespawnAgentParams, ScratchpadTagParams, SetScratchpadArchivedParams, SpawnAgentParams,
-    UpdateScratchpadParams, UpdateTodoParams,
+    AddTodoLinkParams, AddTodoParams, AssignTodoParams, CommentTodoParams, CreateScratchpadParams,
+    CreateWorktreeParams, GetBoardParams, GetProcessOutputParams, ListProcessesParams,
+    ListScratchpadsParams, ListTodosParams, ListWorktreesParams, MoveBoardItemParams, PodiumTools,
+    ProcessParams, RemoveWorktreeParams, RenameSessionParams, RespawnAgentParams,
+    ScratchpadTagParams, SetScratchpadArchivedParams, SpawnAgentParams, UpdateScratchpadParams,
+    UpdateTodoParams,
 };
 use podium_core::mcp::tools::{ReportToAssistantParams, SpawnSubagentParams};
 use podium_core::mcp::{self, McpServer, LOOKUP_PATH};
 use podium_core::{
-    AdapterRegistry, AgentAdapter, AgentLaunchCtx, CoreError, CoreResult, LaunchPlan, Orchestrator,
-    ProcessId, ProcessKind, ProcessSpec, ProcessStatus, ProjectId, RestartCommands, RestartPolicy,
-    SubagentConfig, SubagentKind, SubagentPhase, TodoId,
+    AdapterRegistry, AgentAdapter, AgentLaunchCtx, AssistantEvent, CoreError, CoreResult,
+    LaunchPlan, Orchestrator, PodiumEvent, ProcessId, ProcessKind, ProcessSpec, ProcessStatus,
+    ProjectId, RestartCommands, RestartPolicy, SubagentConfig, SubagentKind, SubagentPhase, TodoId,
 };
 // Only the `#[cfg(unix)]` report_to_assistant tests (fake shell-script CLI) use this.
 #[cfg(unix)]
@@ -315,12 +315,7 @@ async fn tools_list_includes_scratchpad_tools() {
         );
     }
     // The assistant's own tools: only its route lists them.
-    for name in [
-        "add_response",
-        "spawn_subagent",
-        "list_subagents",
-        "answer_subagent",
-    ] {
+    for name in ["spawn_subagent", "list_subagents", "answer_subagent"] {
         assert!(!tools.contains(&name), "{name}: {tools:?}");
     }
     // A full sub-agent's question, on this route like its report.
@@ -1225,12 +1220,28 @@ async fn rename_session_tool_renames_the_calling_agent() {
     orch.shutdown().await;
 }
 
+/// The agents the user is told have finished, with what, since the last call.
+fn finished(
+    events: &mut tokio::sync::broadcast::Receiver<PodiumEvent>,
+) -> Vec<(ProcessId, String)> {
+    let mut told = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let PodiumEvent::AssistantEvent {
+            event: AssistantEvent::AgentFinished { process_id, text },
+        } = event
+        {
+            told.push((process_id, text));
+        }
+    }
+    told
+}
+
 #[cfg_attr(
     windows,
     ignore = "spawns a fake agent binary; see FakeAgentAdapter's comment"
 )]
 #[tokio::test(flavor = "multi_thread")]
-async fn report_to_assistant_files_a_review_item() {
+async fn an_agent_that_reports_is_announced_unless_the_user_looks_at_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     let orch = Arc::new(
         Orchestrator::new().with_adapters(AdapterRegistry::new(vec![Arc::new(FakeAgentAdapter)])),
@@ -1255,6 +1266,7 @@ async fn report_to_assistant_files_a_review_item() {
     };
     let agent = spawn("Login bug agent").await.expect("spawn agent");
     let viewed = spawn("Viewed agent").await.expect("spawn agent");
+    let mut events = orch.subscribe_events();
     let report = |id: ProcessId, summary: &str| {
         tools.report_to_assistant(Parameters(ReportToAssistantParams {
             process_id: id.to_string(),
@@ -1265,16 +1277,13 @@ async fn report_to_assistant_files_a_review_item() {
     report(agent, "Fixed the redirect; tests green.")
         .await
         .expect("report_to_assistant");
-    let items = orch.assistant_responses();
-    assert_eq!(items.len(), 1, "{items:?}");
-    assert_eq!(items[0].text, "Fixed the redirect; tests green.");
-    assert_eq!(items[0].reason, podium_core::ResponseReason::Review);
-    assert_eq!(items[0].key, format!("agent:{agent}"));
+    let told = (agent, "Fixed the redirect; tests green.".to_string());
+    assert_eq!(finished(&mut events), [told]);
 
-    // The viewed agent: success, but no item.
+    // The viewed agent: success, but nothing to tell.
     orch.set_viewing(Some(viewed));
     report(viewed, "Done.").await.expect("report_to_assistant");
-    assert_eq!(orch.assistant_responses().len(), 1);
+    assert_eq!(finished(&mut events), []);
 
     // An unknown process cannot claim to be another agent.
     assert!(report(ProcessId::new(), "impersonation attempt")
@@ -1289,7 +1298,7 @@ async fn report_to_assistant_files_a_review_item() {
     ignore = "spawns a fake agent binary; see FakeAgentAdapter's comment"
 )]
 #[tokio::test(flavor = "multi_thread")]
-async fn an_agent_completing_its_todo_files_a_review_item() {
+async fn an_agent_completing_its_todo_is_announced() {
     let dir = tempfile::tempdir().expect("tempdir");
     let orch = Arc::new(
         Orchestrator::new().with_adapters(AdapterRegistry::new(vec![Arc::new(FakeAgentAdapter)])),
@@ -1323,13 +1332,12 @@ async fn an_agent_completing_its_todo_files_a_review_item() {
         }))
     };
 
+    let mut events = orch.subscribe_events();
     complete(loose.id).await.expect("complete");
-    assert!(orch.assistant_responses().is_empty());
+    assert_eq!(finished(&mut events), []);
     complete(owned.id).await.expect("complete");
-    let items = orch.assistant_responses();
-    assert_eq!(items.len(), 1, "{items:?}");
-    assert_eq!(items[0].text, "Completed to-do: wire up OAuth");
-    assert_eq!(items[0].reason, podium_core::ResponseReason::Review);
+    let told = (agent, "Completed to-do: wire up OAuth".to_string());
+    assert_eq!(finished(&mut events), [told]);
 
     orch.shutdown().await;
 }
@@ -1391,7 +1399,7 @@ async fn report_and_spawn_subagent_say_the_assistant_is_off_and_do_nothing() {
     ignore = "spawns a fake agent binary; see FakeAgentAdapter's comment"
 )]
 #[tokio::test(flavor = "multi_thread")]
-async fn list_processes_marks_the_viewed_agent_and_add_response_skips_it() {
+async fn list_processes_marks_the_viewed_agent() {
     let dir = tempfile::tempdir().expect("tempdir");
     let orch = Arc::new(
         Orchestrator::new().with_adapters(AdapterRegistry::new(vec![Arc::new(FakeAgentAdapter)])),
@@ -1433,33 +1441,6 @@ async fn list_processes_marks_the_viewed_agent_and_add_response_skips_it() {
     };
     assert_eq!(viewing_of(watched), Some(serde_json::json!(true)));
     assert_eq!(viewing_of(other), Some(serde_json::json!(false)));
-
-    let add = |process: ProcessId| {
-        tools.add_response(Parameters(AddResponseParams {
-            kind: podium_core::ResponseKind::Fyi,
-            text: "Finished.".to_string(),
-            process_id: Some(process.to_string()),
-            project_id: None,
-            todo_id: None,
-            source: None,
-        }))
-    };
-    // Not an error, and nothing stored: the user is looking at that agent.
-    let skipped = add(watched).await.expect("a skip is not an error");
-    assert!(
-        first_text(&skipped).contains("viewing that agent"),
-        "{}",
-        first_text(&skipped)
-    );
-    assert!(orch.assistant_responses().is_empty());
-
-    // Another agent's item is filed as usual — and so is the watched agent's
-    // once the user looks elsewhere.
-    add(other).await.expect("filed");
-    assert_eq!(orch.assistant_responses().len(), 1);
-    orch.set_viewing(None);
-    add(watched).await.expect("filed");
-    assert_eq!(orch.assistant_responses().len(), 2);
 
     orch.shutdown().await;
 }

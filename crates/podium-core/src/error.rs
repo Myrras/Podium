@@ -55,11 +55,6 @@ pub enum CoreError {
     #[error("process is not running")]
     ProcessNotRunning,
 
-    #[error(
-        "response not found: it was already marked as read, answered, or replaced by a newer one"
-    )]
-    ResponseNotFound,
-
     #[error("job not found")]
     JobNotFound,
 
