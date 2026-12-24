@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -19,10 +19,13 @@ vi.mock("../../lib/floor/rooms", () => ({
 import type { ResponseItem } from "../../ipc/types";
 import { useAssistantStore } from "../../state/assistantStore";
 import { useFloorStore } from "../../state/floorStore";
+import { useJobStore } from "../../state/jobStore";
+import { asking, job } from "../jobs/testJobs";
 import { FrontDesk } from "./FrontDesk";
 import { FrontDeskPopovers } from "./FrontDeskPopovers";
 
 const initialAssistant = useAssistantStore.getState();
+const initialJobs = useJobStore.getState();
 
 const question: ResponseItem = {
   id: "r-1",
@@ -57,7 +60,19 @@ function renderDesk() {
   );
 }
 
+function seedJobs(list: ReturnType<typeof job>[]) {
+  useJobStore.setState(
+    {
+      ...initialJobs,
+      jobs: Object.fromEntries(list.map((j) => [j.id, j])),
+      order: list.map((j) => j.id),
+    },
+    true,
+  );
+}
+
 beforeEach(() => {
+  seedJobs([]);
   useFloorStore.getState().reset();
   useAssistantStore.setState(
     {
@@ -91,6 +106,49 @@ describe("FrontDeskPopovers", () => {
     expect(chat()).toBeNull();
     // Text selected in the list is not assistant context (lib/selection.ts).
     expect(list()!.closest("[data-assistant-pane]")).not.toBeNull();
+  });
+
+  it("lists the jobs that need you above the responses, with their answers", async () => {
+    const user = userEvent.setup();
+    seedJobs([asking({ title: "Fix the sample export" })]);
+    renderDesk();
+    await user.click(screen.getByRole("button", { name: "Show all 8" }));
+    const jobs = within(
+      screen.getByRole("list", { name: "Jobs that need you" }),
+    );
+    expect(jobs.getByRole("button", { name: /Fix the code/ })).toBeVisible();
+    expect(list()).toBeInTheDocument();
+    await user.click(
+      jobs.getByRole("button", { name: "Open Fix the sample export" }),
+    );
+    expect(useFloorStore.getState().jobId).toBe("job-1");
+    expect(useFloorStore.getState().deskPopover).toBeNull();
+  });
+
+  it("leaves the empty responses list out below jobs", async () => {
+    const user = userEvent.setup();
+    useAssistantStore.setState({ responses: [] });
+    seedJobs(
+      [1, 2, 3, 4, 5, 6, 7].map((n) => job({ id: `j${n}`, state: "ready" })),
+    );
+    renderDesk();
+    await user.click(screen.getByRole("button", { name: "Show all 7" }));
+    expect(
+      screen.getByRole("list", { name: "Jobs that need you" }),
+    ).toBeInTheDocument();
+    expect(list()).toBeNull();
+  });
+
+  it("opens the tray from its button and closes it again", async () => {
+    const user = userEvent.setup();
+    seedJobs([job({ state: "done" })]);
+    renderDesk();
+    const tray = screen.getByRole("button", { name: "Finished jobs: 1" });
+    await user.click(tray);
+    expect(screen.getByRole("heading")).toHaveTextContent("Finished jobs");
+    expect(screen.getByRole("button", { name: /^Reopen/ })).toBeInTheDocument();
+    await user.click(tray);
+    expect(screen.queryByRole("heading")).toBeNull();
   });
 
   it("opens the chat from the bot, with the bot's state line and controls", async () => {

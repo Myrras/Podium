@@ -32,7 +32,7 @@ subscription stays mounted in App. `Floor` calls `floorStore.reset()` on unmount
   (projects are restored one by one); a remount or a room drag does not.
   `setCamera` defaults to `focus: null, animate: false`; `openTerminal` closes
   the popovers.
-- `floorStore.deskPopover` (`"chat" | "list" | null`): the front desk's
+- `floorStore.deskPopover` (`"chat" | "list" | "tray" | null`): the front desk's
   popover. `openDesk`/`toggleDesk` clear `popover` and `openPopover` clears
   `deskPopover`, so one popover is open at a time. The bot, the queue's +N button
   and the nameplate + (`startAgentIn`: `setDraft` then `openDesk("chat")`) open them.
@@ -97,7 +97,7 @@ subscription stays mounted in App. `Floor` calls `floorStore.reset()` on unmount
 
 `Floor` → `FloorHeader`, `FloorMap` + `FloorWaypoints` + `FocusBeacons` + `FrontDesk`, then
 `FloorStatusBar`, `FloorPopovers`,
-`FrontDeskPopovers` (anchored on `data-desk="<chat|list>"`: `ResponsesSection`,
+`FrontDeskPopovers` (anchored on `data-desk="<chat|list|tray>"`: `ResponsesSection`,
 or `AssistantChat` with its controls in the popover header; after its first open
 the chat popover stays mounted, hidden and inert via `Popover`'s `open={false}`,
 so reopening keeps log, scroll and state without refetching; hidden, it
@@ -165,6 +165,31 @@ buttons, so `FloorMap` never starts a pan on them.
 - Stopped terminals: `Desk` greys the art and labels it "stopped". The terminal
   modal shows the state; × closes it (after a confirmation); the nameplate's Git board icon calls `openBoardInWorkArea` and its terminal icon calls
   `newTerminal` and opens the new terminal in the modal (`openTerminal`).
+
+## Front desk
+
+`FrontDesk` is pinned to the bottom-right of the map area, outside the world
+layer. It is where jobs ([jobs.md](jobs.md)) start and come back.
+
+- The job line is `JobComposer`, always on the desk.
+- Queue (a list): one figure per job in `groupJobs().forYou` (questions, then
+  results, longest waiting first), then the open Responses items, except an
+  `agent:<process id>` item about an agent that has a job. Six show; "+N" opens
+  the `list` popover (the `forYou` jobs, then `ResponsesSection`).
+- A job figure's card (`JobBrief`, CSS hover or focus-within) holds the question
+  with `JobQuestion`, or the status line and Open; the figure itself calls
+  `openJob`. A colleague's job is a person sprite with their name. Hover and
+  focus set `hoverDesk` to the agent's process id.
+- New questions are announced only here: one `QuestionAnnouncer` per job,
+  mounted before the question arrives.
+- `FrontDeskTray`: the button with the number of finished jobs (no number when
+  empty) and the `tray` popover's list, newest first, searchable past 10, with
+  Reopen.
+- `PaperFlight`, mounted by `FrontDesk` beside the desk: a paper flies to the
+  room when a job created since the floor opened gets its project. The target is
+  computed from the room's rect and the camera at take-off; for a room off
+  screen it is the edge (`edgeSpot`). At most 5 at once, none with reduced
+  motion. `FLIGHT_MS` mirrors the CSS duration.
 
 ## Focus mode
 
