@@ -10,6 +10,11 @@
 import { useEffect, useRef, useState } from "react";
 
 import type { CommentId, ProjectId, TodoId, TodoInfo } from "../ipc/types";
+import {
+  editCommentDrafts,
+  keepDraft,
+  newCommentDrafts,
+} from "../lib/commentDrafts";
 import { formatTime } from "../lib/dateFormat";
 import { openExternalLink } from "../lib/links";
 import { textPreview } from "../lib/textPreview";
@@ -89,12 +94,18 @@ export function TodoDetailPane({
   }, [todoId, stored]);
 
   useEffect(() => {
-    setComment("");
-    setEditingId(null);
-    setEditText("");
+    setComment(newCommentDrafts.get(todoId) ?? "");
+    const todos = useTodoStore.getState().todosByProject[projectId] ?? NO_TODOS;
+    const comments = todos.find((t) => t.id === todoId)?.comments ?? [];
+    // Reopen the unsaved edit typed in last.
+    const unsaved = [...editCommentDrafts.keys()]
+      .reverse()
+      .find((id) => comments.some((c) => c.id === id));
+    setEditingId(unsaved ?? null);
+    setEditText((unsaved && editCommentDrafts.get(unsaved)) ?? "");
     setConfirmDeleteId(null);
     setEditingTitle(false);
-  }, [todoId]);
+  }, [projectId, todoId]);
 
   useEffect(() => {
     if (editingTitle) titleInputRef.current?.select();
@@ -164,16 +175,19 @@ export function TodoDetailPane({
     setBusy(true);
     const info = await commentTodo(projectId, todoId, text);
     setBusy(false);
-    if (info) setComment("");
+    if (!info) return;
+    newCommentDrafts.delete(todoId);
+    setComment("");
   };
 
   const startEdit = (id: CommentId, text: string) => {
     setConfirmDeleteId(null);
     setEditingId(id);
-    setEditText(text);
+    setEditText(editCommentDrafts.get(id) ?? text);
   };
 
   const cancelEdit = () => {
+    if (editingId !== null) editCommentDrafts.delete(editingId);
     setEditingId(null);
     setEditText("");
   };
@@ -387,7 +401,10 @@ export function TodoDetailPane({
                         value={editText}
                         rows={3}
                         aria-label="Edit comment"
-                        onChange={(e) => setEditText(e.target.value)}
+                        onChange={(e) => {
+                          setEditText(e.target.value);
+                          keepDraft(editCommentDrafts, c.id, e.target.value);
+                        }}
                         onKeyDown={(e) => {
                           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                             e.preventDefault();
@@ -441,7 +458,10 @@ export function TodoDetailPane({
               value={comment}
               rows={2}
               placeholder="Add a comment…"
-              onChange={(e) => setComment(e.target.value)}
+              onChange={(e) => {
+                setComment(e.target.value);
+                keepDraft(newCommentDrafts, todoId, e.target.value);
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                   e.preventDefault();

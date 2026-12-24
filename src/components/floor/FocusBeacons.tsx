@@ -5,11 +5,13 @@ import { useLayoutEffect, useRef, useState, type FocusEvent } from "react";
 import type { ProcessInfo, ProjectInfo } from "../../ipc/types";
 import { type Beacon, beacons } from "../../lib/floor/beacons";
 import { jumpTo } from "../../lib/floor/camera";
+import { openProcess } from "../../lib/floor/menus";
 import { deskState, useRooms } from "../../lib/floor/rooms";
 import { waypoints } from "../../lib/floor/waypoints";
 import { formatSince } from "../../lib/processStatus";
 import { readViewportText } from "../../lib/terminalRegistry";
 import { useProcessActivity } from "../../lib/useAgentActivity";
+import { focusFloorMap } from "../../lib/useKeepFocus";
 import { useNow } from "../../lib/useNow";
 import { type FloorState, useFloorStore } from "../../state/floorStore";
 import { useTodoStore } from "../../state/todoStore";
@@ -95,11 +97,11 @@ function BeaconMarker({
         type="button"
         className={styles.marker}
         aria-label={`${process.name}, ${WORD[state]}, off screen. Jump to desk`}
-        onClick={(e) =>
-          e.shiftKey
-            ? useFloorStore.getState().openTerminal(process.id)
-            : jumpTo(project.id)
-        }
+        onClick={(e) => {
+          if (e.shiftKey) return openProcess(process.id);
+          focusFloorMap();
+          jumpTo(project.id);
+        }}
       >
         <span className={styles.arrow} aria-hidden />
         <Bot

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { processAttach, processWrite } from "../ipc/commands";
 import type { ProcessId } from "../ipc/types";
 import {
   acquireTerminal,
@@ -140,6 +141,31 @@ describe("a terminal never opened in the DOM", () => {
     expect(readViewportText(id)).toContain("Continue? [y/N]");
     disposeTerminal(id);
     expect(hasTerminal(id)).toBe(false);
+  });
+});
+
+describe("a snapshot replayed into an unopened terminal", () => {
+  it("leaves the queries in it unanswered, and answers live ones", async () => {
+    vi.mocked(processWrite).mockResolvedValue(undefined);
+    const id = "p-replay" as ProcessId;
+    const term = acquireTerminal(id, {
+      fontSize: 12,
+      fontFamily: "monospace",
+      theme: {},
+    });
+    const onEvent = vi.mocked(processAttach).mock.lastCall![1];
+    const parsed = () => new Promise<void>((done) => term.write("", done));
+    const dataB64 = btoa("\x1b[c"); // device attributes query
+    // Twice before either is parsed, as a re-attach after `lagged` can.
+    onEvent({ type: "snapshot", seq: 1, dataB64 });
+    onEvent({ type: "snapshot", seq: 1, dataB64 });
+    await parsed();
+    expect(processWrite).not.toHaveBeenCalled();
+
+    onEvent({ type: "data", seq: 1, dataB64 });
+    await parsed();
+    expect(processWrite).toHaveBeenCalledTimes(1);
+    disposeTerminal(id);
   });
 });
 

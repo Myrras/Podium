@@ -88,8 +88,8 @@ export function TerminalPane({
   useEffect(() => {
     if (editing) inputRef.current?.select();
   }, [editing]);
-  // The open edit's name, null once committed or cancelled. Each edit commits
-  // at most once: Chromium blurs the input as Enter/Esc removes it. Closing
+  // A typed name, null until typed and once committed or cancelled. Each edit
+  // commits at most once: Chromium blurs the input as Enter/Esc removes it. Closing
   // the Floor modal blurs it first, so that commit is the blur's.
   const pendingName = useRef<string | null>(null);
   const commitPending = () => {
@@ -147,10 +147,7 @@ export function TerminalPane({
             type="button"
             className={`${styles.name} ${styles.nameBtn}`}
             title="Rename"
-            onClick={() => {
-              pendingName.current = process.name;
-              setDraft(process.name);
-            }}
+            onClick={() => setDraft(process.name)}
           >
             {process.name}
           </button>

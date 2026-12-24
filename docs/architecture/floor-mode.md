@@ -157,7 +157,8 @@ buttons, so `FloorMap` never starts a pan on them.
   `scratchpad`), not for the lists; the terminal modal's card uses `terminal`
   and the Git board `board`. Leaving the key clears the inline size. CSS `resize: both`, and `useSavedSize`
   (`lib/useSavedSize.ts`) restores the size saved in localStorage
-  (`podium.size.<key>`) when it fits the window and saves each dragged size.
+  (`podium.size.<key>`) when it fits the window and saves each dragged size
+  (only when the inline size changed, so a CSS max-size clamp is not saved).
   An inline width or height marks a user size, so `Popover` sets its default
   width through `--popover-w`. No fullscreen in a popover: the scratchpad pane
   offers it only outside one. The Commands popover (`CommandsFixturePopover`) lists commands
@@ -203,7 +204,7 @@ bot head, state dot and time in that state; needs input adds an opacity-only
 pulsing halo. Hover or focus opens a card with project, to-do, worktree and the
 last 3 non-frame lines of `readViewportText` (the live xterm screen, read on
 render, never logged; empty without a registry terminal) and an × that
-calls `unfocus`. Click is `jumpTo` the agent's room; Shift-click `openTerminal`.
+calls `unfocus`. Click is `jumpTo` the agent's room; Shift-click `openProcess`.
 
 ## Terminals for prompt detection
 
@@ -211,14 +212,19 @@ The activity monitor reads input prompts off the xterm screen, and Floor opens a
 terminal only in the modal. While mounted, `Floor` therefore calls
 `acquireTerminal` (never opened in the DOM) for each running terminal, and each
 running agent whose activity is not `reported`; services and stopped processes
-get none. An unopened xterm has the PTY's default 80x24 grid. Sub-agents are not
+get none. An unopened xterm has the PTY's default 80x24 grid, and its replies to
+queries in a replayed snapshot are not sent to the PTY. Sub-agents are not
 covered.
 
 ## Esc and terminal rules
 
 - No `keydown` listener on `window` or `document`. Esc "show all" is an
   `onKeyDown` on the map viewport and one on the header root; both do nothing
-  while a popover or the terminal modal is open.
+  while a popover or the terminal modal is open. So that Esc works after a
+  click, the header root is `tabIndex={-1}` (WebKit focuses that instead of the
+  clicked button), and a jump from an edge marker or beacon, which then
+  unmounts, focuses the map viewport (`focusFloorMap`; not in `jumpTo`, which
+  automatic refits also use).
 - A popover closes on Esc only while focus is inside it (it takes focus on open
   and gives it back to the anchor on Esc and ×, unless `onClose` focused
   something else; an outside mousedown leaves focus to the click). A `Modal`'s

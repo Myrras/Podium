@@ -4,6 +4,7 @@ import { type FloorState, useFloorStore } from "../../state/floorStore";
 import { jumpTo } from "../../lib/floor/camera";
 import { useRooms } from "../../lib/floor/rooms";
 import { type Waypoint, waypoints } from "../../lib/floor/waypoints";
+import { focusFloorMap } from "../../lib/useKeepFocus";
 import { ProjectBadge } from "../ProjectBadge";
 import styles from "./FloorWaypoints.module.css";
 
@@ -79,7 +80,10 @@ export function FloorWaypoints() {
             className={styles.marker}
             data-waypoint={m.projectId}
             aria-label={`Go to ${project.name}: ${label}`}
-            onClick={() => jumpTo(m.projectId)}
+            onClick={() => {
+              focusFloorMap();
+              jumpTo(m.projectId);
+            }}
           >
             <span className={styles.shift}>
               <span className={styles.arrow} aria-hidden />

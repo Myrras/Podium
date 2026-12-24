@@ -19,6 +19,13 @@ They can also be **archived**. Listing auto-archives any done to-do left over
 from an earlier day, and a to-do can be archived/unarchived manually. Archived
 items drop out of the active list and show in the Archive modal.
 
+## Comment drafts
+
+A new comment being typed (per to-do) and a comment edit (per comment) live in
+`src/lib/commentDrafts.ts`, outside `TodoDetailPane`, so closing a Floor popover
+or switching to-dos keeps them; an edit in progress reopens as an edit. Memory
+only; dropped on submit, on cancel and when emptied.
+
 ## Assignment and colours
 
 An **assigned** to-do carries its owning agent's session colour. Each agent

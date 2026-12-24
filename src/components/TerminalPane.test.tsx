@@ -235,6 +235,28 @@ describe("TerminalPane header actions", () => {
       expect(onRename).toHaveBeenLastCalledWith(null);
     });
 
+    it.each(["blur", "Enter"])(
+      "saves nothing on %s without typing, keeping a rename made meanwhile",
+      (how) => {
+        const onRename = vi.fn();
+        const { rerender } = render(
+          <TerminalPane process={service()} onRename={onRename} />,
+        );
+        fireEvent.click(screen.getByRole("button", { name: "dev" }));
+        rerender(
+          <TerminalPane
+            process={{ ...service(), name: "api" }}
+            onRename={onRename}
+          />,
+        );
+        const input = screen.getByLabelText("Name");
+        if (how === "blur") fireEvent.blur(input);
+        else fireEvent.keyDown(input, { key: how });
+        expect(onRename).not.toHaveBeenCalled();
+        expect(screen.queryByLabelText("Name")).toBeNull();
+      },
+    );
+
     it.each(["Enter", "Escape"])(
       "gives the terminal the keyboard back on %s, not on a blur",
       (key) => {
