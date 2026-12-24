@@ -536,8 +536,8 @@ pub type ProposalAction =
 // ponytail: flat cap, oldest dropped.
 const MAX_PENDING: usize = 20;
 
-/// Most attachments one message may carry.
-const MAX_ATTACHMENTS: usize = 5;
+/// Most attachments one message, or one job, may carry.
+pub(crate) const MAX_ATTACHMENTS: usize = 5;
 
 /// Largest an image may be (decoded), whether it arrived already inline or
 /// was read from a path on disk.
@@ -2912,7 +2912,7 @@ fn shrink_if_image(attachment: Attachment) -> Attachment {
 }
 
 /// Why an already-resolved attachment cannot be sent, if any.
-fn attachment_problem(a: &Attachment) -> Option<&'static str> {
+pub(crate) fn attachment_problem(a: &Attachment) -> Option<&'static str> {
     match a {
         Attachment::Image { data, .. } => {
             let decoded_len = BASE64.decode(data).map(|b| b.len()).unwrap_or(usize::MAX);
