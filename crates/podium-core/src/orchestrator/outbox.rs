@@ -1336,6 +1336,38 @@ mod session_tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn an_agent_that_starts_says_so_to_a_trusted_colleague() {
+        let dir = tempfile::tempdir().unwrap();
+        // Here the CLI is one that never posts.
+        let office = crate::orchestrator::office::tests::open(dir.path()).await;
+        office.route(json!({ "project": "office", "kind": "full" }));
+        let origin = || JobOrigin::Colleague {
+            name: "Ada".to_string(),
+            source: "Slack".to_string(),
+            conversation: "C012ABCDEF".to_string(),
+            thread: TS.to_string(),
+            trusted: true,
+        };
+        let intake = || Intake {
+            asker: "U012ABCDEF".to_string(),
+            ..Intake::default()
+        };
+        let create = || {
+            let jobs = &office.orch.jobs;
+            jobs.create_from_message("Check it", "Sample", origin(), intake())
+                .unwrap()
+        };
+        office.orch.trust_colleague(create()).unwrap();
+        let id = create();
+        office.orch.dispatch_job(id, vec![]).await.unwrap();
+        let out = until("\"On it\"", || office.summary(id).outgoing.pop()).await;
+        assert_eq!((out.kind, out.auto), (OutgoingKind::OnIt, true));
+        assert_eq!(out.text, "On it. I'll get back to you here.");
+        assert!(office.summary(id).agent.is_some());
+        office.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_question_goes_out_and_one_that_is_over_does_not() {
         let dir = tempfile::tempdir().unwrap();
         let rig = open(dir.path()).await;

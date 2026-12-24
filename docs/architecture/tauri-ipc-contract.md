@@ -165,9 +165,10 @@ desktop app); its `installCommand` is the config Podium adds.
 | `assistant_proactivity_set` | `{ enabled }`                           | `boolean`         |
 | `assistant_polling_get` | –                                           | `AssistantPolling` |
 | `assistant_polling_set` | `{ intervalMinutes, scope: { slackChannels, slackPeople, teams } }` (0 = off; list entries `{ id, label?, enabled? }`) | `AssistantPolling` |
-| `assistant_colleagues_get` | – | `Colleagues` (`trusted`: `{ source, id, name, conversation, autoAnswer }`; `known`: `{ job, source, name, title }`, who wrote and is not trusted) |
+| `assistant_colleagues_get` | – | `Colleagues` (`trusted`: `{ source, id, name, conversation, autoAnswer }`; `known`: `{ job, source, name, title }`, who wrote and is not trusted; `onItText`: what they read when an agent starts, empty for nothing) |
 | `assistant_colleague_trust` | `{ job }` (the colleague who asked for it) | `Colleagues` |
 | `assistant_colleague_auto_answer` | `{ source, id, enabled }` | `Colleagues` |
+| `assistant_on_it_text_set` | `{ text }` (at most 3500 characters; empty = nothing goes out) | `Colleagues` |
 | `assistant_colleague_remove` | `{ source, id }` | `Colleagues` |
 | `assistant_resolve_proposal` | `{ id, approved }`                     | – (outcome streams as `assistant:event`) |
 | `assistant_queue_edit`  | `{ id, text }`                              | –                 |
@@ -190,6 +191,8 @@ See [Jobs](jobs.md).
 | `job_send`              | `{ id, text }` (reopens a `ready` or `done` job) | –            |
 | `job_answer`            | `{ id, questionId, answer }` (refused unless that is the open question for the user) | – |
 | `job_allow_changes`     | `{ id }` (a colleague's job with an agent: it restarts with the rights of the user's own jobs) | – |
+| `job_outgoing_send`     | `{ id, outgoingId, text }` (a `draft`, `failed` or `unknown` one of the job's `outgoing`, with the text as the user sees it; how it goes streams as `jobs:changed`) | – |
+| `job_outgoing_settle`   | `{ id, outgoingId }` (a `draft` or `failed` one is dropped, an `unknown` one becomes `sent`) | – |
 | `job_seen`              | `{ id }` (`ready` becomes `done`)           | –                 |
 | `job_reopen`            | `{ id }` (only `ready` or `done`)           | –                 |
 

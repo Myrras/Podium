@@ -614,6 +614,63 @@ match the command's text, so another spelling gets past them. Not on Auggie.
 `cargo test -p podium-core --lib live_colleague -- --ignored --nocapture`
 (`PODIUM_LIVE_PLACE=office` for one without a project).
 
+## Outbox
+
+`orchestrator/outbox.rs` writes back to the colleague who asked, in the thread
+they asked in. `JobSummary.outgoing` holds what goes out or went:
+`{ id, kind, text, state, why?, auto?, at, question?, entry? }`.
+
+| `kind` | When | By itself | Otherwise |
+| ------ | ---- | --------- | --------- |
+| `onIt` | an agent started; once per thread in 24 hours | trusted, here | nothing |
+| `question` | `job_ask` to `colleague` | trusted, here | a draft |
+| `answer` | `reply` of `job_done` | `may_answer`, no changes allowed on the job, and the user never stopped its agent | a draft |
+| `waits` | a question has waited 15 minutes for the user; once per job | trusted, here | nothing |
+
+"Here" is the conversation the trust was given in. `trust::way` decides, when it
+is made and again when the post is let through. Nothing goes by itself while the
+assistant is off, or after 10 in the last hour over all jobs. A draft waits for
+the user, also when it could go by itself later.
+
+**Settings.** `assistant.onItText` in `agents.json` (Settings → Assistant →
+Colleagues; empty = no "On it") and each colleague's `autoAnswer`.
+
+**One post, enforced outside the model.** Slack and Teams are only reachable
+through the MCP servers of the user's own CLI, so each message is one
+`claude -p`. It has no built-in tools; its input is JSON with `\u0040` for `@`,
+so no `@path` is read. `permissions.ask: ["mcp__*"]` goes before every `allow` and
+holds in every permission mode, and `--permission-prompt-tool` sends the question
+to Podium (`/mcp-outbox`, with a key per attempt in a 0600 file). `may_post`
+lets one call through: a tool in `SENDERS` in which every value is the
+conversation, the thread or the text, byte for byte. The user's hooks are off
+(`disableAllHooks`): one could change a call or answer in Podium's place. When
+Podium cannot be reached, the CLI refuses the call.
+
+- The place comes from the job's `origin` and must look exactly like an id of
+  that source (`Address::of`). A message in a Teams *channel* needs a team id,
+  which a job does not have: only chats.
+- *States*: `draft` → `sending` (stored before the CLI starts) → `posting`
+  (stored before the call is let through) → `sent`. `sent` needs that call's own
+  success; `failed` means certainly not posted. Anything else is `unknown`, and only
+  the user sends that again. After a restart `sending` is `failed` and `posting`
+  is `unknown`.
+- *Text*: `harmless` takes the mentions out of an agent's text, and for Teams the
+  tags, when it is handed in, so the user sees what goes out. What the user types
+  is left as it is. `SIGNATURE` is the last line of every message.
+- *Questions*: one that is over is dropped when it did not go out. When the
+  user does not send it, the agent reads so in a message.
+- *Loops*: the routine check is told that messages with that last line are the
+  user's own and count as a reply. `JobSummary::sent` skips one that it lists
+  anyway, and a job on which Podium wrote is never closed as "answered".
+
+Known limits: a tool that a connector marks as "always ask" cannot run without a
+person, so it ends as `failed`. A server with other tool names is not known: add
+it to `SENDERS`.
+
+`live_every_call_comes_to_podium` proves the gate on the real CLI with a fake
+Slack server. `one_real_message` sends one to the conversation in
+`PODIUM_OUTBOX_CONVERSATION`. Both are run by hand, with `-- --ignored`.
+
 ## Seams
 
 `deliver` runs after the message is stored and an answered question is closed,

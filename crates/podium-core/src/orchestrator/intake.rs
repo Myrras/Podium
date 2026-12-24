@@ -249,7 +249,9 @@ mod tests {
     use super::*;
     use crate::assistant::{SweepScope, SweepScopeEntry};
     use crate::ids::ProcessId;
-    use crate::jobs::{Job, JobAgent, QuestionTo, ThreadFrom};
+    use crate::jobs::{
+        Job, JobAgent, Outgoing, OutgoingKind, OutgoingState, QuestionTo, ThreadFrom,
+    };
     use crate::process::{ProcessKind, ProcessSpec, RestartPolicy};
     use crate::sweep::{SweepConfig, SweepOutcome};
 
@@ -929,6 +931,33 @@ mod tests {
         rig.check(&nothing).await;
         assert_eq!(rig.job(), before);
         rig.orch.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn what_podium_wrote_is_neither_a_new_message_nor_the_users_answer() {
+        let rig = rig();
+        let asked = said(&rig, "1.1", 60, "Ada", "Can you approve it?");
+        rig.check(&answer(&[thread(
+            "C1",
+            "1.1",
+            std::slice::from_ref(&asked),
+        )]))
+        .await;
+        let sent = rig.orch.jobs.outgoing(rig.job().summary.id, |job, _| {
+            let mut out = Outgoing::new(OutgoingKind::Waits, "I'll get *back* to you.".into());
+            out.set(OutgoingState::Sent, None);
+            job.summary.outgoing.push(out);
+            Ok(())
+        });
+        sent.unwrap();
+        let before = rig.job();
+        let text = format!("I’ll get back to you. {}", crate::jobs::SIGNATURE);
+        let own = said(&rig, "1.2", 30, "Sam", &text);
+        rig.check(&answer(&[thread("C1", "1.1", &[asked, own])]))
+            .await;
+        // The thread looks answered now.
+        rig.check(&answer(&[])).await;
+        assert_eq!(rig.job(), before);
     }
 
     #[tokio::test]
