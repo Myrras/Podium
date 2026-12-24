@@ -412,6 +412,9 @@ function ScopeList({
   );
 }
 
+/** In minutes, 0 = off. The backend runs no check more often than every 5. */
+const POLLING_INTERVALS = [0, 5, 10, 15, 30, 60];
+
 /**
  * Assistant tab: the same autonomy setting the chat panel's header exposes
  * (both mirror the one persisted value), desktop notifications, and the
@@ -427,6 +430,10 @@ function AssistantTab() {
   const polling = useAssistantStore((s) => s.polling);
   const setPolling = useAssistantStore((s) => s.setPolling);
   const loadPolling = useAssistantStore((s) => s.loadPolling);
+  // One stored earlier may be none of the choices.
+  const intervals = [
+    ...new Set([...POLLING_INTERVALS, polling.intervalMinutes]),
+  ].sort((a, b) => a - b);
   const newConversation = useAssistantStore((s) => s.newConversation);
   // Queued or running sub-agents make a reset a question: their results
   // would go to the new conversation, which may not be what the user wants.
@@ -476,7 +483,7 @@ function AssistantTab() {
         <h3 className={styles.sectionLabel}>Notifications</h3>
         <SettingToggle
           label="Desktop notifications"
-          help="Desktop notifications when an agent asks a question, crashes or is ready to review. Messages never notify; they show in Responses. Does not affect the Slack/Teams check."
+          help="Desktop notifications when an agent asks a question, crashes or is ready to review. Does not affect the Slack/Teams check."
           value={proactive}
           onChange={(enabled) => void setProactivity(enabled)}
         />
@@ -485,25 +492,27 @@ function AssistantTab() {
       <section className={styles.section}>
         <h3 className={styles.sectionLabel}>External polling</h3>
         <small className={styles.rowHelp}>
-          Only what you list here is checked. Anything that needs you shows up
-          in Responses. A shorter interval costs more.
+          Only what you list here is checked. Every message that waits for you
+          becomes a job. A shorter interval costs more.
         </small>
         <div className={styles.field}>
-          <label htmlFor="polling-interval">
-            Check interval, in minutes (0 = off)
-          </label>
-          <input
+          <label htmlFor="polling-interval">Check interval</label>
+          <select
             id="polling-interval"
-            type="number"
-            min={0}
             value={polling.intervalMinutes}
             onChange={(e) =>
               void setPolling({
                 ...polling,
-                intervalMinutes: Math.max(0, Number(e.target.value) || 0),
+                intervalMinutes: Number(e.target.value),
               })
             }
-          />
+          >
+            {intervals.map((minutes) => (
+              <option key={minutes} value={minutes}>
+                {minutes === 0 ? "Off" : `Every ${minutes} minutes`}
+              </option>
+            ))}
+          </select>
         </div>
         <ScopeList
           label="Slack channels"

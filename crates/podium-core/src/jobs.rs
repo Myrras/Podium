@@ -48,6 +48,23 @@ pub const MAX_QUESTION_CHARS: usize = 2000;
 /// Other one-line texts an agent or colleague supplies (status line, names):
 /// they ride along in every snapshot.
 const MAX_LINE_CHARS: usize = 200;
+/// Most jobs from colleagues that are not done: those are never dropped, so
+/// without a limit a flood of messages would grow the file without bound.
+pub const MAX_COLLEAGUE_JOBS: usize = 200;
+/// Marks kept of a conversation. Only messages of the last days come back.
+const MAX_HEARD: usize = 200;
+/// Most of the colleague's text quoted in the question about it.
+const MAX_QUOTED_CHARS: usize = 1500;
+/// Most texts quoted there one by one.
+const MAX_QUOTED_TEXTS: usize = 5;
+const MORE: &str = "… (more in the thread)";
+
+/// The buttons under the question whether a colleague's text may go on: the
+/// first two for a job that has no agent yet.
+pub(crate) const START: &str = "Start";
+pub(crate) const CANCEL: &str = "Cancel";
+pub(crate) const GO_ON: &str = "Go on";
+pub(crate) const IGNORE: &str = "Ignore";
 
 /// Where a job stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,8 +202,9 @@ pub struct Job {
 }
 
 /// What Podium has to know about a job again after a restart: to give it an
-/// agent (`orchestrator/dispatch.rs`) and to keep that agent on it
-/// (`orchestrator/lifecycle.rs`).
+/// agent (`orchestrator/dispatch.rs`), to keep that agent on it
+/// (`orchestrator/lifecycle.rs`), and for the intake of colleagues' messages
+/// (`orchestrator/intake.rs`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub(crate) struct DispatchNotes {
@@ -194,8 +212,13 @@ pub(crate) struct DispatchNotes {
     pub files: Vec<String>,
     /// The memory lines the router picked, verbatim; `None` until it ran.
     pub rules: Option<Vec<String>>,
-    /// The user let an untrusted colleague's request in.
-    pub allowed: bool,
+    /// Entries of colleagues who are not trusted that wait for the user's yes.
+    pub held: Vec<Uuid>,
+    /// Those the user said no to.
+    pub refused: Vec<Uuid>,
+    /// Podium's questions about them, which quote them.
+    pub quotes: Vec<Uuid>,
+    pub intake: Intake,
     /// What Podium's own last question was about.
     pub asked: Option<Asked>,
     /// The kind of agent a job without a project got, so it comes back with
@@ -221,7 +244,49 @@ pub(crate) enum Owes {
     Nudged,
 }
 
+/// Where a job from Slack or Teams stands in its conversation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct Intake {
+    /// Who asked for the job, by id: anyone can call themselves anything.
+    pub asker: String,
+    /// The messages that arrived, so that none does twice.
+    pub heard: Vec<Heard>,
+    /// What was checked in this source when the job was made.
+    pub listed: Vec<String>,
+    /// It was closed because the user had answered it themselves.
+    pub answered: bool,
+}
+
+/// One message that arrived.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Heard {
+    pub id: String,
+    pub at: DateTime<Utc>,
+    pub sender: String,
+}
+
+impl Intake {
+    /// Whether this message arrived before. A model copies the id and the
+    /// time, so either is enough: by id whatever the time says, else one from
+    /// the same person in the same second.
+    pub fn knows(&self, message: &Heard) -> bool {
+        self.heard.iter().any(|heard| {
+            heard.id == message.id
+                || (heard.sender == message.sender
+                    && heard.at.timestamp() == message.at.timestamp())
+        })
+    }
+}
+
 impl DispatchNotes {
+    /// Whether this entry must stay away from every agent and model.
+    pub fn withheld(&self, entry: Uuid) -> bool {
+        [&self.held, &self.refused, &self.quotes]
+            .iter()
+            .any(|ids| ids.contains(&entry))
+    }
+
     fn is_empty(&self) -> bool {
         *self == Self::default()
     }
@@ -233,12 +298,20 @@ impl DispatchNotes {
 }
 
 /// What a question of Podium's own was about. To the dispatcher, the answer
-/// is the first thing the user wrote after it.
+/// is the first thing the user wrote after it, except for
+/// [`Asked::Colleague`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Asked {
-    /// Whether to take an untrusted colleague's request on at all.
-    Colleague,
+    /// Whether the held entries may go on. Decided by [`JobStore::answer`]
+    /// to this very question, so a yes only covers what it quotes.
+    Colleague {
+        question: QuestionId,
+        /// The job was finished when they came in.
+        finished: bool,
+        /// What was open on the job then, to put back afterwards.
+        before: Option<Box<(JobQuestion, Option<Asked>)>>,
+    },
     /// Which project, with the kind of agent to start for none.
     Project(SubagentKind),
     /// Whether an agent may start there.
@@ -272,6 +345,15 @@ pub(crate) struct Updated {
     pub closed: Option<QuestionId>,
     /// The added entry.
     pub entry: Option<Uuid>,
+    /// The answer was about a colleague's held text.
+    pub decided: Option<Decision>,
+}
+
+/// What the user said about a colleague's held text.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Decision {
+    GoOn,
+    Ignore,
 }
 
 struct Inner {
@@ -355,7 +437,7 @@ impl JobStore {
             }
         }
         if jobs != inner.jobs {
-            if let Err(e) = self.commit(&mut inner, jobs, None) {
+            if let Err(e) = self.commit(&mut inner, jobs, Vec::new()) {
                 tracing::warn!("moving jobs to their project's new root failed: {e}");
             }
         }
@@ -405,6 +487,29 @@ impl JobStore {
         origin: JobOrigin,
         attachments: Vec<String>,
     ) -> CoreResult<JobId> {
+        self.insert(text, None, project, origin, attachments, Intake::default())
+    }
+
+    /// [`Self::create`] for a message from Slack or Teams.
+    pub fn create_from_message(
+        &self,
+        text: &str,
+        title: &str,
+        origin: JobOrigin,
+        intake: Intake,
+    ) -> CoreResult<JobId> {
+        self.insert(text, Some(title), None, origin, Vec::new(), intake)
+    }
+
+    fn insert(
+        &self,
+        text: &str,
+        named: Option<&str>,
+        project: Option<JobProject>,
+        origin: JobOrigin,
+        attachments: Vec<String>,
+        intake: Intake,
+    ) -> CoreResult<JobId> {
         let from = match origin {
             JobOrigin::You => ThreadFrom::You,
             JobOrigin::Colleague { .. } => ThreadFrom::Colleague,
@@ -418,7 +523,7 @@ impl JobStore {
                 thread,
                 trusted,
             } => JobOrigin::Colleague {
-                name: one_line(&name, MAX_LINE_CHARS),
+                name: defuse(&one_line(&name, MAX_LINE_CHARS)),
                 source: one_line(&source, MAX_LINE_CHARS),
                 // Addresses to reply to: never clipped.
                 conversation: clean(&conversation),
@@ -427,11 +532,22 @@ impl JobStore {
             },
         };
         let entry = new_entry(from, text)?;
+        let held = match origin {
+            JobOrigin::Colleague { trusted: false, .. } => vec![entry.id],
+            _ => Vec::new(),
+        };
+        let title_from = |text: &str| match from {
+            ThreadFrom::Colleague => defuse(&title(text)),
+            _ => title(text),
+        };
         let id = JobId::new();
         let job = Job {
             summary: JobSummary {
                 id,
-                title: title(text),
+                title: named
+                    .map(title_from)
+                    .filter(|title| !title.is_empty())
+                    .unwrap_or_else(|| title_from(text)),
                 state: JobState::Starting,
                 origin,
                 project,
@@ -448,9 +564,23 @@ impl JobStore {
                 updated_at: entry.at,
             },
             thread: vec![entry.clone()],
-            dispatch: DispatchNotes::default(),
+            dispatch: DispatchNotes {
+                held,
+                intake,
+                ..DispatchNotes::default()
+            },
         };
         let mut inner = self.inner.lock().expect(LOCK_POISONED);
+        let open = |job: &&Job| {
+            job.summary.origin != JobOrigin::You && job.summary.state != JobState::Done
+        };
+        if from == ThreadFrom::Colleague
+            && inner.jobs.iter().filter(open).count() >= MAX_COLLEAGUE_JOBS
+        {
+            return Err(CoreError::InvalidInput(format!(
+                "there are already {MAX_COLLEAGUE_JOBS} unfinished jobs from colleagues"
+            )));
+        }
         let mut jobs = inner.jobs.clone();
         jobs.insert(0, job);
         let mut dropped = Vec::new();
@@ -461,7 +591,7 @@ impl JobStore {
             };
             dropped.push(jobs.remove(oldest_done).summary.id);
         }
-        self.commit(&mut inner, jobs, Some((id, entry)))?;
+        self.commit(&mut inner, jobs, vec![(id, entry)])?;
         for dir in dropped.iter().filter_map(|id| files_dir(&inner, *id)) {
             // Most jobs have none.
             let _ = std::fs::remove_dir_all(dir);
@@ -474,11 +604,12 @@ impl JobStore {
     pub fn send(&self, id: JobId, text: &str) -> CoreResult<Updated> {
         let entry = new_entry(ThreadFrom::You, text)?;
         self.update(id, |job| {
+            let notice = put_aside(job)?;
             if job.summary.state != JobState::Starting {
                 transition(&mut job.summary, JobState::Working)?;
             }
             job.dispatch.unheard.push(entry.id);
-            Ok(Some(entry))
+            Ok([Some(entry), notice].into_iter().flatten())
         })
     }
 
@@ -495,7 +626,8 @@ impl JobStore {
         waiting: bool,
     ) -> CoreResult<Updated> {
         let entry = new_entry(ThreadFrom::You, answer)?;
-        self.update(id, |job| {
+        let mut decided = None;
+        let updated = self.update(id, |job| {
             let open = job.summary.question.as_ref();
             if !open.is_some_and(|q| q.id == question && q.to == QuestionTo::You) {
                 return Err(CoreError::InvalidInput(
@@ -504,28 +636,92 @@ impl JobStore {
             }
             let button = job.dispatch.asked == Some(Asked::Resume)
                 && open.is_some_and(|q| q.options.iter().any(|o| o == answer));
-            // Clears the question.
-            transition(&mut job.summary, JobState::Working)?;
-            if !button && !waiting {
+            let notice;
+            (decided, notice) = decide(job, answer)?;
+            if decided.is_none() {
+                // Clears the question.
+                transition(&mut job.summary, JobState::Working)?;
+            }
+            // No answer to a question of the agent's that is open again.
+            let theirs = decided.is_none() || job.summary.question.is_none();
+            if !button && !waiting && theirs && decided != Some(Decision::Ignore) {
                 job.dispatch.unheard.push(entry.id);
             }
-            Ok(Some(entry))
-        })
+            Ok([Some(entry), notice].into_iter().flatten())
+        })?;
+        Ok(Updated { decided, ..updated })
     }
 
-    /// A colleague wrote back: closes a question that was theirs to answer.
-    /// `waiting` as for [`Self::answer`].
-    pub fn colleague_reply(&self, id: JobId, text: &str, waiting: bool) -> CoreResult<Updated> {
+    /// A colleague wrote back; `heard` are the messages it came in. For an
+    /// agent at work, or from someone `trusted`, it goes on: that closes a
+    /// question that was theirs to answer and puts a finished job back to
+    /// work. Otherwise it is held, the user is asked, and there is nothing to
+    /// pass on: `None`. `waiting` as for [`Self::answer`].
+    pub fn colleague_reply(
+        &self,
+        id: JobId,
+        text: &str,
+        heard: Vec<Heard>,
+        trusted: bool,
+        agent_runs: bool,
+        waiting: bool,
+    ) -> CoreResult<Option<Updated>> {
         let entry = new_entry(ThreadFrom::Colleague, text)?;
-        self.update(id, |job| {
+        let mut hold = false;
+        let updated = self.update(id, |job| {
+            let marks = &mut job.dispatch.intake.heard;
+            marks.extend(heard);
+            marks.drain(..marks.len().saturating_sub(MAX_HEARD));
+            let finished = matches!(job.summary.state, JobState::Ready | JobState::Done);
+            hold = !trusted && (finished || !agent_runs || asks_about_held(job));
+            if hold {
+                job.dispatch.held.push(entry.id);
+                // The question quotes it.
+                job.thread.push(entry.clone());
+                let question = ask_about_held(job)?;
+                job.thread.pop();
+                return Ok([Some(entry), Some(question)].into_iter().flatten());
+            }
             if !waiting {
                 job.dispatch.unheard.push(entry.id);
+            }
+            if finished {
+                transition(&mut job.summary, JobState::Working)?;
             }
             job.summary
                 .question
                 .take_if(|q| q.to == QuestionTo::Colleague);
+            Ok([Some(entry), None].into_iter().flatten())
+        })?;
+        Ok((!hold).then_some(updated))
+    }
+
+    /// Ask the user whether the held entries may go on.
+    pub fn ask_about_held(&self, id: JobId) -> CoreResult<()> {
+        self.update(id, |job| ask_about_held(job).map(Some))
+            .map(|_| ())
+    }
+
+    /// Finish a job nobody has to work on or look at any more.
+    pub fn close(&self, id: JobId, why: &str, note: impl FnOnce(&mut Intake)) -> CoreResult<()> {
+        let entry = new_entry(ThreadFrom::Podium, why)?;
+        self.update(id, |job| {
+            close(job)?;
+            note(&mut job.dispatch.intake);
             Ok(Some(entry))
         })
+        .map(|_| ())
+    }
+
+    /// The jobs that came in from Slack or Teams, newest update first.
+    pub fn intake_jobs(&self) -> Vec<(JobSummary, Intake)> {
+        let inner = self.inner.lock().expect(LOCK_POISONED);
+        inner
+            .jobs
+            .iter()
+            .filter(|job| !job.dispatch.intake.heard.is_empty())
+            .map(|job| (job.summary.clone(), job.dispatch.intake.clone()))
+            .collect()
     }
 
     /// The user looked at the job. Not an update: it keeps its place in the
@@ -542,7 +738,7 @@ impl JobStore {
         if jobs[at] == inner.jobs[at] {
             return Ok(());
         }
-        self.commit(&mut inner, jobs, None)
+        self.commit(&mut inner, jobs, Vec::new())
     }
 
     pub fn reopen(&self, id: JobId) -> CoreResult<Updated> {
@@ -623,31 +819,11 @@ impl JobStore {
         to: QuestionTo,
         asked: Option<Asked>,
     ) -> CoreResult<(QuestionId, Updated)> {
-        let options: Vec<String> = options
-            .iter()
-            .take(MAX_OPTIONS)
-            .map(|o| one_line(o, MAX_OPTION_CHARS))
-            .collect();
-        if options.iter().any(String::is_empty) {
-            return Err(CoreError::InvalidInput(
-                "an option must not be blank".to_string(),
-            ));
+        let (question, mut entry) = new_question(text, options, recommended, to)?;
+        if asked == Some(Asked::Resume) {
+            entry.from = ThreadFrom::Podium;
         }
-        let text: String = clean(text).chars().take(MAX_QUESTION_CHARS).collect();
-        let from = match asked {
-            Some(Asked::Resume) => ThreadFrom::Podium,
-            _ => ThreadFrom::Agent,
-        };
-        let entry = new_entry(from, &text)?;
-        let question_id = QuestionId::new();
-        let question = JobQuestion {
-            id: question_id,
-            recommended: recommended.filter(|i| *i < options.len()),
-            text,
-            options,
-            to,
-            terminal: false,
-        };
+        let question_id = question.id;
         let updated = self.update(id, |job| {
             let state = match to {
                 QuestionTo::You => JobState::NeedsYou,
@@ -731,9 +907,11 @@ impl JobStore {
         let job = |id: &JobId| inner.jobs.iter().find(|j| j.summary.id == *id);
         match about {
             About::Nothing => true,
-            About::Entry(id, entry) => job(id).is_some_and(|j| j.dispatch.unheard.contains(entry)),
+            About::Entry(id, entry) => job(id).is_some_and(|j| {
+                j.dispatch.unheard.contains(entry) && !j.dispatch.withheld(*entry)
+            }),
             About::GoOn(id) => {
-                job(id).is_some_and(|j| j.summary.state == JobState::Working && j.dispatch.go_on)
+                job(id).is_some_and(|j| at_work(&j.summary, &j.dispatch) && j.dispatch.go_on)
             }
             About::Nudge(id) => job(id).is_some_and(|j| {
                 j.summary.state == JobState::Working
@@ -892,7 +1070,10 @@ impl JobStore {
             job.summary.question = None;
             job.dispatch.owes = Owes::Nothing;
             job.dispatch.go_on = false;
-            Ok(Some(entry))
+            // It carried on while a colleague's text waited for the user.
+            let waits = job.summary.agent.is_some() && !job.dispatch.held.is_empty();
+            let question = waits.then(|| ask_about_held(job)).transpose()?;
+            Ok([Some(entry), question].into_iter().flatten())
         })
     }
 
@@ -917,38 +1098,38 @@ impl JobStore {
         self.publish(&inner);
     }
 
-    /// Apply `change` to one job and add the entry it returns. A change that
+    /// Apply `change` to one job and add the entries it returns. A change that
     /// changes nothing is not written or published.
-    fn update(
+    fn update<E: IntoIterator<Item = ThreadEntry>>(
         &self,
         id: JobId,
-        change: impl FnOnce(&mut Job) -> CoreResult<Option<ThreadEntry>>,
+        change: impl FnOnce(&mut Job) -> CoreResult<E>,
     ) -> CoreResult<Updated> {
         let mut inner = self.inner.lock().expect(LOCK_POISONED);
         let at = position(&inner, id)?;
         let mut job = inner.jobs[at].clone();
-        let entry = change(&mut job)?;
-        if let Some(entry) = &entry {
-            job.thread.push(entry.clone());
-            if job.thread.len() > MAX_THREAD_ENTRIES {
-                let dropped = job.thread.remove(1).id;
-                job.dispatch.unheard.retain(|e| *e != dropped);
-            }
-        }
+        let entries: Vec<ThreadEntry> = change(&mut job)?.into_iter().collect();
+        job.thread.extend(entries.iter().cloned());
+        trim(&mut job.thread, entries.len());
+        let kept = |id: &Uuid| job.thread.iter().any(|entry| entry.id == *id);
+        job.dispatch.unheard.retain(kept);
+        job.dispatch.quotes.retain(kept);
         if job == inner.jobs[at] {
             return Ok(Updated::default());
         }
         let open = |job: &Job| job.summary.question.as_ref().map(|q| q.id);
         let updated = Updated {
-            text: entry.as_ref().map(|e| e.text.clone()).unwrap_or_default(),
+            text: entries.first().map(|e| e.text.clone()).unwrap_or_default(),
             closed: open(&inner.jobs[at]).filter(|q| open(&job) != Some(*q)),
-            entry: entry.as_ref().map(|e| e.id),
+            entry: entries.first().map(|e| e.id),
+            decided: None,
         };
         job.summary.updated_at = Utc::now();
         let mut jobs = inner.jobs.clone();
         jobs.remove(at);
         jobs.insert(0, job);
-        self.commit(&mut inner, jobs, entry.map(|e| (id, e)))?;
+        let entries = entries.into_iter().map(|e| (id, e)).collect();
+        self.commit(&mut inner, jobs, entries)?;
         Ok(updated)
     }
 
@@ -960,12 +1141,12 @@ impl JobStore {
         &self,
         inner: &mut Inner,
         jobs: Vec<Job>,
-        entry: Option<(JobId, ThreadEntry)>,
+        entries: Vec<(JobId, ThreadEntry)>,
     ) -> CoreResult<()> {
         save(inner.path.as_deref(), &jobs)?;
         inner.jobs = jobs;
         self.publish(inner);
-        if let Some((job_id, entry)) = entry {
+        for (job_id, entry) in entries {
             self.events
                 .publish(PodiumEvent::JobEntryAdded { job_id, entry });
         }
@@ -1063,6 +1244,229 @@ fn close_terminal(job: &mut Job) {
     job.summary.seen = job.summary.state == JobState::Done;
 }
 
+/// Whether the job is the agent's to work on: also while the user is asked
+/// about a colleague's text, which the agent has nothing to do with.
+pub(crate) fn at_work(job: &JobSummary, notes: &DispatchNotes) -> bool {
+    match (&notes.asked, &job.question) {
+        (
+            Some(Asked::Colleague {
+                question,
+                finished: false,
+                before,
+            }),
+            Some(open),
+        ) if *question == open.id => before
+            .as_ref()
+            .is_none_or(|before| before.0.to == QuestionTo::Colleague),
+        _ => job.state == JobState::Working,
+    }
+}
+
+/// Whether the open question is the one about the held entries.
+fn asks_about_held(job: &Job) -> bool {
+    match (&job.dispatch.asked, &job.summary.question) {
+        (Some(Asked::Colleague { question, .. }), Some(open)) => *question == open.id,
+        _ => false,
+    }
+}
+
+/// Put the question whether the held entries may go on in place of the one
+/// that is open. Always a new question, with everything that is held in it.
+fn ask_about_held(job: &mut Job) -> CoreResult<ThreadEntry> {
+    // One in the terminal is asked again when it still stands.
+    if job.dispatch.asked == Some(Asked::Silent) {
+        job.dispatch.owes = Owes::Nudged;
+    }
+    close_terminal(job);
+    let JobOrigin::Colleague { name, source, .. } = &job.summary.origin else {
+        return Err(CoreError::InvalidInput(
+            "this job did not come from a colleague".to_string(),
+        ));
+    };
+    let again = asks_about_held(job);
+    let (finished, before) = match job.dispatch.asked.take() {
+        Some(Asked::Colleague {
+            finished, before, ..
+        }) if again => (finished, before),
+        // The dispatcher asks its own questions again when it has to.
+        asked => (
+            matches!(job.summary.state, JobState::Ready | JobState::Done),
+            job.summary
+                .question
+                .take()
+                .filter(|_| job.summary.agent.is_some())
+                .map(|question| Box::new((question, asked))),
+        ),
+    };
+    let (ask, options) = if finished || job.summary.agent.is_some() {
+        ("wrote again. Go on with it?", [GO_ON, IGNORE])
+    } else {
+        ("asks for something. Start an agent on it?", [START, CANCEL])
+    };
+    let text = format!(
+        "A colleague who is not on your trusted list {ask}\n\nAsked by: {name} ({source})\n{}",
+        quote_held(job)
+    );
+    let (question, entry) =
+        new_question(&text, &options.map(String::from), Some(0), QuestionTo::You)?;
+    transition(&mut job.summary, JobState::NeedsYou)?;
+    if job.summary.agent.is_none() {
+        job.summary.status_line.clear();
+    }
+    job.dispatch.quotes.push(entry.id);
+    job.dispatch.asked = Some(Asked::Colleague {
+        question: question.id,
+        finished,
+        before,
+    });
+    job.summary.question = Some(question);
+    Ok(entry)
+}
+
+/// The held entries for the question about them. What does not fit is cut in
+/// each of them and says so: the newest one must always be there.
+fn quote_held(job: &Job) -> String {
+    let held: Vec<&str> = held_texts(job);
+    let fits = held.iter().map(|text| text.chars().count()).sum::<usize>() <= MAX_QUOTED_CHARS
+        && held.len() <= MAX_QUOTED_TEXTS;
+    if fits {
+        return held.join("\n\n");
+    }
+    let shown = &held[held.len().saturating_sub(MAX_QUOTED_TEXTS)..];
+    let each = MAX_QUOTED_CHARS / shown.len().max(1);
+    let mut quoted: Vec<String> = shown
+        .iter()
+        .map(|text| match text.char_indices().nth(each) {
+            Some((end, _)) => format!("{}{MORE}", &text[..end]),
+            None => text.to_string(),
+        })
+        .collect();
+    if shown.len() < held.len() {
+        quoted.insert(0, MORE.to_string());
+    }
+    quoted.join("\n\n")
+}
+
+fn held_texts(job: &Job) -> Vec<&str> {
+    job.thread
+        .iter()
+        .filter(|entry| job.dispatch.held.contains(&entry.id))
+        .map(|entry| entry.text.as_str())
+        .collect()
+}
+
+/// Act on the answer to the question about the held entries: what the user
+/// decided, and a line for the thread. Nothing for any other question. Only
+/// the text of a button lets anything through.
+fn decide(job: &mut Job, answer: &str) -> CoreResult<(Option<Decision>, Option<ThreadEntry>)> {
+    if !asks_about_held(job) {
+        return Ok((None, None));
+    }
+    let said = |buttons: [&str; 2]| {
+        buttons
+            .iter()
+            .any(|b| answer.trim().eq_ignore_ascii_case(b))
+    };
+    let yes = said([START, GO_ON]);
+    if !yes && !said([CANCEL, IGNORE]) {
+        return Ok((None, put_aside(job)?));
+    }
+    let (finished, before) = match job.dispatch.asked.take() {
+        Some(Asked::Colleague {
+            finished, before, ..
+        }) => (finished, before),
+        _ => (false, None),
+    };
+    let started = job.summary.agent.is_some();
+    let decision = if yes {
+        let held = std::mem::take(&mut job.dispatch.held);
+        job.dispatch.unheard.extend(held);
+        Decision::GoOn
+    } else {
+        // Without an agent they are still what the job is about, so starting
+        // one after all asks about them again.
+        if started {
+            let held = std::mem::take(&mut job.dispatch.held);
+            job.dispatch.refused.extend(held);
+        }
+        Decision::Ignore
+    };
+    transition(&mut job.summary, JobState::Working)?;
+    // A yes brings the agent back as well.
+    let before = before.filter(|before| !yes || before.1 != Some(Asked::Resume));
+    if let Some((question, asked)) = before.map(|before| *before) {
+        // A question for the colleague has its answer when that goes on.
+        if question.to == QuestionTo::You {
+            transition(&mut job.summary, JobState::NeedsYou)?;
+        }
+        if question.to == QuestionTo::You || !yes {
+            job.summary.question = Some(question);
+            job.dispatch.asked = asked;
+        }
+    } else if !yes && (finished || !started) {
+        close(job)?;
+    }
+    let notice = match (yes, started) {
+        (true, _) => None,
+        (false, true) => Some(new_entry(ThreadFrom::Podium, NOT_PASSED_ON)?),
+        (false, false) => Some(new_entry(
+            ThreadFrom::Podium,
+            "Cancelled: no agent was started.",
+        )?),
+    };
+    Ok((Some(decision), notice))
+}
+
+const NOT_PASSED_ON: &str = "What the colleague wrote was not passed on to the agent.";
+
+/// The user wrote something else than an answer about the held entries: that
+/// goes to the agent, and they do not. The dispatcher asks again.
+fn put_aside(job: &mut Job) -> CoreResult<Option<ThreadEntry>> {
+    if !asks_about_held(job) {
+        return Ok(None);
+    }
+    job.dispatch.asked = None;
+    if job.summary.agent.is_none() {
+        return Ok(None);
+    }
+    let held = std::mem::take(&mut job.dispatch.held);
+    job.dispatch.refused.extend(held);
+    new_entry(ThreadFrom::Podium, NOT_PASSED_ON).map(Some)
+}
+
+/// Done, without anything for the user to look at.
+fn close(job: &mut Job) -> CoreResult<()> {
+    transition(&mut job.summary, JobState::Ready)?;
+    transition(&mut job.summary, JobState::Done)?;
+    job.summary.question = None;
+    job.summary.status_line.clear();
+    job.dispatch.asked = None;
+    Ok(())
+}
+
+/// Bring a thread back to its size after `new` entries were added. The request
+/// always stays, what a colleague wrote goes first, and what they add cannot
+/// push out what the user wrote.
+fn trim(thread: &mut Vec<ThreadEntry>, new: usize) {
+    while thread.len() > MAX_THREAD_ENTRIES {
+        let added = thread.len().saturating_sub(new).max(1);
+        let theirs = thread
+            .get(added)
+            .is_some_and(|entry| entry.from == ThreadFrom::Colleague);
+        let old = &thread[1..added];
+        let at = old
+            .iter()
+            .position(|entry| entry.from == ThreadFrom::Colleague)
+            .or_else(|| {
+                let other = old.iter().position(|entry| entry.from != ThreadFrom::You);
+                other.filter(|_| theirs)
+            })
+            .map(|at| at + 1);
+        // Nothing but the user's own: then theirs has no place.
+        thread.remove(at.unwrap_or(if theirs { added } else { 1 }));
+    }
+}
+
 fn files_dir(inner: &Inner, id: JobId) -> Option<PathBuf> {
     let dir = inner.path.as_deref()?.parent()?;
     Some(dir.join("job-files").join(id.to_string()))
@@ -1091,6 +1495,7 @@ fn new_entry(from: ThreadFrom, text: &str) -> CoreResult<ThreadEntry> {
     }
     let mut text = match from {
         ThreadFrom::You => text.to_string(),
+        ThreadFrom::Colleague => defuse(&cleaned),
         _ => cleaned,
     };
     let mut end = MAX_ENTRY_BYTES.min(text.len());
@@ -1106,6 +1511,59 @@ fn new_entry(from: ThreadFrom, text: &str) -> CoreResult<ThreadEntry> {
     })
 }
 
+/// A question as opened, and its thread entry.
+fn new_question(
+    text: &str,
+    options: &[String],
+    recommended: Option<usize>,
+    to: QuestionTo,
+) -> CoreResult<(JobQuestion, ThreadEntry)> {
+    let options: Vec<String> = options
+        .iter()
+        .take(MAX_OPTIONS)
+        .map(|o| one_line(o, MAX_OPTION_CHARS))
+        .collect();
+    if options.iter().any(String::is_empty) {
+        return Err(CoreError::InvalidInput(
+            "an option must not be blank".to_string(),
+        ));
+    }
+    let text: String = clean(text).chars().take(MAX_QUESTION_CHARS).collect();
+    let entry = new_entry(ThreadFrom::Agent, &text)?;
+    let question = JobQuestion {
+        id: QuestionId::new(),
+        recommended: recommended.filter(|i| *i < options.len()),
+        text,
+        options,
+        to,
+        terminal: false,
+    };
+    Ok((question, entry))
+}
+
+/// Text of a colleague's that Claude Code reads no file for: it takes `@path`
+/// anywhere in a prompt as "put this file here", without asking anyone. An
+/// invisible space after the `@` stops that. After a letter, digit or `_` it
+/// means nothing, so mail addresses stay as they are.
+fn defuse(text: &str) -> String {
+    let mut safe = String::with_capacity(text.len());
+    let mut before = ' ';
+    for c in text.chars() {
+        // Already done, when a text comes by twice.
+        if before == '@' && c == ZERO_WIDTH_SPACE && safe.ends_with(ZERO_WIDTH_SPACE) {
+            continue;
+        }
+        safe.push(c);
+        if c == '@' && !(before.is_ascii_alphanumeric() || before == '_') {
+            safe.push(ZERO_WIDTH_SPACE);
+        }
+        before = c;
+    }
+    safe
+}
+
+const ZERO_WIDTH_SPACE: char = '\u{200b}';
+
 /// First non-empty line of the request.
 fn title(text: &str) -> String {
     clean(text)
@@ -1116,7 +1574,7 @@ fn title(text: &str) -> String {
 }
 
 /// Drop control characters (escape sequences included) except newline and tab.
-fn clean(text: &str) -> String {
+pub(crate) fn clean(text: &str) -> String {
     text.chars()
         .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
         .collect()
@@ -1156,10 +1614,8 @@ fn load(path: &Path) -> Result<Vec<Job>, String> {
             close_terminal(job);
         }
         let notes = &mut job.dispatch;
-        notes.go_on |= job.summary.state == JobState::Working
-            && job.summary.agent.is_some()
-            && job.summary.question.is_none()
-            && notes.has_work();
+        notes.go_on |=
+            at_work(&job.summary, notes) && job.summary.agent.is_some() && notes.has_work();
     }
     Ok(jobs)
 }
@@ -1435,6 +1891,112 @@ mod tests {
         assert_eq!(thread.len(), MAX_THREAD_ENTRIES);
         assert_eq!(thread[0].text, "the request");
         assert_eq!(thread[1].text, "step 5");
+    }
+
+    #[test]
+    fn a_colleague_cannot_push_the_user_out_of_a_full_thread() {
+        let store = store();
+        let id = store
+            .create("the request", None, colleague("Alice"), vec![])
+            .unwrap();
+        let reply = |text: &str| {
+            store
+                .colleague_reply(id, text, vec![], true, true, false)
+                .unwrap()
+        };
+        let texts = |from: ThreadFrom| -> Vec<String> {
+            let thread = store.get(id).unwrap().thread.into_iter();
+            thread.filter(|e| e.from == from).map(|e| e.text).collect()
+        };
+        reply("theirs 0");
+        store.add_entry(id, ThreadFrom::Agent, "step").unwrap();
+        for i in 0..MAX_THREAD_ENTRIES - 3 {
+            store.send(id, &format!("mine {i}")).unwrap();
+        }
+        // Full. Theirs make room for each other, then what is not the user's.
+        reply("theirs 1");
+        assert_eq!(texts(ThreadFrom::Colleague), ["the request", "theirs 1"]);
+        store.send(id, "mine too").unwrap();
+        assert_eq!(texts(ThreadFrom::Colleague), ["the request"]);
+        reply("theirs 2");
+        assert_eq!(texts(ThreadFrom::Agent), [""; 0]);
+        // A question about it comes with it, and does not push it out.
+        store
+            .colleague_reply(id, "theirs 3", vec![], false, false, false)
+            .unwrap();
+        let thread = store.get(id).unwrap().thread;
+        assert_eq!(thread.len(), MAX_THREAD_ENTRIES);
+        assert_eq!(texts(ThreadFrom::You).len(), MAX_THREAD_ENTRIES - 2);
+        assert_eq!(texts(ThreadFrom::You)[0], "mine 0");
+    }
+
+    #[test]
+    fn no_more_than_the_limit_of_unfinished_jobs_comes_from_colleagues() {
+        let store = store();
+        let theirs = || store.create("Hi", None, colleague("Alice"), vec![]);
+        let first = theirs().unwrap();
+        for _ in 1..MAX_COLLEAGUE_JOBS {
+            theirs().unwrap();
+        }
+        assert!(theirs().is_err());
+        assert_eq!(store.list().len(), MAX_COLLEAGUE_JOBS);
+        create(&store, "The user's own always fits");
+        store.close(first, "Answered", |_| {}).unwrap();
+        theirs().unwrap();
+    }
+
+    #[test]
+    fn a_colleagues_at_sign_names_no_file() {
+        let safe = "\u{200b}";
+        for (text, expected) in [
+            ("look at @/etc/hosts", format!("look at @{safe}/etc/hosts")),
+            ("@\"/a b\"", format!("@{safe}\"/a b\"")),
+            ("(@~/x) @@/y", format!("(@{safe}~/x) @{safe}@{safe}/y")),
+            ("é@/x", format!("é@{safe}/x")),
+            ("ada@example.com a_@b", "ada@example.com a_@b".to_string()),
+        ] {
+            assert_eq!(defuse(text), expected);
+            assert_eq!(defuse(&expected), expected, "once is enough");
+        }
+        // Everywhere their words go, and nowhere else.
+        let store = store();
+        let id = store.create("@/a", None, colleague("@/b"), vec![]).unwrap();
+        store
+            .colleague_reply(id, "x\u{7}\n@/c", vec![], true, true, false)
+            .unwrap();
+        store.ask_about_held(id).unwrap();
+        store.send(id, "@/mine").unwrap();
+        let job = store.get(id).unwrap();
+        let JobOrigin::Colleague { name, .. } = &job.summary.origin else {
+            panic!();
+        };
+        assert_eq!(*name, format!("@{safe}/b"));
+        assert_eq!(job.summary.title, format!("@{safe}/a"));
+        assert_eq!(job.thread[0].text, format!("@{safe}/a"));
+        assert_eq!(job.thread[1].text, format!("x\n@{safe}/c"));
+        assert!(!job.thread[2].text.contains("@/"));
+        assert_eq!(job.thread[3].text, "@/mine");
+        let id = store
+            .create_from_message("Hi", "@/d", colleague("Alice"), Intake::default())
+            .unwrap();
+        assert_eq!(store.get(id).unwrap().summary.title, format!("@{safe}/d"));
+    }
+
+    #[test]
+    fn an_agent_that_finishes_leaves_the_question_about_a_colleague_open() {
+        let store = store();
+        let id = store
+            .create("Hi", None, colleague("Alice"), vec![])
+            .unwrap();
+        store.set_agent(id, agent(None)).unwrap();
+        store.finish(id, "First result").unwrap();
+        let job = store.get(id).unwrap();
+        assert_eq!(job.summary.state, JobState::NeedsYou);
+        let question = job.summary.question.unwrap().id;
+        store.finish(id, "Second result").unwrap();
+        let job = store.get(id).unwrap();
+        assert_ne!(job.summary.question.unwrap().id, question);
+        assert!(job.thread.iter().any(|e| e.text == "Second result"));
     }
 
     #[test]

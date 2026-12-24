@@ -646,13 +646,13 @@ mod tests {
     }
 
     #[test]
-    fn assistant_polling_defaults_to_ten_minutes_and_persists() {
+    fn assistant_polling_defaults_to_five_minutes_and_persists() {
         let defaults = AgentSettings::default().assistant;
-        assert_eq!(defaults.poll_interval_minutes, 10);
+        assert_eq!(defaults.poll_interval_minutes, 5);
         // A legacy file without the fields loads as those same defaults —
         // an existing install keeps its interval, not a silent 0-minute off.
         let legacy: AgentSettings = serde_json::from_str(r#"{"mergeMode":"merge"}"#).unwrap();
-        assert_eq!(legacy.assistant.poll_interval_minutes, 10);
+        assert_eq!(legacy.assistant.poll_interval_minutes, 5);
 
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("agents.json");

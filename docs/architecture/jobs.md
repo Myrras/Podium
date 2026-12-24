@@ -293,6 +293,80 @@ on every call.
 `live_office` tries it on a real Claude Code session, run by hand:
 `cargo test -p podium-core --lib live_office -- --ignored --nocapture`.
 
+## Intake
+
+`orchestrator/intake.rs` puts what the
+[routine check](assistant-memory-and-proactivity.md#external-sweep) found in
+Slack and Teams on jobs. The words come from strangers, by way of a model that
+read them, so everything here is decided in code from the ids it copied.
+
+**Which job.** One thread is one job. The key is source + conversation + thread,
+compared exactly; without threads (direct and group chats) the thread is the
+conversation. There a message joins the job up to 24 hours after its last
+update, a later one starts a new job. The short line the check gives is the
+title, and the router does not replace it. Messages of one person in a row
+become one entry.
+
+**Who said it.** The first sender is the asker (`Intake.asker`, their id). Text
+of anyone else in the thread starts with "From <name>, someone else in this
+conversation:", also when they use the asker's name. `Orchestrator::is_trusted`
+(source, sender id) says who is trusted: nobody yet.
+
+**Once.** `Intake.heard` keeps the id, time and sender of each message, written
+in the same change as its text. A message is known by its id, or by its sender
+and the second it was sent, in any job of that conversation: a time in another
+format or another thread id from the model does not bring it back.
+
+**A colleague's text waits for the user** (`DispatchNotes.held`) unless they are
+trusted or it is a follow-up for an agent that is running on an unfinished job:
+
+| Job | Question | Yes | No |
+| --- | -------- | --- | -- |
+| no agent, not finished | `Start` / `Cancel` | to the dispatcher | `done` |
+| finished | `Go on` / `Ignore` | the same agent, else the dispatcher | `done` |
+| agent not running | `Go on` / `Ignore` | the agent comes back | as it was |
+
+- The question quotes everything that is held, and says "… (more in the thread)"
+  where it was cut. New text means a new question, so a click on the old one is
+  refused. The answer is settled in `JobStore::answer`, in one write.
+- Only the text of a button, as the answer to that question, lets it through.
+  Anything else the user writes goes to the agent without it, and the thread
+  says so; without an agent the question comes again.
+- What the user refused moves to `DispatchNotes.refused`. **Anything that builds
+  a prompt from a thread must skip entries for which `DispatchNotes::withheld`
+  is true.**
+- A question of the agent's own that was open is put back afterwards.
+- An agent that finishes meanwhile leaves the question open.
+
+**Answered by the user.** A message that no longer waits closes its job as
+`done` with "You answered this yourself.", if no agent is on it. Not when the
+check failed or was partial (an entry was malformed, or it held 30 messages),
+when what was listed then is not listed now, or when the message is near the end
+of the 2 day window. If a later check does find it again, the job reopens; if the
+user reopened it, it is not closed a second time.
+
+**Defences at the boundary** (`jobs.rs`), for every text, name and title of a
+colleague:
+
+- Claude Code puts the file of an `@path` in the prompt by itself, without a
+  tool or a permission. `defuse` puts U+200B after every `@` that does not follow
+  a letter, digit or `_`. The router's message has `\u0040` for every `@`, also in
+  the user's own text.
+- A colleague's answer to `job_ask` is worded like a delivered message, so it
+  does not read as the user's.
+- 4000 characters per message, 30 new messages per check (the rest comes with the
+  next), 200 unfinished jobs from colleagues (above that a message makes no job;
+  one warning per check), 3 router calls at a time. A full thread loses the
+  colleague's oldest entries first, and they never push out the user's.
+- `JobThread` shows "(colleague)" behind a name that reads as "You", "Podium" or
+  another name in the thread.
+
+What code cannot see: a message can talk the checking model into another
+conversation id, sender id or text. Then it lands in the wrong thread, but still
+waits for the user's yes, with its text in the question. The exception is a
+follow-up for an agent at work, which gets it as a quote from a colleague, also
+from someone else in the thread than the asker.
+
 ## Seams
 
 Each is a file of its own, so the task that fills it in owns the whole file:
