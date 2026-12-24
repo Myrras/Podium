@@ -681,6 +681,33 @@ describe("jobs on the floor", () => {
     expect(roomOf("h2", getRooms())?.project).toBe(OFFICE);
   });
 
+  it("keeps the desk of a Front office agent that ended and came back", () => {
+    const seats = () => getRooms()[1].desks.map((d) => d.job?.id);
+    const agents = () => getRooms()[1].desks.map((d) => d.process?.id);
+    setJobs(
+      job({ id: "b1", project: undefined, agent: agentOf("h1") }),
+      job({ id: "b2", project: undefined, agent: agentOf("h2") }),
+    );
+    useAssistantStore.setState({ subagents: [helper("h1"), helper("h2")] });
+    const before = seats();
+    // Ended: still listed for a while.
+    const ended = {
+      ...(helper("h1") as object),
+      phase: "done",
+      status: { state: "exited", code: 0, at: "x", stopped: true },
+    } as never;
+    useAssistantStore.setState({ subagents: [ended, helper("h2")] });
+    expect(agents()).toContain("h1");
+    // Back: a new process, at the end of the list.
+    useAssistantStore.setState({ subagents: [helper("h2"), helper("h3")] });
+    setJobs(
+      job({ id: "b1", project: undefined, agent: agentOf("h3") }),
+      job({ id: "b2", project: undefined, agent: agentOf("h2") }),
+    );
+    expect(agents().sort()).toEqual(["h2", "h3"]);
+    expect(seats()).toEqual(before);
+  });
+
   it("never moves a project's room for the Front office", () => {
     useLayoutStore.setState({
       floorPositions: { "/fake/p1": [0, 0], [OFFICE.root]: [40, 40] },

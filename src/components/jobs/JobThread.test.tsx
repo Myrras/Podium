@@ -8,7 +8,9 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("../TerminalView", () => ({
-  TerminalView: () => <div data-testid="terminal-view" />,
+  TerminalView: ({ processId }: { processId: string }) => (
+    <div data-testid="terminal-view">{processId}</div>
+  ),
 }));
 
 vi.mock("../../lib/terminalRegistry", () => ({ focusTerminal: vi.fn() }));
@@ -17,6 +19,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 import type { JobSummary, ThreadEntry } from "../../ipc/jobs";
+import type { SubagentInfo } from "../../ipc/types";
 import { useAssistantStore } from "../../state/assistantStore";
 import { useJobStore } from "../../state/jobStore";
 import { useProcessStore } from "../../state/processStore";
@@ -189,6 +192,23 @@ describe("JobThread", () => {
     expect(screen.getByText("The agent is not running.")).toBeInTheDocument();
   });
 
+  const subagent = (over: Partial<SubagentInfo>): SubagentInfo => ({
+    id: "sub-1",
+    name: "Ada",
+    kind: "full",
+    task: "Sort the sample notes",
+    phase: "running",
+    status: { state: "running", pid: 1, since: "2024-04-03T12:00:00Z" },
+    createdAt: "2024-04-03T12:00:00Z",
+    startedAt: "2024-04-03T12:00:00Z",
+    endedAt: null,
+    expiresAt: null,
+    result: null,
+    error: null,
+    question: null,
+    ...over,
+  });
+
   it.each([
     ["2024-04-03T12:00:00Z", true],
     [null, false], // queued: no terminal yet
@@ -198,25 +218,7 @@ describe("JobThread", () => {
       seed({ agent: { name: "Ada", processId: "sub-1" } });
       useAssistantStore.setState({
         subagents: [
-          {
-            id: "sub-1",
-            name: "Ada",
-            kind: "full",
-            task: "Sort the sample notes",
-            phase: startedAt ? "running" : "queued",
-            status: {
-              state: "running",
-              pid: 1,
-              since: "2024-04-03T12:00:00Z",
-            },
-            createdAt: "2024-04-03T12:00:00Z",
-            startedAt,
-            endedAt: null,
-            expiresAt: null,
-            result: null,
-            error: null,
-            question: null,
-          },
+          subagent({ startedAt, phase: startedAt ? "running" : "queued" }),
         ],
       });
       await open({ defaultTab: "terminal" });
@@ -224,6 +226,31 @@ describe("JobThread", () => {
       expect(!!screen.queryByText("The agent is not running.")).toBe(!shown);
     },
   );
+
+  it("keeps the terminal of a sub-agent that ended, and follows it when it is back", async () => {
+    seed({ agent: { name: "Ada", processId: "sub-1" } });
+    const ended = subagent({
+      phase: "done",
+      status: {
+        state: "exited",
+        code: 0,
+        crashed: false,
+        at: "2024-04-03T12:05:00Z",
+        stopped: true,
+      },
+      endedAt: "2024-04-03T12:05:00Z",
+    });
+    useAssistantStore.setState({ subagents: [ended] });
+    await open({ defaultTab: "terminal" });
+    expect(screen.getByTestId("terminal-view")).toHaveTextContent("sub-1");
+    const back = subagent({ id: "sub-2" });
+    act(() => useAssistantStore.setState({ subagents: [ended, back] }));
+    act(() => {
+      seed({ agent: { name: "Ada", processId: "sub-2" } });
+    });
+    act(() => useAssistantStore.setState({ subagents: [back] }));
+    expect(screen.getByTestId("terminal-view")).toHaveTextContent("sub-2");
+  });
 
   it("says when the job is gone", async () => {
     const onClose = vi.fn();

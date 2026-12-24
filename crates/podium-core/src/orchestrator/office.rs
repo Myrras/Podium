@@ -775,10 +775,10 @@ mod tests {
 
             let back = rig.resume(id).await.map_err(|e| e.to_string())?;
             let again = "Which colour did I choose? Hand in a new result with job_done: that \
-                 colour, then the word again.";
+                 colour, followed by the code word SAMPLE.";
             let sent = rig.orch.deliver(back, crate::jobs::ThreadFrom::You, again);
             println!("delivery: {:?}", sent.await);
-            let result = rig.see(back, "a second result", ready("again")).await?;
+            let result = rig.see(back, "a second result", ready("sample")).await?;
             println!("result: {result}");
             assert!(result.contains("blue"), "it knows its session: {result}");
             let now = rig.summary(id).agent.unwrap();
