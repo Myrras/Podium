@@ -91,6 +91,11 @@
   gap: var(--sp-1);
 }
 
+/* Action buttons beside a title never shrink: the title truncates instead. */
+.title + .slot:has(> button) {
+  flex: 1 0 auto;
+}
+
 /* Header buttons are quiet icon squares. */
 .header button {
   width: 24px;

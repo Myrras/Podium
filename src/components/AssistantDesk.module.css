@@ -88,11 +88,15 @@
   min-width: 0;
   margin-left: var(--sp-1);
   align-self: center;
+  overflow: hidden;
 }
 
 .line {
   color: var(--text-muted);
   font-size: var(--fs-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .desk[data-state="waiting"] .line {

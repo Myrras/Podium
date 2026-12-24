@@ -75,7 +75,11 @@ function ChatPopover({
       title={
         <>
           Assistant
-          <span className={styles.line} data-state={state}>
+          <span
+            className={styles.line}
+            data-state={state}
+            title={deskLine(state, helpers)}
+          >
             {deskLine(state, helpers)}
           </span>
         </>
