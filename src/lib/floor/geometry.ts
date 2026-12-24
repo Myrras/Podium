@@ -50,6 +50,99 @@ export function roomSize(deskCount: number, fixtures: WallFixture[]): Size {
   };
 }
 
+/** Where the desk at `index` stands in a room this wide (Room's flex-wrap desk grid). */
+export function deskSpot(roomW: number, index: number) {
+  const cols = Math.max(1, Math.floor((roomW - 2 - 16 + 8) / (DESK_W + 8)));
+  return {
+    x: 1 + 8 + (index % cols) * (DESK_W + 8),
+    y: 1 + WALL_H + 8 + Math.floor(index / cols) * (DESK_H + ROW_GAP),
+  };
+}
+
+// Desk.module.css, from the desk's corner: the pad is 76 px wide at (38, 8),
+// and its mark sticks out 6 px at the top right.
+const PAD = { left: 38, right: 114, middle: 46, bottom: 84 };
+/** The "?" mark, at the size it has at BUBBLE_Z (it grows to the bottom left). */
+const MARK = { x: 94, y: 2, w: 26, h: 26 };
+/** Below this zoom a question bubble is too small to read. */
+export const BUBBLE_Z = 0.7;
+/** Room left between a bubble and the room's edge or another desk's mark. */
+const CLEAR = 6;
+/** Room for the bubble's tail. */
+const TAIL = 10;
+
+export interface BubbleSpot extends Rect {
+  side: "above" | "right" | "left" | "below";
+}
+
+export const bubbleMaxW = (roomW: number) => Math.min(280, roomW - 2 * CLEAR);
+
+export const markRect = (roomW: number, index: number): Rect => {
+  const { x, y } = deskSpot(roomW, index);
+  return { ...MARK, x: x + MARK.x, y: y + MARK.y };
+};
+
+/**
+ * Where the question bubble of the desk at `index` hangs, in room px: above
+ * the desk, else beside or below it, whichever holds `size` first. It never
+ * covers a desk in `marks` ("?" marks) and stays between the room's sides, its
+ * floor and the free strip above it, so bubbles of two rooms cannot meet
+ * either. With too little room everywhere it is cut to the largest spot, and scrolls.
+ */
+export function bubbleSpot(
+  room: Size,
+  index: number,
+  marks: number[],
+  size: Size,
+): BubbleSpot {
+  const desk = deskSpot(room.w, index);
+  const { w } = size;
+  const taken = [...marks, index].map((i) => markRect(room.w, i));
+  /** The free stretch around `at`, for a bubble at `x`. */
+  const free = (x: number, at: number): [number, number] => {
+    const over = taken.filter(
+      (m) => m.x < x + w + CLEAR && x < m.x + m.w + CLEAR,
+    );
+    return [
+      Math.max(
+        -GRID,
+        ...over.filter((m) => m.y < at).map((m) => m.y + m.h + CLEAR),
+      ),
+      Math.min(
+        room.h - CLEAR,
+        ...over.filter((m) => m.y >= at).map((m) => m.y - CLEAR),
+      ),
+    ];
+  };
+  const centred = Math.max(
+    CLEAR,
+    Math.min(room.w - CLEAR - w, desk.x + DESK_W / 2 - w / 2),
+  );
+  const spots: BubbleSpot[] = [];
+  const add = (side: BubbleSpot["side"], x: number, lo: number, hi: number) => {
+    const h = Math.min(size.h, hi - lo);
+    const y =
+      side === "above"
+        ? hi - h
+        : side === "below"
+          ? lo
+          : Math.max(lo, Math.min(hi - h, desk.y + PAD.middle - h / 2));
+    spots.push({ side, x, y, w, h });
+  };
+  add("above", centred, free(centred, desk.y)[0], desk.y);
+  const right = desk.x + MARK.x + MARK.w + TAIL;
+  const left = desk.x + PAD.left - TAIL - w;
+  if (right + w <= room.w - CLEAR)
+    add("right", right, ...free(right, desk.y + PAD.middle));
+  if (left >= CLEAR) add("left", left, ...free(left, desk.y + PAD.middle));
+  const under = desk.y + PAD.bottom + TAIL;
+  add("below", centred, under, free(centred, under)[1]);
+  return (
+    spots.find((s) => s.h >= size.h) ??
+    spots.reduce((best, s) => (s.h > best.h ? s : best))
+  );
+}
+
 export function snap(xy: [number, number]): [number, number] {
   return [Math.round(xy[0] / GRID) * GRID, Math.round(xy[1] / GRID) * GRID];
 }
@@ -66,7 +159,14 @@ export function hits(rect: Rect, others: Rect[]): boolean {
 }
 
 export function layoutRooms(
-  rooms: { key: string; size: Size; hasDesks: boolean; grown?: boolean }[],
+  rooms: {
+    key: string;
+    size: Size;
+    hasDesks: boolean;
+    grown?: boolean;
+    /** Takes what the other rooms leave, and never moves one. */
+    yields?: boolean;
+  }[],
   saved: Record<string, [number, number]>,
 ): Record<string, [number, number]> {
   const out: Record<string, [number, number]> = {};
@@ -76,11 +176,15 @@ export function layoutRooms(
     placed.push({ x, y, ...size });
   };
   // Rooms with a valid saved spot start there, then push each other apart.
-  const pushed = rooms.flatMap((room) => {
-    const s = saved[room.key];
+  const savedRect = ({ key, size }: { key: string; size: Size }) => {
+    const s = saved[key];
     return Array.isArray(s) && s.length === 2 && s.every(Number.isFinite)
-      ? [{ room, rect: { x: s[0], y: s[1], ...room.size } }]
-      : [];
+      ? { x: s[0], y: s[1], ...size }
+      : null;
+  };
+  const pushed = rooms.flatMap((room) => {
+    const rect = room.yields ? null : savedRect(room);
+    return rect ? [{ room, rect }] : [];
   });
   // Every move goes only right or down, so this ends; the cap bounds big piles.
   for (let round = 0; round < PUSH_ROUNDS; round++) {
@@ -112,10 +216,18 @@ export function layoutRooms(
     if (!hits(rect, placed)) put(room.size, rect.x, rect.y, room.key);
   // Array.sort is stable: rooms with desks first, input order otherwise.
   const ordered = [...rooms].sort(
-    (a, b) => Number(b.hasDesks) - Number(a.hasDesks),
+    (a, b) =>
+      Number(a.yields ?? false) - Number(b.yields ?? false) ||
+      Number(b.hasDesks) - Number(a.hasDesks),
   );
-  for (const { key, size } of ordered) {
+  for (const room of ordered) {
+    const { key, size } = room;
     if (key in out) continue;
+    const kept = room.yields ? savedRect(room) : null;
+    if (kept && !hits(kept, placed)) {
+      put(size, kept.x, kept.y, key);
+      continue;
+    }
     // Terminates: past the lowest placed room, row y is always free. A room wider than the
     // world still gets x = 0 (shortcut: no horizontal wrap for it).
     search: for (let y = 0; ; y += GRID) {

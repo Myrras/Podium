@@ -39,3 +39,26 @@
 .desks > * {
   width: var(--desk-w);
 }
+
+.desk {
+  animation: appear var(--dur-3) var(--ease-out);
+}
+
+/* From the room's border box; the class of a finished job's desk. */
+.leaving {
+  position: absolute;
+  opacity: 0;
+  animation: leave var(--dur-3) var(--ease-out);
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes leave {
+  from {
+    opacity: 1;
+  }
+}

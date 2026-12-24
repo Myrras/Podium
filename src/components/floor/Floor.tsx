@@ -23,6 +23,7 @@ import { FloorWaypoints } from "./FloorWaypoints";
 import { FrontDesk } from "./FrontDesk";
 import { FrontDeskPopovers } from "./FrontDeskPopovers";
 import { FocusBeacons } from "./FocusBeacons";
+import { JobModal } from "./JobModal";
 import styles from "./Floor.module.css";
 
 export function Floor() {
@@ -90,6 +91,7 @@ export function Floor() {
       <FloorPopovers />
       <FrontDeskPopovers />
       <FloorTerminalModal />
+      <JobModal />
       <FloorBoardModal />
       <FloorAgentModals />
     </>

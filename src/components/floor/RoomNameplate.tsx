@@ -5,7 +5,7 @@ import { jumpTo } from "../../lib/floor/camera";
 import { GRID, hits, snap } from "../../lib/floor/geometry";
 import { getRooms } from "../../lib/floor/rooms";
 import { startAgentIn } from "../../lib/floor/startAgent";
-import type { Rect, RoomModel } from "../../lib/floor/types";
+import { OFFICE, type Rect, type RoomModel } from "../../lib/floor/types";
 import { newTerminal } from "../../lib/terminals";
 import { useFloorStore } from "../../state/floorStore";
 import { useLayoutStore } from "../../state/layoutStore";
@@ -146,14 +146,16 @@ export function RoomNameplate({ room }: { room: RoomModel }) {
           ! {room.crashed}
         </span>
       )}
-      <button
-        type="button"
-        className={styles.btn}
-        aria-label="New agent"
-        onClick={(e) => startAgentIn(project, e)}
-      >
-        +
-      </button>
+      {project !== OFFICE && (
+        <button
+          type="button"
+          className={styles.btn}
+          aria-label="New agent"
+          onClick={(e) => startAgentIn(project, e)}
+        >
+          +
+        </button>
+      )}
       {project.sections.issues && (
         <button
           type="button"
@@ -200,19 +202,23 @@ export function RoomNameplate({ room }: { room: RoomModel }) {
           <WorktreeIcon />
         </button>
       )}
-      <button
-        type="button"
-        className={styles.btn}
-        aria-label="Project menu"
-        data-fixture={`${project.id}:menu`}
-        onClick={() =>
-          useFloorStore
-            .getState()
-            .openPopover({ projectId: project.id, kind: "menu", itemId: null })
-        }
-      >
-        ⋯
-      </button>
+      {project !== OFFICE && (
+        <button
+          type="button"
+          className={styles.btn}
+          aria-label="Project menu"
+          data-fixture={`${project.id}:menu`}
+          onClick={() =>
+            useFloorStore.getState().openPopover({
+              projectId: project.id,
+              kind: "menu",
+              itemId: null,
+            })
+          }
+        >
+          ⋯
+        </button>
+      )}
     </div>
   );
 }

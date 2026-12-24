@@ -1,8 +1,14 @@
 import { useEffect, useRef } from "react";
-import type { HTMLAttributes, ReactElement } from "react";
+import type { HTMLAttributes, ReactElement, ReactNode } from "react";
 import { CrosshairIcon } from "../icons";
+import type { JobSummary } from "../../ipc/jobs";
 import type { ProcessInfo } from "../../ipc/types";
-import { deskState, overlayOf } from "../../lib/floor/rooms";
+import {
+  askerOf,
+  deskState,
+  jobDeskState,
+  overlayOf,
+} from "../../lib/floor/rooms";
 import { formatSince, pillState } from "../../lib/processStatus";
 import { useProcessActivity } from "../../lib/useAgentActivity";
 import { followCamera } from "../../lib/floor/follow";
@@ -12,8 +18,9 @@ import { useFloorStore } from "../../state/floorStore";
 import { useAssistantStore } from "../../state/assistantStore";
 import { useProcessStore } from "../../state/processStore";
 import { DESK_H } from "../../lib/floor/geometry";
-import { openProcess, processMenu } from "../../lib/floor/menus";
+import { jobMenu, openProcess, processMenu } from "../../lib/floor/menus";
 import { Bot, MiniBot, Monitor, TerminalDeskArt } from "./Bot";
+import { Asker } from "./JobDesk";
 import styles from "./Desk.module.css";
 
 const MAX = 3;
@@ -42,15 +49,23 @@ function Row({
   );
 }
 
-/** `variant`: the agent's bot design, from `RoomModel.variants`; `drag`: the room's drag-to-reorder handlers. */
+/**
+ * `variant`: the agent's bot design, from `RoomModel.variants`; `drag`: the
+ * room's drag-to-reorder handlers; `children`: the question of its job.
+ */
 export function Desk({
   process,
+  job = null,
   variant = 0,
   drag,
+  children,
 }: {
   process: ProcessInfo;
+  /** What the agent works on; without one the desk shows the agent itself. */
+  job?: JobSummary | null;
   variant?: number;
   drag?: HTMLAttributes<HTMLButtonElement>;
+  children?: ReactNode;
 }) {
   const act = useProcessActivity(process.id);
   const active = useProcessStore((s) => s.activeProcessId === process.id);
@@ -61,19 +76,21 @@ export function Desk({
   const now = useNow(act.sinceMs, 15_000);
 
   const terminal = process.kind.kind === "terminal";
-  const parked = overlay === "parked";
+  const parked = overlay === "parked" && job?.state !== "needsYou";
   // A parked agent shows the asleep bot, whatever it is really doing.
-  const state = parked ? "idle" : deskState(process, act);
+  const state = parked ? "idle" : jobDeskState(job, deskState(process, act));
   // The live state is the truth: review shows only when nothing needs you or crashed.
   const review =
-    overlay === "review" && state !== "needs" && state !== "crashed";
+    (job ? job.state === "ready" : overlay === "review") &&
+    state !== "needs" &&
+    state !== "crashed";
   const shown = parked ? "parked" : review ? "review" : null;
   const ps = pillState(process.status, process.kind.kind, act);
   const stopped =
     terminal && (ps === "exited" || ps === "crashed" || ps === "notStarted");
   const menu = useContextMenu(followCamera);
   const since = formatSince(act.sinceMs, now);
-  const label = terminal
+  const word = terminal
     ? stopped
       ? "stopped"
       : "terminal"
@@ -84,6 +101,14 @@ export function Desk({
         : state === "ended" || state === "crashed"
           ? state
           : `${state === "needs" ? "waiting" : state}${since ? ` ${since}` : ""}`;
+  const title = job?.title ?? process.name;
+  const asker = askerOf(job);
+  // What a gone agent said last is no longer so.
+  const gone = state === "ended" || state === "crashed";
+  const label = (!gone && job?.statusLine) || word;
+  const name = [title, word, asker && `for ${asker}`]
+    .filter(Boolean)
+    .join(", ");
   // Counts are 0 for Windows, WSL and Auggie agents: nothing to show.
   const working = !terminal && state === "working" && !parked;
 
@@ -93,11 +118,13 @@ export function Desk({
   const focused = useFloorStore((s) => s.focused.includes(process.id));
   const wrap = useRef<HTMLDivElement>(null);
   const toggle = () => useFloorStore.getState().toggleFocus(process.id);
-  const focusLabel = `${focused ? "Stop keeping" : "Keep"} ${process.name} in view`;
+  const focusLabel = `${focused ? "Stop keeping" : "Keep"} ${title} in view`;
+  // A sub-agent of the assistant is no process of the floor's focus list.
+  const keepable = !terminal && !process.subagent;
 
   // F toggles the hovered agent desk, else the focused one, never while typing.
   useEffect(() => {
-    if (terminal) return;
+    if (!keepable) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key.toLowerCase() !== "f" || e.metaKey || e.ctrlKey || e.altKey)
         return;
@@ -118,11 +145,11 @@ export function Desk({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [terminal, process.id]);
+  }, [keepable, process.id]);
 
-  const items = processMenu(process, act);
-  if (!terminal)
-    items.splice(1, 0, {
+  const items = job ? jobMenu(job, process, act) : processMenu(process, act);
+  if (keepable)
+    items.splice(job ? 2 : 1, 0, {
       label: focused ? "Stop keeping in view" : "Keep in view",
       onSelect: toggle,
     });
@@ -149,9 +176,13 @@ export function Desk({
             "--agent": process.color ?? "var(--text-faint)",
           } as React.CSSProperties
         }
-        aria-label={`${process.name}, ${label}`}
-        title={`${process.name}, ${label}`}
-        onClick={() => openProcess(process.id)}
+        aria-label={name}
+        title={label === word ? name : `${name}\n${label}`}
+        onClick={() =>
+          job
+            ? useFloorStore.getState().openJob(job.id)
+            : openProcess(process.id)
+        }
         onContextMenu={(e) => menu.open(e, items)}
         onMouseEnter={hover(process.id)}
         onMouseLeave={hover(null)}
@@ -178,7 +209,8 @@ export function Desk({
               variant={variant}
             />
           )}
-          {state === "idle" && !terminal && !parked && (
+          {asker && <Asker right={act.shells > 0} />}
+          {state === "idle" && !terminal && !parked && !review && (
             <span className={styles.zzz} aria-hidden="true">
               <i>z</i>
               <i>z</i>
@@ -201,7 +233,8 @@ export function Desk({
               ✓
             </span>
           )}
-          {state === "needs" && !terminal && (
+          {/* A question of its job brings its own mark: `children`. */}
+          {state === "needs" && !terminal && job?.question?.to !== "you" && (
             <span className={`${styles.mark} ${styles.ask}`} aria-hidden="true">
               ?
             </span>
@@ -230,10 +263,19 @@ export function Desk({
             )}
           />
         )}
-        <span className={styles.name}>{process.name}</span>
-        <span className={styles.label}>{label}</span>
+        <span
+          className={styles.name}
+          data-wrap={(!!job && act.subagents === 0) || undefined}
+        >
+          {title}
+        </span>
+        <span className={styles.label}>
+          {asker && `for ${asker}, `}
+          {label}
+        </span>
       </button>
-      {!terminal && (
+      {children}
+      {keepable && (
         <button
           type="button"
           className={styles.focus}

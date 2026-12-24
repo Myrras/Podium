@@ -5,7 +5,7 @@ import { type PillState, pillState } from "../../lib/processStatus";
 import { useProcessActivity } from "../../lib/useAgentActivity";
 import { followCamera } from "../../lib/floor/follow";
 import { useContextMenu } from "../../lib/useContextMenu";
-import type { RoomModel } from "../../lib/floor/types";
+import { OFFICE, type RoomModel } from "../../lib/floor/types";
 import { UNTRACKED_ACTIVITY } from "../../state/agentActivityStore";
 import { useFloorStore } from "../../state/floorStore";
 import { useScratchpadStore } from "../../state/scratchpadStore";
@@ -87,6 +87,9 @@ export function RoomWall({ room }: { room: RoomModel }) {
 
   return (
     <div className={styles.wall}>
+      {project === OFFICE && (
+        <span className={styles.sign}>Jobs without a project</span>
+      )}
       {project.sections.todos &&
         fixture(
           "todos",
