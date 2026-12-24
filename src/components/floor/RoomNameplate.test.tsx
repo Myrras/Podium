@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ProjectInfo } from "../../ipc/types";
-import type { RoomModel } from "../../lib/floor/types";
+import { OFFICE, type RoomModel } from "../../lib/floor/types";
 import { useFloorStore } from "../../state/floorStore";
 import { useLayoutStore } from "../../state/layoutStore";
 import { useWorktreeStore } from "../../state/worktreeStore";
@@ -33,6 +33,8 @@ const mk = (id: string, x: number, y: number): RoomModel => ({
     sections: { terminals: true },
   } as unknown as ProjectInfo,
   rect: { x, y, w: 400, h: 400 },
+  desks: [],
+  marks: [],
   agents: [],
   terminals: [],
   services: [],
@@ -264,5 +266,13 @@ describe("RoomNameplate", () => {
     rerender(<RoomNameplate room={mk("a", 360, 0)} />);
     fireEvent.keyDown(grip(), { key: "ArrowRight" });
     expect(useLayoutStore.getState().floorPositions["/r/a"]).toBeUndefined();
+  });
+
+  it("has no menu and no project actions in the Front office", () => {
+    render(<RoomNameplate room={{ ...a, project: OFFICE }} />);
+    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual([
+      "FOFront office",
+    ]);
+    expect(screen.getByLabelText("2 need you")).toBeTruthy();
   });
 });

@@ -192,6 +192,60 @@ layer. It is where jobs ([jobs.md](jobs.md)) start and come back.
   screen it is the edge (`edgeSpot`). At most 5 at once, none with reduced
   motion. `FLIGHT_MS` mirrors the CSS duration.
 
+## Jobs on the floor
+
+A desk is a job (see `jobs.md`). `RoomModel.desks` lists the room's desks in the
+order they stand: an agent with its job, an agent without one, or a job without
+a running agent. `RoomModel.agents` still holds every agent, also one whose desk
+is cleared.
+
+- **Which desk.** `deskGroups` (`rooms.ts`) pairs an agent with `jobOfProcess`.
+  Two gaps are bridged so a job never has two desks: an ended process the job
+  let go of but which is still listed, and a new agent that is announced before
+  its job knows it (matched on the name, which the dispatcher takes from the
+  job). A job of a closed project has no desk.
+- **Same place.** `seats` (memory) remembers a job's place and its bot's look by
+  job and process id, so an agent that starts or comes back sits down where the
+  job stood. A dragged order saves both ids. `Room` keys a desk by its job, so
+  `JobDesk` is swapped for `Desk` in the same slot.
+- **State.** `needsYou` counts as "needs" whatever the agent does (also over
+  Parked). `ready` shows the review mark. The label is the status line, except
+  when the agent is gone.
+- **Click.** A job opens its thread (`openJob` → `JobModal`), an agent without a
+  job its terminal. `JobModal` uses the terminal modal's card, with its own saved
+  size (`job`). Esc closes it, except from the terminal.
+- **Clearing.** A `done` job has no desk unless its thread is open
+  (`floorStore.jobId`). Its process keeps running. `Room` shows the desk that
+  left as an inert copy that fades out where it stood; a whole room that goes
+  (the Front office) does not fade.
+- **Front office** (`OFFICE` in `types.ts`): the room of jobs without a project,
+  only there while it has a desk. A `starting` job without an agent is left out,
+  since it may still get a project. Its agents are the assistant's sub-agents:
+  they are in `assistantStore.subagents`, not in `processStore`, so they come in
+  through `subagentProcess`, cannot be kept in view, and their terminal opens
+  with `openSubagentInWorkArea`. In `layoutRooms` it `yields`: it takes a free
+  spot and never pushes a room.
+- **Snapshots.** `jobs:changed` brings every job as a new object. `keepSame` hands
+  out the old one for a job that did not change, so only the rooms of changed
+  jobs re-render.
+
+### The question bubble
+
+`JobBubble` is the "?" mark (a button beside the desk button, so a press never
+drags the desk or opens the thread) plus the bubble around `JobQuestion`. `Room`
+opens one per room: the longest-waiting question, or the one whose mark was last
+hovered, focused or clicked. An open bubble stays while others come and go.
+Below `BUBBLE_Z` it closes, and the mark opens the thread.
+
+`bubbleSpot` (`geometry.ts`) places it: above the desk, else right, left or
+below, whichever fits first. It covers no "?" mark of the room
+(`RoomModel.marks`) and stays between the room's sides, its floor and one grid
+cell above it. Rooms are at least one cell apart, so bubbles of two rooms cannot
+meet either. A bubble that fits nowhere is cut to the largest spot and scrolls.
+It knows the desk's layout from `Desk.module.css` (pad and mark), which is why
+every desk starts at the top of its slot. The bubble may cover the wall and the
+names of other desks.
+
 ## Focus mode
 
 `floorStore.focused` lists the agents kept in view, in focus order;

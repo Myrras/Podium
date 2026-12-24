@@ -1,0 +1,5 @@
+/* The terminal modal's card, as wide as a thread reads well. */
+.card {
+  composes: card from "./FloorTerminalModal.module.css";
+  width: min(760px, 100vw - 64px);
+}

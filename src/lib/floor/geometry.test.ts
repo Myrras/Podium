@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  BUBBLE_Z,
   FIT_PAD,
   FIXTURE_W,
   type WallFixture,
@@ -7,14 +8,18 @@ import {
   ZOOM_MAX,
   ZOOM_MIN,
   bounds,
+  bubbleMaxW,
+  bubbleSpot,
   frame,
   hits,
   layoutRooms,
+  markRect,
   roomSize,
   snap,
   toScreen,
   zoomAt,
 } from "./geometry";
+import type { Rect } from "./types";
 
 const r = (x: number, y: number, w = 200, h = 120) => ({ x, y, w, h });
 
@@ -42,6 +47,81 @@ describe("roomSize", () => {
     }
     // Desks still win when they need more.
     expect(roomSize(4, three).w).toBe(680);
+  });
+});
+
+describe("bubbleSpot", () => {
+  const range = (n: number) => Array.from({ length: n }, (_, i) => i);
+  const overlap = (a: Rect, b: Rect) =>
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+  const down = <T extends Rect>(b: T, y: number): T => ({ ...b, y: b.y + y });
+
+  // One line and a button, two lines and a row of buttons, and the longest.
+  const sizes = [
+    { w: 150, h: 64 },
+    { w: 280, h: 90 },
+    { w: 280, h: 900 },
+  ];
+  const walls: WallFixture[][] = [[], ["todos", "scratchpads", "commands"]];
+  const cases = range(12).flatMap((i) =>
+    walls.flatMap((wall) => {
+      const room = roomSize(i + 1, wall);
+      const all = range(i + 1);
+      return [all, all.filter((d) => d % 2 === 0), all.slice(-1)].flatMap(
+        (marks) =>
+          sizes.map(({ w, h }) => ({
+            room,
+            marks,
+            size: { w: Math.min(w, bubbleMaxW(room.w)), h },
+          })),
+      );
+    }),
+  );
+
+  it("covers no mark and stays in its room, for 1 to 12 desks", () => {
+    for (const { room, marks, size } of cases)
+      for (const open of marks) {
+        const b = bubbleSpot(room, open, marks, size);
+        const at = JSON.stringify({ room, marks, size, open, b });
+        for (const m of marks)
+          expect(overlap(b, markRect(room.w, m)), at).toBe(false);
+        expect(b.x, at).toBeGreaterThanOrEqual(0);
+        expect(b.x + b.w, at).toBeLessThanOrEqual(room.w);
+        expect(b.y, at).toBeGreaterThanOrEqual(-40);
+        expect(b.y + b.h, at).toBeLessThanOrEqual(room.h);
+        // Only the longest is ever cut, and to something one can still use.
+        expect(b.h, at).toBeGreaterThanOrEqual(Math.min(size.h, 100));
+      }
+  });
+
+  it("never meets the bubble of the room below it", () => {
+    for (const { room, marks, size } of cases) {
+      const other = room.h + 40; // rooms are at least one cell apart
+      for (const a of marks)
+        for (const b of marks)
+          expect(
+            overlap(
+              bubbleSpot(room, a, marks, size),
+              down(bubbleSpot(room, b, marks, size), other),
+            ),
+          ).toBe(false);
+    }
+  });
+
+  it("hangs above its desk, else beside or below it", () => {
+    const room = roomSize(4, []);
+    const side = (h: number, marks: number[]) =>
+      bubbleSpot(room, 0, marks, { w: 280, h }).side;
+    expect(side(90, [0, 1, 2, 3])).toBe("above");
+    expect(side(135, [0, 1, 2, 3])).toBe("right");
+    expect(bubbleSpot(room, 3, [3], { w: 280, h: 200 }).side).toBe("left");
+    const small = roomSize(5, []);
+    expect(bubbleSpot(small, 1, [1], { w: 460, h: 160 }).side).toBe("below");
+  });
+
+  it("knows the marks at their largest", () => {
+    // Desk.module.css: 20 px, and never below 0.84 of that on screen.
+    expect(markRect(200, 0).w).toBeGreaterThanOrEqual((20 * 0.84) / BUBBLE_Z);
   });
 });
 
@@ -130,6 +210,20 @@ describe("layoutRooms", () => {
       a: [0, 40],
       b: [240, 0],
     });
+  });
+  it("lets a room that yields keep its spot only while it is free", () => {
+    const office = { key: "o", size: s, hasDesks: true, yields: true };
+    const a = { key: "a", size: s, hasDesks: false };
+    expect(layoutRooms([office, a], { a: [400, 0], o: [0, 0] }).o).toEqual([
+      0, 0,
+    ]);
+    // The other room keeps its own spot, also when only it is not saved.
+    const taken = layoutRooms([{ ...office, grown: true }, a], {
+      a: [40, 0],
+      o: [0, 0],
+    });
+    expect(taken).toEqual({ a: [40, 0], o: [280, 0] });
+    expect(layoutRooms([office, a], {})).toEqual({ a: [0, 0], o: [240, 0] });
   });
   it("first-fits rooms still overlapping after the push cap", () => {
     // 40 rooms on one spot need more than the 200 push rounds (checked by hand).
