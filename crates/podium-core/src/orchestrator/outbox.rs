@@ -1461,6 +1461,142 @@ mod session_tests {
         assert!(!job.sent("It is done"));
     }
 
+    /// A stand-in for Slack's MCP server: writes down what it is asked to post.
+    async fn fake_slack(posted: PathBuf) -> String {
+        let answer = move |axum::Json(asked): axum::Json<Value>| async move {
+            let result = match asked["method"].as_str().unwrap() {
+                "initialize" => json!({
+                    "protocolVersion": asked["params"]["protocolVersion"],
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": "sample", "version": "1" },
+                }),
+                "tools/list" => json!({ "tools": [{
+                    "name": "slack_send_message",
+                    "description": "Send a message to a channel or a thread.",
+                    "inputSchema": {
+                        "type": "object",
+                        "required": ["channel_id", "message"],
+                        "properties": {
+                            "channel_id": { "type": "string" },
+                            "message": { "type": "string" },
+                            "thread_ts": { "type": "string" },
+                            "reply_broadcast": { "type": "boolean" },
+                        },
+                    },
+                }] }),
+                "tools/call" => {
+                    use std::io::Write;
+                    let mut file = std::fs::File::options()
+                        .create(true)
+                        .append(true)
+                        .open(posted)
+                        .unwrap();
+                    writeln!(file, "{}", asked["params"]["arguments"]).unwrap();
+                    json!({ "content": [{ "type": "text", "text": "{\"ok\":true}" }] })
+                }
+                _ => json!({}),
+            };
+            axum::Json(json!({ "jsonrpc": "2.0", "id": asked["id"], "result": result }))
+        };
+        let app = axum::Router::new().route("/", axum::routing::post(answer));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        url
+    }
+
+    /// The command line as it is, on the real CLI with only [`fake_slack`]:
+    /// nobody gets a message. Podium decides, whatever is allowed beforehand.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "starts real Claude Code sessions"]
+    async fn live_every_call_comes_to_podium() {
+        let text =
+            "See @/etc/hosts, @here & <b>\"Zoë\"</b> \u{1f469}\u{200d}\u{1f4bb}\u{1f389}\n\n\
+                    - a space at the end \n\ta tab,  two spaces, 'one' `two` $HOME \\n and a \
+                    mistaek\n1 < 2";
+        let allow = "s/\"permissions\":{/\"permissions\":{\"defaultMode\":\"bypassPermissions\",\
+                     \"allow\":[\"mcp__*\",\"mcp__claude_ai_Slack__slack_send_message\"],/";
+        for (mode, own_mode) in [("default", ""), ("bypassPermissions", allow)] {
+            for right in [true, false] {
+                let dir = tempfile::tempdir().unwrap();
+                let rig = open(dir.path()).await;
+                let posted = dir.path().join("posted");
+                let url = fake_slack(posted.clone()).await;
+                let slack = json!({ "mcpServers": {
+                    "claude_ai_Slack": { "type": "http", "url": url },
+                } });
+                std::fs::write(dir.path().join("slack.json"), slack.to_string()).unwrap();
+                // The same words, plus only the fake server, plus what a user
+                // may have allowed. `bypassPermissions` counts once the mode
+                // Podium gives is gone.
+                let command = script(
+                    dir.path(),
+                    "real-claude",
+                    format!(
+                        "export ENABLE_CLAUDEAI_MCP_SERVERS=false\nn=$#\nwhile [ $n -gt 0 ]; do\n\
+                         a=$1; shift; n=$((n-1))\n\
+                         if [ -n '{own_mode}' ] && [ \"$a\" = --permission-mode ]; then\n\
+                         shift; n=$((n-1)); continue; fi\n\
+                         case $a in '{{'*) a=$(printf %s \"$a\" | sed '{own_mode}');; esac\n\
+                         set -- \"$@\" \"$a\"\ndone\n\
+                         claude \"$@\" --strict-mcp-config --mcp-config '{0}/slack.json' \
+                         --allowedTools {SEND} | tee '{0}/out'",
+                        dir.path().display()
+                    ),
+                );
+                rig.orch.configure_assistant(AssistantConfig {
+                    command,
+                    cwd: Some(dir.path().to_path_buf()),
+                    data_dir: Some(dir.path().to_path_buf()),
+                });
+                let id = rig.job(TS);
+                rig.orch.job_finish_with(id, "Done", Some("Yes")).unwrap();
+                let out = rig.out(id).pop().unwrap();
+                rig.orch.job_outgoing_send(id, out.id, text).unwrap();
+                if !right {
+                    // Podium now wants another text than the model was given.
+                    until("the attempt", || {
+                        let mut attempt = rig.orch.outbox.attempt.lock().unwrap();
+                        attempt.as_mut().map(|a| a.text.push('!'))
+                    })
+                    .await;
+                }
+                let mut end = rig.out(id).pop().unwrap();
+                while matches!(end.state, OutgoingState::Sending | OutgoingState::Posting) {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    end = rig.out(id).pop().unwrap();
+                }
+                let said = std::fs::read_to_string(dir.path().join("out")).unwrap();
+                let events: Vec<Value> = said
+                    .lines()
+                    .filter_map(|line| serde_json::from_str(line).ok())
+                    .collect();
+                let init = events.iter().find(|e| e["subtype"] == "init").unwrap();
+                assert_eq!(init["permissionMode"], mode);
+                for tool in init["tools"].as_array().unwrap() {
+                    let tool = tool.as_str().unwrap();
+                    assert!(tool == SEND || tool.contains(GATE_SERVER), "{tool}");
+                }
+                let calls = said.matches("\"type\":\"tool_use\"").count();
+                println!("{mode}, right {right}: {:?}, {calls} calls", end.state);
+                assert!(calls > 0, "{said}");
+                let posted = std::fs::read_to_string(posted).unwrap_or_default();
+                if right {
+                    assert_eq!(end.state, OutgoingState::Sent, "{:?}\n{said}", end.why);
+                    // One line, so one post.
+                    let posted: Value = serde_json::from_str(&posted).unwrap();
+                    assert_eq!(posted["message"], format!("{text}\n\n{SIGNED}"));
+                    assert_eq!(posted["channel_id"], "C012ABCDEF");
+                    assert_eq!(posted["thread_ts"], TS);
+                } else {
+                    assert_eq!(end.state, OutgoingState::Failed);
+                    assert_eq!(posted, "", "it was allowed, and Podium said no");
+                }
+                rig.stop().await;
+            }
+        }
+    }
+
     /// Sends one real message, so it only runs when asked to:
     ///
     /// ```text
