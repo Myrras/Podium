@@ -1,6 +1,6 @@
 /** Fictitious jobs for the tests beside these components. */
 
-import type { JobSummary, ThreadEntry } from "../../ipc/jobs";
+import type { JobSummary, Outgoing, ThreadEntry } from "../../ipc/jobs";
 
 export function job(over: Partial<JobSummary> = {}): JobSummary {
   return {
@@ -61,3 +61,13 @@ export const entry = (
   from: ThreadEntry["from"],
   text: string,
 ): ThreadEntry => ({ id, from, text, at: "2024-04-03T12:00:00Z" });
+
+/** Something for the colleague who asked. */
+export const outgoing = (over: Partial<Outgoing> = {}): Outgoing => ({
+  id: "o-1",
+  kind: "answer",
+  text: "It works again.\n- *really*",
+  state: "draft",
+  at: "2024-04-03T12:30:00Z",
+  ...over,
+});

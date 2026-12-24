@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { JobId, JobSummary } from "../ipc/jobs";
-import { job, asking } from "../components/jobs/testJobs";
+import { asking, job, outgoing } from "../components/jobs/testJobs";
 import { groupJobs, jobOfProcess } from "./jobs";
 
 const byId = (...list: JobSummary[]) =>
@@ -48,6 +48,27 @@ describe("groupJobs", () => {
     expect(ids(groups.forYou)).toEqual(["q", "r"]);
     expect(ids(groups.underway)).toEqual(["w", "s"]);
     expect(ids(groups.done)).toEqual(["d"]);
+  });
+
+  it("counts what waits to be sent to a colleague as waiting for the user", () => {
+    const jobs = byId(
+      job({ id: "ask", outgoing: [outgoing({ kind: "question" })] }),
+      job({
+        id: "d",
+        state: "done",
+        outgoing: [outgoing({ state: "failed" })],
+      }),
+      job({ id: "sent", outgoing: [outgoing({ state: "sent" })] }),
+      job({
+        id: "on",
+        state: "done",
+        outgoing: [outgoing({ kind: "onIt", state: "failed" })],
+      }),
+    );
+    const groups = groupJobs(jobs, ["on", "sent", "d", "ask"]);
+    expect(ids(groups.forYou)).toEqual(["ask", "d"]);
+    expect(ids(groups.underway)).toEqual(["sent"]);
+    expect(ids(groups.done)).toEqual(["on"]);
   });
 
   it("lists questions first, each longest waiting first", () => {

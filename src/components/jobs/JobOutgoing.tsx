@@ -86,9 +86,7 @@ export function JobOutgoing({ job, out }: { job: JobSummary; out: Outgoing }) {
             <button
               type="button"
               className={
-                editable
-                  ? `${question.option} primary`
-                  : question.option
+                editable ? `${question.option} primary` : question.option
               }
               disabled={busy || !text.trim()}
               onClick={() => void run(send(job.id, out.id, text))}
