@@ -27,7 +27,7 @@ const clamp = (v: number, lo: number, hi: number) =>
 
 /**
  * Where a marker of `size` for the screen rect `r` sits on the edge of `viewport`,
- * pushed along that edge clear of the `placed` markers.
+ * moved along that edge, then inward, clear of the `placed` markers.
  */
 export function edgeSpot(
   r: Rect,
@@ -49,27 +49,49 @@ export function edgeSpot(
   const loY = INSET + hy;
   const hiX = Math.max(loX, W - INSET - hx);
   const hiY = Math.max(loY, H - INSET - hy);
-  let x = clamp(W / 2 + dx * k, loX, hiX);
-  let y = clamp(H / 2 + dy * k, loY, hiY);
-  const overlaps = () =>
-    placed.some(
+  const x = clamp(W / 2 + dx * k, loX, hiX);
+  const y = clamp(H / 2 + dy * k, loY, hiY);
+  const free = (p: { x: number; y: number }) =>
+    !placed.some(
       (q) =>
-        Math.abs(x - q.x) < (size.w + q.w) / 2 + GAP &&
-        Math.abs(y - q.y) < (size.h + q.h) / 2 + GAP,
+        Math.abs(p.x - q.x) < (size.w + q.w) / 2 + GAP &&
+        Math.abs(p.y - q.y) < (size.h + q.h) / 2 + GAP,
     );
-  // Push apart along the edge the marker sits on, then stop at the far end.
-  while (overlaps()) {
-    if (onSide) {
-      y += size.h + GAP;
-      if (y > hiY) break;
-    } else {
-      x += size.w + GAP;
-      if (x > hiX) break;
+  // "along" runs on the edge the marker sits on, "across" from that edge inward.
+  const [start, lo, hi, step] = onSide
+    ? [y, loY, hiY, size.h + GAP]
+    : [x, loX, hiX, size.w + GAP];
+  const [edge, min, max, depth, mid, out] = onSide
+    ? [x, loX, hiX, size.w + GAP, W / 2, Math.sign(dx) || 1]
+    : [y, loY, hiY, size.h + GAP, H / 2, Math.sign(dy) || 1];
+  const at = (along: number, across: number) =>
+    onSide ? { x: across, y: along } : { x: along, y: across };
+  /** First free spot on a row: forward to the far end, then back to the near end. */
+  const search = (across: number) => {
+    for (const [dir, end] of [
+      [1, hi],
+      [-1, lo],
+    ]) {
+      for (let v = start; ; v += dir * step) {
+        const p = at(clamp(v, lo, hi), across);
+        if (free(p)) return p;
+        if (dir * (v - end) >= 0) break;
+      }
     }
-  }
+  };
+  let across = edge;
+  let spot: { x: number; y: number } | undefined;
+  do {
+    spot = search(across);
+    across -= out * depth;
+  } while (
+    !spot &&
+    across >= min &&
+    across <= max &&
+    (across - mid) * out >= 0
+  );
   return {
-    x: clamp(x, loX, hiX),
-    y: clamp(y, loY, hiY),
+    ...(spot ?? at(hi, edge)),
     w: size.w,
     h: size.h,
     angle: Math.atan2(dy, dx),

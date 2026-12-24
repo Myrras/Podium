@@ -105,7 +105,7 @@ Settings > General > Appearance > View.
   the agent or terminal (stops and removes it) and asks first; Shift + click skips the
   question. Click beside the modal to hide it and keep the process running (services
   only hide). Click an agent's or terminal's name to rename it (a service's name comes from `podium.yml`); **Resume** is in the header, and
-  **Next: _name_** steps through waiting agents. There are no answer buttons: type the answer.
+  **Next: _name_** steps through waiting agents and terminals. There are no answer buttons: type the answer.
 - **Nameplate.** **+** starts an agent: with the assistant on it adds the project
   as assistant context (one project at a time) and opens the front desk's chat, otherwise (or with Cmd/Ctrl held) it opens the New
   agent screen. The board icon opens the Git board and the terminal icon a new terminal, opened in the modal. With
@@ -128,7 +128,7 @@ Settings > General > Appearance > View.
   clears it), and sleeps while its item is parked. While the assistant checks
   Slack and Teams, its bot reads through letters.
 - **Waypoints.** A room that needs you while out of view gets a marker on the edge
-  of the map with an amber **?** (waiting agents) or red **!** (crashed) count;
+  of the map with an amber **?** (waiting agents and terminals) or red **!** (crashed) count;
   click it to fly there. Counts also show in the header, the chips and nameplates.
 - **Focus.** Keep agents in view with the target button on a desk (shows on
   hover) or F. A focused agent whose desk is off screen gets a beacon on the

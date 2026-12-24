@@ -13,7 +13,8 @@ type Ref = (el: HTMLDivElement | null) => void | (() => void);
 /**
  * A ref for a `tabIndex={-1}` surface that takes the focus back when its focused
  * element is removed: WebKit drops it on <body> without a blur, and the
- * surface's key handlers go dead. `also` is the element's other callback ref.
+ * surface's key handlers go dead. Focus the user moves away (a click on
+ * non-focusable content) stays away. `also` is the element's other callback ref.
  * Call `release` before a close blurs a field, so the surface does not refocus.
  */
 export function useKeepFocus(also?: Ref) {
@@ -37,14 +38,25 @@ export function useKeepFocus(also?: Ref) {
     const onFocusIn = (e: FocusEvent) => {
       inside.current = surface.contains(e.target as Node);
     };
+    const onFocusOut = (e: FocusEvent) => {
+      if (e.relatedTarget) return;
+      const lost = e.target as Node;
+      // Chromium fires this just before a removal, so look once that is done.
+      queueMicrotask(() => {
+        if (lost.isConnected && !surface.contains(document.activeElement))
+          inside.current = false;
+      });
+    };
     const observer = new MutationObserver(() => {
       if (inside.current && document.activeElement === document.body)
         surface.focus({ preventScroll: true });
     });
     document.addEventListener("focusin", onFocusIn);
+    surface.addEventListener("focusout", onFocusOut);
     observer.observe(surface, { childList: true, subtree: true });
     return () => {
       document.removeEventListener("focusin", onFocusIn);
+      surface.removeEventListener("focusout", onFocusOut);
       observer.disconnect();
     };
   }, [surface]);

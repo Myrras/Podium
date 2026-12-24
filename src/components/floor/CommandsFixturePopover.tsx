@@ -17,8 +17,9 @@ import { TerminalCommandsModal } from "../TerminalCommandsModal";
 import sidebarStyles from "../Sidebar.module.css";
 import styles from "./CommandsFixturePopover.module.css";
 
-const keyOf = (c: { name: string; command: string }) =>
-  `${c.name}\t${c.command}`;
+// The saved index keeps a recipe and an identical saved command apart.
+const keyOf = (c: { name: string; command: string; index: number | null }) =>
+  `${c.index ?? "recipe"}\t${c.name}\t${c.command}`;
 
 export function CommandsFixturePopover({
   projectId,

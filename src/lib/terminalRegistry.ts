@@ -42,6 +42,8 @@ interface Entry {
   generation: number;
   /** Snapshots still being parsed. */
   replaying: number;
+  /** Answer the queries in the next snapshot, even unopened. */
+  answerSnapshot: boolean;
 }
 
 const entries = new Map<ProcessId, Entry>();
@@ -64,14 +66,17 @@ function handleTermEvent(
   const entry = entries.get(processId);
   if (!entry || entry.generation !== generation) return; // stale channel
   switch (event.type) {
-    case "snapshot":
+    case "snapshot": {
       entry.terminal.reset();
-      entry.replaying += 1;
+      const stale = !entry.answerSnapshot;
+      entry.answerSnapshot = false;
+      if (stale) entry.replaying += 1;
       entry.terminal.write(base64ToBytes(event.dataB64), () => {
-        entry.replaying -= 1;
+        if (stale) entry.replaying -= 1;
       });
       entry.nextSeq = event.seq;
       break;
+    }
     case "data":
       if (event.seq < entry.nextSeq) return; // covered by the snapshot
       entry.terminal.write(base64ToBytes(event.dataB64));
@@ -101,6 +106,8 @@ function attach(processId: ProcessId): void {
 export function acquireTerminal(
   processId: ProcessId,
   options: TerminalOptions,
+  // A just-started program (fish, Auggie) still waits for the reply to its query.
+  answerSnapshot = false,
 ): Terminal {
   const existing = entries.get(processId);
   if (existing) return existing.terminal;
@@ -115,7 +122,13 @@ export function acquireTerminal(
     scrollback: 10_000,
     theme: options.theme,
   });
-  const entry: Entry = { terminal, nextSeq: 0, generation: 0, replaying: 0 };
+  const entry: Entry = {
+    terminal,
+    nextSeq: 0,
+    generation: 0,
+    replaying: 0,
+    answerSnapshot,
+  };
   // Unopened, xterm's replies to queries in replayed scrollback are stale: not input.
   terminal.onData((data) => {
     if (entry.replaying > 0 && !terminal.element) return;

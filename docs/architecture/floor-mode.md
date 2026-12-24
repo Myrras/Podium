@@ -86,8 +86,9 @@ subscription stays mounted in App. `Floor` calls `floorStore.reset()` on unmount
 - `terminalCommands.ts` (`useTerminalCommands`) and `terminals.ts` `runCommand`:
   justfile recipes and saved commands, run in a new terminal.
 - `waypoints.ts`: edge markers for rooms that need you and are out of view.
-  `edgeSpot` places one marker on the viewport edge, pushed along it clear of
-  the others; `beacons.ts` uses it for focused agents (`deskRect` mirrors
+  `edgeSpot` places one marker on the viewport edge, clear of the others: along
+  it forward, then back, then on a row or column further inward (up to the
+  middle); `beacons.ts` uses it for focused agents (`deskRect` mirrors
   `Room`'s flex-wrap desk grid), clear of the room waypoints too.
 - `sprites.ts` + `Bot.tsx`: pixel art as SVG data URLs, 8 bot heads; only a
   working bot moves. `botVariant.ts` gives each agent in a room its own head (`RoomModel.variants`, set in `buildRooms`). Idle
@@ -125,6 +126,9 @@ buttons, so `FloorMap` never starts a pan on them.
   4 px. Every clickable thing on the map is a `<button>` or has `data-no-pan`.
   A pointerdown from a portalled `ContextMenu` (outside the map in the DOM,
   inside it for React) is ignored.
+- The map and its waypoint layer are clipped (`overflow: clip`), never
+  scrolled. A keyboard (`:focus-visible`) focus on something on the map that is
+  not fully in view jumps to its room.
 - A room moves by dragging its nameplate (snapped to the grid, a colliding
   spot is dropped) or with the arrow keys on it. A drag start (past the click
   slop) closes the open popover. A cancelled drag
@@ -163,6 +167,8 @@ buttons, so `FloorMap` never starts a pan on them.
   width through `--popover-w`. No fullscreen in a popover: the scratchpad pane
   offers it only outside one. The Commands popover (`CommandsFixturePopover`) lists commands
   with a search field (arrow keys, Enter) and has Edit commands in the header.
+- A terminal stalled on a prompt (state `needs`) counts as needing you like a
+  waiting agent: `?` on its desk, the room's `needs` and Next.
 - Stopped terminals: `Desk` greys the art and labels it "stopped". The terminal
   modal shows the state; × closes it (after a confirmation); the nameplate's Git board icon calls `openBoardInWorkArea` and its terminal icon calls
   `newTerminal` and opens the new terminal in the modal (`openTerminal`).
@@ -277,8 +283,8 @@ terminal only in the modal. While mounted, `Floor` therefore calls
 `acquireTerminal` (never opened in the DOM) for each running terminal, and each
 running agent whose activity is not `reported`; services and stopped processes
 get none. An unopened xterm has the PTY's default 80x24 grid, and its replies to
-queries in a replayed snapshot are not sent to the PTY. Sub-agents are not
-covered.
+queries in a replayed snapshot are not sent to the PTY, except for the first
+snapshot of a process started less than 5 s ago. Sub-agents are not covered.
 
 ## Esc and terminal rules
 
@@ -296,7 +302,9 @@ covered.
 - Key handlers sit on the surface, so focus must not end up on `<body>`.
   WebKit drops it there without a blur when the focused element is removed:
   `useKeepFocus` (popover, board card, terminal card, map viewport) then focuses
-  the surface again. A close calls its `release` before blurring a field.
+  the surface again. A `focusout` to nothing from an element still there a
+  microtask later means the user moved away: no refocus. A close calls its
+  `release` before blurring a field.
   `ContextMenu` and `Modal` give focus back to where it was (`returnFocus`),
   only if it is still inside them or on `<body>`. The terminal modal and the
   board do the same (`useReturnFocus`), with the map viewport
@@ -332,7 +340,7 @@ covered.
   modal. × closes the agent or
   terminal (Shift skips the confirm; services and sub-agents only hide); a click
   beside the card hides the modal and keeps the process running; `Next: <name>` opens the next
-  waiting agent. Stop and × (close) ask first in a confirm
+  waiting agent or terminal. Stop and × (close) ask first in a confirm
   dialog inside the card (Esc only cancels it).
 
 ## Not built

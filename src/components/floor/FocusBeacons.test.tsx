@@ -110,6 +110,20 @@ describe("FocusBeacons", () => {
     expect(document.activeElement).toHaveAttribute("data-floor-map");
   });
 
+  it("focuses the map when x drops the beacon", () => {
+    render(
+      <>
+        <div data-floor-map tabIndex={-1} />
+        <FocusBeacons />
+      </>,
+    );
+    fireEvent.focus(beacon());
+    fireEvent.click(
+      screen.getByRole("button", { name: "Stop keeping Ada in view" }),
+    );
+    expect(document.activeElement).toHaveAttribute("data-floor-map");
+  });
+
   it("shows a card with details and the last output lines; x unfocuses", () => {
     readViewportText.mockReturnValue(
       "one\ntwo\n╭──╮\nRunning tests\nAll 12 passed\n╰──╯\n",

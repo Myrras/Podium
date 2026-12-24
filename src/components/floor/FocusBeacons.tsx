@@ -123,7 +123,10 @@ function BeaconMarker({
                 type="button"
                 className={styles.close}
                 aria-label={`Stop keeping ${process.name} in view`}
-                onClick={() => useFloorStore.getState().unfocus(process.id)}
+                onClick={() => {
+                  focusFloorMap();
+                  useFloorStore.getState().unfocus(process.id);
+                }}
               >
                 ×
               </button>

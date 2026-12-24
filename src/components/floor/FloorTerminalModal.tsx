@@ -22,6 +22,7 @@ import { useSavedSize } from "../../lib/useSavedSize";
 import { useFloorStore } from "../../state/floorStore";
 import { useLayoutStore } from "../../state/layoutStore";
 import { useProcessStore } from "../../state/processStore";
+import { useProjectStore } from "../../state/projectStore";
 import {
   closeConfirm,
   closeProcess,
@@ -311,17 +312,21 @@ function ConfirmDialog({
   );
 }
 
-/** "Next that needs you": the next waiting agent after this one, wrapping round. */
+/** "Next that needs you": the next waiting agent or terminal after this one, wrapping round. */
 function NextNeedsYou({ currentId }: { currentId: string }) {
   const processes = useProcessStore((s) => s.processes);
   const details = useAgentActivityStore((s) => s.details);
+  const projects = useProjectStore((s) => s.projects);
 
   const at = processes.findIndex((p) => p.id === currentId);
   const ordered = [...processes.slice(at + 1), ...processes.slice(0, at + 1)];
   const next = ordered.find(
     (p) =>
       p.id !== currentId &&
-      p.kind.kind === "agent" &&
+      // A terminal has a desk only with the Terminals section on.
+      (p.kind.kind === "agent" ||
+        (p.kind.kind === "terminal" &&
+          projects.find((x) => x.id === p.projectId)?.sections.terminals)) &&
       pillState(p.status, p.kind.kind, details[p.id] ?? UNTRACKED_ACTIVITY) ===
         "needs",
   );

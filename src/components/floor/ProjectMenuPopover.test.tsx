@@ -178,6 +178,37 @@ describe("ProjectMenuPopover", () => {
     expect(m.color).toHaveBeenLastCalledWith("p1", "#112233");
   });
 
+  it("keeps one colour input, so a second pick saves too", () => {
+    setup();
+    const el = screen.getByLabelText("Project colour") as HTMLInputElement;
+    const stored = (color: string | null) =>
+      act(() =>
+        useProjectStore.setState({ projects: [{ ...project, color }] }),
+      );
+    fireEvent.change(el, { target: { value: "#445566" } });
+    stored("#445566");
+    expect(screen.getByLabelText("Project colour")).toBe(el);
+    fireEvent.change(el, { target: { value: "#778899" } });
+    expect(m.color).toHaveBeenLastCalledWith("p1", "#778899");
+    stored("#778899");
+    stored(null);
+    expect(screen.getByLabelText("Project colour")).toBe(el);
+    // jsdom has no --accent: the theme accent resolves to black.
+    expect(el.value).toBe("#000000");
+  });
+
+  it("Enter saves the name and keeps focus on the popover, so Esc closes it", () => {
+    setup();
+    const input = screen.getByLabelText("Project name");
+    input.focus();
+    fireEvent.change(input, { target: { value: "Gamma" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(m.rename).toHaveBeenCalledWith("p1", "Gamma");
+    expect(document.activeElement).not.toBe(document.body);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(useFloorStore.getState().popover).toBeNull();
+  });
+
   it("has no worktree items: they have their own nameplate button", () => {
     setup();
     expect(screen.queryByText("Worktrees")).toBeNull();

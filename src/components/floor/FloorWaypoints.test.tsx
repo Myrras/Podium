@@ -42,7 +42,7 @@ describe("FloorWaypoints", () => {
   it("renders a marker that jumps to the room", () => {
     render(<FloorWaypoints />);
     const btn = screen.getByRole("button", {
-      name: "Go to Alpha: 2 agents waiting on you, 1 crashed",
+      name: "Go to Alpha: 2 waiting on you, 1 crashed",
     });
     fireEvent.click(btn);
     expect(jumpTo).toHaveBeenCalledWith("p1");
