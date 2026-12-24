@@ -224,7 +224,10 @@ function Thread({
         </div>
         {onlyReads && (
           <div className={styles.bar}>
-            <p>This agent can only read.</p>
+            <p>
+              This agent can only read. Once you allow changes, you are asked
+              before it hears what a colleague writes.
+            </p>
             <button type="button" onClick={() => void allowChanges(id)}>
               Allow changes
             </button>

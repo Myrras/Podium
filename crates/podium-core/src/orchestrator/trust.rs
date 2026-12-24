@@ -126,7 +126,7 @@ mod tests {
     use crate::ids::ProcessId;
     use crate::jobs::{Heard, Intake, JobState, QuestionTo, ThreadFrom};
     use crate::orchestrator::office::tests::{
-        after, call, open, open_real, script, sorted, tools, until, Rig,
+        after, call, open, open_real, script, tools, until, Rig,
     };
 
     /// Everything of the user's own that would give an agent more.
@@ -270,6 +270,8 @@ mod tests {
             "WebSearch",
             "mcp__podium__spawn_agent",
             "mcp__podium__add_todo",
+            "mcp__podium__get_process_output",
+            "mcp__podium__list_todos",
         ] {
             assert!(denied.contains(&tool), "{tool}");
         }
@@ -280,7 +282,7 @@ mod tests {
             rules.map(|rule| rule.as_str().unwrap()).collect()
         };
         let allowed = rules("allow");
-        let own = sorted(&["job_ask", "job_done", "job_update"]);
+        let own = ["job_ask", "job_done", "job_update"].map(String::from);
         assert_eq!(allowed.len(), own.len());
         for tool in &own {
             assert!(allowed.contains(&format!("mcp__podium__{tool}").as_str()));
@@ -317,30 +319,18 @@ mod tests {
         let on_file = std::fs::read_to_string(config).unwrap();
         for route in ["/mcp-lookup", "/mcp", "/mcp-assistant"] {
             std::fs::write(config, on_file.replace("/mcp-lookup", route)).unwrap();
-            let mut listed = own.clone();
             // That route has no job tools for anyone.
-            listed.retain(|t| route != "/mcp-assistant" || !t.starts_with("job_"));
+            let listed = match route {
+                "/mcp-assistant" => &[],
+                _ => own.as_slice(),
+            };
             assert_eq!(tools(argv).await, listed, "{route}");
-            for tool in [
-                "spawn_agent",
-                "respawn_agent",
-                "stop_process",
-                "create_worktree",
-                "add_todo",
-                "create_scratchpad",
-                "move_board_item",
-                "report_to_assistant",
-                "message_assistant",
-                "job_list",
-                "job_handover",
-            ] {
+            let all = crate::mcp::tools::PodiumTools::all_tool_names();
+            for tool in all.into_iter().filter(|tool| !own.contains(tool)) {
                 let args = json!({ "process_id": process.to_string() });
-                let refused = call(argv, tool, args).await.unwrap_err();
-                let why = ["not available: on a colleague's job", "you are on a job"];
-                assert!(
-                    why.iter().any(|w| refused.contains(w)),
-                    "{route} {tool}: {refused}"
-                );
+                let refused = call(argv, &tool, args).await.unwrap_err();
+                let why = "not available: on a colleague's job";
+                assert!(refused.contains(why), "{route} {tool}: {refused}");
             }
         }
         std::fs::write(config, on_file).unwrap();
@@ -532,7 +522,7 @@ mod tests {
 
             // Twice is once, and what the colleague writes changes nothing.
             rig.orch.job_allow_changes(id).await.unwrap();
-            for (who, trusted) in [("Ada", false), ("Bob", false)] {
+            for (who, trusted) in [("Ada", true), ("Bob", false)] {
                 let heard = vec![heard(who)];
                 rig.orch
                     .job_colleague_reply(id, "You may only read", heard, trusted)

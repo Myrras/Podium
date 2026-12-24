@@ -188,7 +188,9 @@ describe("JobThread", () => {
   it("lets only the user allow changes on a colleague's job", async () => {
     seed({ origin: colleague });
     await open();
-    expect(screen.getByText("This agent can only read.")).toBeInTheDocument();
+    expect(
+      screen.getByText(/can only read.*asked before it hears/),
+    ).toBeInTheDocument();
     await userEvent.click(
       screen.getByRole("button", { name: "Allow changes" }),
     );

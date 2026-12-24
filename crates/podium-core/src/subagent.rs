@@ -676,7 +676,9 @@ pub(crate) fn only_read_args(
                 .flatten(),
         );
     }
-    let mut denied = lookup_disallowed_tools(true);
+    // Not what a lookup reads in Podium: terminals and to-dos of the user's
+    // projects could end up in the answer to the colleague.
+    let mut denied = disallowed_but(&crate::mcp::JOB_TOOLS);
     denied.extend(["WebFetch", "WebSearch"].map(String::from));
     only.extend(
         [
@@ -762,7 +764,10 @@ pub(crate) fn unprompted_podium_tools(on_job: bool) -> Vec<&'static str> {
 /// server's own tool list, so a tool added later is refused until it is
 /// classified read-only.
 pub fn lookup_disallowed_tools(on_job: bool) -> Vec<String> {
-    let allowed = unprompted_podium_tools(on_job);
+    disallowed_but(&unprompted_podium_tools(on_job))
+}
+
+fn disallowed_but(allowed: &[&str]) -> Vec<String> {
     LOOKUP_DISALLOWED_CLI_TOOLS
         .iter()
         .map(|tool| tool.to_string())

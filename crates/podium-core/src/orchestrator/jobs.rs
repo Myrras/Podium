@@ -310,7 +310,8 @@ impl Orchestrator {
     /// A colleague wrote back on the job, in the messages `heard`: closes a
     /// question that was theirs and passes the text on. A question for the
     /// user stays open. On a finished job, or one whose agent is not running,
-    /// only someone `trusted` gets that far; for others the user is asked.
+    /// only someone `trusted` gets that far, and nobody once the user allowed
+    /// changes; for others the user is asked.
     pub(crate) async fn job_colleague_reply(
         &self,
         id: JobId,

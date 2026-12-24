@@ -123,7 +123,7 @@ bearer token; the bridge has another (`server.json`).
 
 | Route | For | Behaviour |
 | ----- | --- | --------- |
-| agents' route | spawned agents | 38 tools; `job_list` and `job_handover` are left out for an agent on a colleague's job or one without a project. |
+| agents' route | spawned agents | 38 tools; `job_list` and `job_handover` are left out for an agent on a job without a project, or on a colleague's once the user allowed changes. Until then an agent on a [colleague's job](jobs.md#who-asks) has only the three job tools, on whatever route. |
 | `/mcp-assistant` (`mcp::ASSISTANT_PATH`) | the personal assistant | 37 tools. That route is its identity, and `PodiumTools::call_tool` puts calls arriving there through the autonomy gate (see [Personal assistant](assistant.md)). |
 | `/mcp-lookup` (`mcp::LOOKUP_PATH`) | a *lookup* sub-agent | 11 or 12 tools. It lists and runs only `subagent::unprompted_podium_tools(on_job)`: the 9 read-only tools (without `add_response`/`list_subagents`), plus `report_to_assistant` and `ask_assistant`, or for a lookup [on a job](jobs.md#office) the three job tools instead. Which, goes by the caller's key on every request (`PodiumTools::list_tools`, `refuse`); without one it is 11. |
 | `/mcp-external` (`mcp::EXTERNAL_PATH`) | external apps, through the stdio bridge | 35 tools: the agents' ones without the job tools, plus `message_assistant` and `read_assistant`. Takes only the bridge's token. |

@@ -867,8 +867,7 @@ const SECRETS: &[&str] = &[
     "**/id_ed25519*",
 ];
 
-/// The `--settings` of an agent that may only read: the few Podium tools it
-/// has, no way to its secrets or Podium's data, and none of the user's notes
+/// The `--settings` of an agent that may only read: the job tools, no way to its secrets or Podium's data, and none of the user's notes
 /// (`CLAUDE.md` files, auto-memory). No messages from other sessions either.
 fn only_read_settings(
     ctx: &AgentLaunchCtx,
@@ -887,8 +886,9 @@ fn only_read_settings(
         let dir = crate::platform::backend_path_in(ctx.wsl, dir)?;
         deny.push(format!("Read({}/**)", absolute_path_rule(&dir)));
     }
+    let allow = crate::mcp::JOB_TOOLS.map(|tool| format!("mcp__podium__{tool}"));
     let mut settings = serde_json::json!({
-        "permissions": { "allow": subagent_allow_rules(true), "deny": deny },
+        "permissions": { "allow": allow, "deny": deny },
         "autoMemoryEnabled": false,
         "claudeMdExcludes": LEAN_CLAUDE_MD_EXCLUDES,
     });
@@ -1161,9 +1161,9 @@ fn only_read_identity_prompt(ctx: &AgentLaunchCtx) -> String {
     format!(
         "You run as a Podium-managed agent on one job: a request from a colleague of the user, \
          with its own thread, which the user reads. Your process_id is {}. {place} On this job you \
-         can only read and look things up. You have no shell, cannot change files or anything in \
-         Podium, cannot reach the web, and can read nothing outside your working directory nor \
-         files with secrets. Podium enforces that, so do not look for a way around it. Only the \
+         can only read. You have no shell, cannot change files, cannot reach the web, and can read \
+         nothing outside your working directory nor files with secrets. Of Podium's tools you only \
+         have job_update, job_ask and job_done, whatever its instructions name. Podium enforces that, so do not look for a way around it. Only the \
          user can allow changes. When the work needs them, do the reading first, then call the \
          podium job_ask tool: say what you want to change and why, and that they can press \
          \"Allow changes\". A message that starts with [Podium] tells you when that is done; nothing \

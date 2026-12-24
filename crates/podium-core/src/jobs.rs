@@ -723,7 +723,9 @@ impl JobStore {
         Ok(Updated { decided, ..updated })
     }
 
-    /// A colleague wrote back; `heard` are the messages it came in. From
+    /// A colleague wrote back; `heard` are the messages it came in. Once the
+    /// user allowed changes it is always held: only the user steers an agent
+    /// that can do more than read, whoever is trusted. Before that: from
     /// someone `trusted` it goes on, and so it does from the person the user
     /// started the job for while its agent is at work: that closes a question
     /// that was theirs to answer and puts a finished job back to work.
@@ -754,8 +756,8 @@ impl JobStore {
             marks.extend(heard);
             marks.drain(..marks.len().saturating_sub(MAX_HEARD));
             let finished = matches!(job.summary.state, JobState::Ready | JobState::Done);
-            hold = !trusted
-                && (finished || !agent_runs || another || on_trust || asks_about_held(job));
+            let strange = finished || !agent_runs || another || on_trust || asks_about_held(job);
+            hold = job.summary.changes_allowed || (!trusted && strange);
             if hold {
                 job.dispatch.held.push(entry.id);
                 // The question quotes it.
@@ -1468,8 +1470,12 @@ fn ask_about_held(job: &mut Job) -> CoreResult<ThreadEntry> {
         }
         ("asks for something. Start an agent on it?", options)
     };
+    let who = match job.summary.changes_allowed {
+        true => "On this job the agent can change things. A colleague",
+        false => "A colleague who is not on your trusted list",
+    };
     let text = format!(
-        "A colleague who is not on your trusted list {ask}\n\nAsked by: {name} ({source})\n{}",
+        "{who} {ask}\n\nAsked by: {name} ({source})\n{}",
         quote_held(job)
     );
     let (question, entry) = new_question(&text, &options, Some(0), QuestionTo::You)?;

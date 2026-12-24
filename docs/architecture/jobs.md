@@ -491,14 +491,15 @@ format or another thread id from the model does not bring it back.
 
 **A colleague's text waits for the user** (`DispatchNotes.held`) unless they are
 trusted or it is a follow-up of the asker, whom the user let in, for an agent
-that is running on an unfinished job:
+that is running on an unfinished job. Once the user
+[allowed changes](#who-asks) all of it waits, from anyone:
 
 | Job | Question | Yes | No |
 | --- | -------- | --- | -- |
 | no agent, not finished | `Start` / `Cancel` / `Start, and always for <name>` | to the dispatcher | `done` |
 | no agent, only someone else's text is held | `Go on` / `Ignore` | to the dispatcher | to the dispatcher without it |
 | finished | `Go on` / `Ignore` | the same agent, else the dispatcher | `done` |
-| agent not running | `Go on` / `Ignore` | the agent comes back | as it was |
+| agent not running, or changes allowed | `Go on` / `Ignore` | the agent gets it, and comes back for it | as it was |
 
 - The question quotes everything that is held, and says "… (more in the thread)"
   where it was cut. New text means a new question, so a click on the old one is
@@ -538,7 +539,7 @@ What code cannot see: a message can talk the checking model into another
 conversation id, sender id or text. Then it lands in the wrong thread, but still
 waits for the user's yes, with its text in the question. The exception is text
 under the id of someone trusted, or of the asker while the agent is at work: that
-reaches the agent, which only reads unless the user allowed changes on that job.
+reaches the agent, but only while that just reads.
 
 ## Who asks
 
@@ -584,21 +585,23 @@ gone is not restored.
   `<assistant workspace>/colleagues/<job>` without one, symlinks included.
   `agent::only_read_settings` denies the usual places of secrets inside it
   (`SECRETS`) and Podium's data. No `CLAUDE.md`, auto-memory or hooks of the user.
-- *MCP*: the lookup route, and `PodiumTools::refuse` holds the caller to the
-  read-only and the job tools on every route.
+- *MCP*: only `job_update`, `job_ask` and `job_done`, on every route
+  (`PodiumTools::refuse`, `list_tools`) and in the allow and deny rules. What the
+  agent reads can end up with the colleague, so no terminals, to-dos or notes.
 - *CLI*: always Claude Code, 2.1.248 or later (an older one refuses to start),
   whatever adapter is the default; it cannot be enforced on Auggie. When it is
   missing the job asks the user.
 
-Known limits: the read-only Podium tools show all open projects; a shell alias or
-function called `claude` that adds flags is outside Podium's control; the user's
-own deny rules do not load.
+Known limits: a shell alias or function called `claude` that adds flags is outside
+Podium's control; the user's own deny rules do not load.
 
 **Allow changes** (`job_allow_changes`, only from the UI) sets
 `changesAllowed` for the job. The agent is stopped and comes back on the same
 session with the rights of the user's own jobs, and reads so in a message from
 Podium, since a resumed session keeps its first system prompt. Nothing a
-colleague writes changes it.
+colleague writes changes it. From then on every message of a colleague waits for
+the user, also from the asker and from someone trusted: that trust was for an
+agent that only reads.
 
 **Merges, tags and force pushes** come back to the user on every job, their own
 included. Force pushes and pushing a tag are denied (`GO_AHEAD_DENY_RULES`);

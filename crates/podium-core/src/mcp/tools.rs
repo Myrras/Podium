@@ -1,7 +1,8 @@
 //! The 45 MCP tools Podium exposes — all thin calls into [`Orchestrator`],
 //! returning JSON (or plain text for output tails). The job tools are in
-//! [`super::job_tools`]. Agents get 38 of them, or 36 on a
-//! colleague's job or one without a project:
+//! [`super::job_tools`]. Agents get 38 of them, or 36 on a job without a
+//! project or on a colleague's once the user allowed changes; before that only
+//! the three job tools, on any route:
 //! `add_response`, `update_assistant_memory` and the sub-agent tools are the
 //! assistant's, and `message_assistant` and `read_assistant` are only on the
 //! external apps' route ([`crate::mcp::EXTERNAL_PATH`], 35, without the job tools). A lookup
@@ -560,18 +561,21 @@ impl PodiumTools {
         self.orchestrator.process_for_caller(caller_key(context)?)
     }
 
-    /// Whether `agent` is a sub-agent that works on a job, or any agent on a
-    /// colleague's: the ones that hand in with the job tools alone.
-    fn on_job(&self, agent: Option<ProcessId>) -> bool {
-        agent.is_some_and(|id| {
-            self.orchestrator.subagent_on_job(id) || self.orchestrator.only_reads(id)
-        })
+    /// Whether `caller` is a sub-agent that works on a job.
+    fn on_job(&self, caller: Option<ProcessId>) -> bool {
+        caller.is_some_and(|id| self.orchestrator.subagent_on_job(id))
+    }
+
+    /// Whether `agent` is on a colleague's job, and has the job tools alone.
+    fn only_reads(&self, agent: Option<ProcessId>) -> bool {
+        agent.is_some_and(|id| self.orchestrator.only_reads(id))
     }
 
     /// What this route refuses before anything runs (or is proposed):
     ///
-    /// - from an agent on a colleague's job, on any route, whatever changes
-    ///   something: only the user widens what it may do;
+    /// - from an agent on a colleague's job, on any route, everything but the
+    ///   job tools: what it reads can end up with the colleague, and only the
+    ///   user widens what it may do;
     /// - from a sub-agent on a job, the tools that speak to the assistant's
     ///   chat;
     /// - on the lookup route, every tool but its own read-only set;
@@ -588,21 +592,22 @@ impl PodiumTools {
         agent: Option<ProcessId>,
     ) -> Option<String> {
         let tool = request.name.as_ref();
-        let on_job = self.on_job(agent);
+        if self.only_reads(agent) && !JOB_TOOLS.contains(&tool) {
+            return Some(format!(
+                "{tool} is not available: on a colleague's job you only have job_update, job_ask \
+                 and job_done. When the work needs more, ask the user with job_ask to allow changes"
+            ));
+        }
+        let on_job = self.on_job(caller);
         if on_job && crate::subagent::CHAT_TOOLS.contains(&tool) {
             return Some(
                 "you are on a job: hand in its result with job_done and ask with job_ask"
                     .to_string(),
             );
         }
-        let reads = crate::subagent::unprompted_podium_tools(on_job).contains(&tool);
-        if !reads && agent.is_some_and(|id| self.orchestrator.only_reads(id)) {
-            return Some(format!(
-                "{tool} is not available: on a colleague's job you can only read. When the work \
-                 needs more, ask the user to allow changes with job_ask"
-            ));
-        }
-        if !reads && self.route == Route::Lookup {
+        if self.route == Route::Lookup
+            && !crate::subagent::unprompted_podium_tools(on_job).contains(&tool)
+        {
             return Some(format!(
                 "{tool} is not available to a lookup sub-agent: it only reads, and reports its own result"
             ));
@@ -1584,10 +1589,10 @@ impl ServerHandler for PodiumTools {
     ) -> Result<ListToolsResult, McpError> {
         let mut tools = self.tool_router.list_all();
         let agent = self.calling_process(&context);
-        let only_reads = agent.is_some_and(|id| self.orchestrator.only_reads(id));
-        if only_reads || self.route == Route::Lookup {
-            let on_job = self.on_job(agent);
-            let own = crate::subagent::unprompted_podium_tools(on_job);
+        if self.only_reads(agent) {
+            tools.retain(|tool| JOB_TOOLS.contains(&tool.name.as_ref()));
+        } else if self.route == Route::Lookup {
+            let own = crate::subagent::unprompted_podium_tools(self.on_job(agent));
             tools.retain(|tool| own.contains(&tool.name.as_ref()));
         } else if self.hides_project_jobs(&context) {
             tools.retain(|tool| !PROJECT_JOB_TOOLS.contains(&tool.name.as_ref()));

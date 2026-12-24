@@ -1142,6 +1142,64 @@ mod tests {
         rig.orch.shutdown().await;
     }
 
+    /// Whoever they are to the user: that trust was for an agent that reads.
+    #[tokio::test]
+    #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
+    async fn after_allowing_changes_every_word_of_a_colleague_waits() {
+        for stopped in [false, true] {
+            let rig = Rig::new().await;
+            let (id, _) = rig.working().await;
+            let trusted = async |text: &str| {
+                let said = rig.orch.job_colleague_reply(id, text, vec![], true);
+                said.await.unwrap();
+            };
+            trusted("And CHERRIES").await;
+            assert_eq!(rig.job(id).summary.question, None, "it only reads");
+            rig.orch.job_allow_changes(id).await.unwrap();
+            let (process, _) = rig.running(id).await;
+            rig.told(process, "The user allows changes").await;
+            if stopped {
+                rig.stop(id, process).await;
+            }
+
+            trusted("And APPLES").await;
+            let question = rig.job(id).summary.question.unwrap();
+            assert_eq!(question.options, ["Go on", "Ignore"]);
+            assert!(question.text.contains("And APPLES"), "{}", question.text);
+            assert!(!question.text.contains("not on your trusted list"));
+            assert_eq!(rig.pid(id).is_none(), stopped);
+            rig.press(id, "Ignore").await;
+            // The user's own go through as always.
+            rig.orch.job_send(id, "Thanks").await.unwrap();
+            let (process, _) = rig.running(id).await;
+            rig.told(process, "Thanks^M").await;
+
+            // The answer to a question of the agent's is no exception.
+            if stopped {
+                rig.stop(id, process).await;
+            }
+            let to = QuestionTo::Colleague;
+            rig.orch.job_ask(id, "Which page?", &[], None, to).unwrap();
+            trusted("And PEARS").await;
+            assert_eq!(rig.job(id).summary.question.unwrap().to, QuestionTo::You);
+            rig.press(id, "Go on").await;
+            let (process, _) = rig.running(id).await;
+            let screen = rig.told(process, "And PEARS").await;
+            assert!(!screen.contains("APPLES"), "{screen}");
+
+            // Nor does the next one read in the thread what was kept back.
+            rig.stop(id, process).await;
+            rig.cli.stored.store(false, Ordering::SeqCst);
+            trusted("And PLUMS").await;
+            rig.orch.revive(id).await.unwrap();
+            rig.running(id).await;
+            let prompt = rig.cli.prompts.lock().unwrap().last().unwrap().clone();
+            assert!(prompt.contains("And PEARS"), "{prompt}");
+            assert!(!prompt.contains("APPLES") && !prompt.contains("PLUMS"));
+            rig.orch.shutdown().await;
+        }
+    }
+
     #[tokio::test]
     #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
     async fn an_agent_is_told_about_a_worktree_until_it_made_one() {
