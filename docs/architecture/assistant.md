@@ -175,7 +175,8 @@ calls `assistant_new_conversation` before the webview can ask for the
 transcript (`block_on`, not a spawned task — a task would race that call and
 replay a conversation the panel is about to drop). A transcript from days ago
 is therefore never dumped into a fresh panel, and any nudge backlog from an
-earlier run goes with it. That makes `assistant-memory.md` the *only*
+earlier run goes with it. That makes the memory (the user's
+[rules](assistant-memory-and-proactivity.md#memory)) the *only*
 continuity between days, which is why the identity prompt now insists on
 keeping it current.
 

@@ -28,9 +28,8 @@ use crate::subagent::{SubagentKind, SubagentPhase};
 const TRY_AGAIN: &str = "Try again";
 const NO_PROJECT: &str = "No project";
 
-/// Most of the memory an agent gets when no router picked the lines that
-/// apply: it travels on the agent's command line.
-const MAX_UNSORTED_MEMORY_BYTES: usize = 8 * 1024;
+/// Most rule text an agent gets: it travels on the agent's command line.
+const MAX_RULE_BYTES: usize = 8 * 1024;
 /// Most router calls at the same time: a flood of jobs is not a flood of CLIs.
 const MAX_ROUTERS: usize = 3;
 
@@ -280,7 +279,13 @@ impl Orchestrator {
     async fn route(&self, job: &Job, open: &[OpenProject]) -> CoreResult<Option<Routed>> {
         let id = job.summary.id;
         self.job_set_status_line(id, "Choosing a project…")?;
-        let memory = memory_lines(&self.assistant_memory());
+        // Project rules need no picking: they all go to that project's agents.
+        let memory: Vec<String> = self
+            .rules()
+            .on(None)
+            .into_iter()
+            .map(|rule| rule.text)
+            .collect();
         let config = {
             let assistant = self.assistant.config.lock().expect(LOCK_POISONED);
             RouterConfig::new(assistant.command.clone(), assistant.cwd.clone())
@@ -416,7 +421,7 @@ impl Orchestrator {
                 }
                 let project_id = project.id.ok_or(CoreError::ProjectNotFound)?;
                 let (_, wsl) = self.project_root_and_backend(project_id)?;
-                let prompt = self.job_prompt(job, open, wsl);
+                let prompt = self.job_prompt(job, open, wsl, Some(&project.root));
                 let process = self
                     .spawn_agent(
                         project_id,
@@ -433,7 +438,7 @@ impl Orchestrator {
                 (process, Some(project.clone()), "")
             }
             Place::Office(kind) => {
-                let prompt = self.job_prompt(job, open, crate::platform::wsl());
+                let prompt = self.job_prompt(job, open, crate::platform::wsl(), None);
                 let spawned = self.spawn_subagent(*kind, &prompt, name, None).await?;
                 let status = match spawned.state {
                     SubagentPhase::Queued => {
@@ -600,12 +605,14 @@ impl Orchestrator {
         Ok(path.to_string_lossy().into_owned())
     }
 
-    /// [`agent_prompt`] for an agent on backend `wsl`.
+    /// [`agent_prompt`] for an agent on backend `wsl`, in the project at
+    /// `root`.
     fn job_prompt(
         &self,
         job: &Job,
         open: &[OpenProject],
         wsl: Option<&crate::platform::WslBackend>,
+        root: Option<&str>,
     ) -> String {
         let DispatchNotes { files, rules, .. } = &job.dispatch;
         let files: Vec<String> = files
@@ -615,16 +622,25 @@ impl Orchestrator {
                     .unwrap_or_else(|_| file.clone())
             })
             .collect();
-        let rules = rules.clone().unwrap_or_else(|| {
-            let mut size = 0;
-            memory_lines(&self.assistant_memory())
-                .into_iter()
-                .take_while(|line| {
-                    size += line.len();
-                    size <= MAX_UNSORTED_MEMORY_BYTES
-                })
-                .collect()
-        });
+        // As they are now: one switched off since routing no longer counts.
+        let mut size = 0;
+        let rules: Vec<String> = self
+            .rules()
+            .on(root)
+            .into_iter()
+            .filter(|rule| {
+                rule.project.is_some()
+                    || rules
+                        .as_ref()
+                        .is_none_or(|picked| picked.contains(&rule.text))
+            })
+            .filter(|rule| {
+                let fits = size + rule.text.len() <= MAX_RULE_BYTES;
+                size += if fits { rule.text.len() } else { 0 };
+                fits
+            })
+            .map(|rule| format!("- {}", rule.text))
+            .collect();
         agent_prompt(job, &files, &rules, |text| {
             [START, GO_ON, TRY_AGAIN, NO_PROJECT]
                 .iter()
@@ -725,15 +741,6 @@ fn describe(place: &Place) -> String {
         Place::Project(project) => format!("in {}", project.name),
         Place::Office(_) => "without a project".to_string(),
     }
-}
-
-/// The memory as the lines the router numbers.
-fn memory_lines(memory: &str) -> Vec<String> {
-    memory
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(str::to_string)
-        .collect()
 }
 
 #[cfg(test)]

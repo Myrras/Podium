@@ -3,6 +3,13 @@ import type { ProcessId } from "../ipc/types";
 
 type Jobs = Record<JobId, JobSummary>;
 
+/** What the empty job list offers to try; a click fills the input. */
+export const EXAMPLE_REQUESTS = [
+  "Fix the failing test",
+  "Explain how this project is put together",
+  "Write release notes for the last changes",
+];
+
 /** The job the agent in this process works on; the latest one if it had several. */
 export function jobOfProcess(
   jobs: Jobs,

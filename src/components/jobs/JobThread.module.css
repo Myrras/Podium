@@ -203,3 +203,20 @@
     transform: translateY(-2px);
   }
 }
+
+/* The quiet line under a message that sounds like a rule. */
+.offer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.offer button {
+  padding: 2px var(--sp-2);
+  font-size: var(--fs-xs);
+}

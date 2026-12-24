@@ -330,3 +330,45 @@
   font-size: var(--fs-sm);
   color: var(--text);
 }
+
+/* ── Rules ───────────────────────────────────────────────────────────────── */
+
+.rules {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ruleText {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.rules li[data-off="true"] .ruleText {
+  color: var(--text-muted);
+}
+
+.ruleForm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.ruleForm textarea {
+  resize: vertical;
+}
+
+.ruleActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+}
+
+.ruleActions select {
+  margin-right: auto;
+  min-width: 0;
+}

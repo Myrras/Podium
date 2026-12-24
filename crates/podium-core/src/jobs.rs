@@ -161,6 +161,9 @@ pub struct ThreadEntry {
     pub at: DateTime<Utc>,
     pub from: ThreadFrom,
     pub text: String,
+    /// An answer the user clicked: the words are the asker's, not theirs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub picked: bool,
 }
 
 /// A job without its thread: what the list and `jobs:changed` carry.
@@ -572,7 +575,7 @@ impl JobStore {
     /// The user's answer to `question`. Refused unless that is the open one,
     /// so a double or late click cannot answer twice or answer a newer one.
     pub fn answer(&self, id: JobId, question: QuestionId, answer: &str) -> CoreResult<Updated> {
-        let entry = new_entry(ThreadFrom::You, answer)?;
+        let mut entry = new_entry(ThreadFrom::You, answer)?;
         let mut decided = None;
         let updated = self.update(id, |job| {
             let open = job.summary.question.as_ref();
@@ -581,6 +584,7 @@ impl JobStore {
                     "this question is no longer open".to_string(),
                 ));
             }
+            entry.picked = open.is_some_and(|q| q.options.iter().any(|o| o == answer));
             let notice;
             (decided, notice) = decide(job, answer)?;
             if decided.is_none() {
@@ -1093,6 +1097,7 @@ fn new_entry(from: ThreadFrom, text: &str) -> CoreResult<ThreadEntry> {
         at: Utc::now(),
         from,
         text,
+        picked: false,
     })
 }
 

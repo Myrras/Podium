@@ -107,11 +107,53 @@ describe("AssistantPane jobs", () => {
     });
   });
 
-  it("starts on the job list, with one line when there is nothing", () => {
+  it("starts on the job list, with one line and examples when there is no job yet", async () => {
+    const user = userEvent.setup();
     render(<AssistantPane />);
-    expect(composer()).toBeInTheDocument();
-    expect(screen.getByText(/Nothing on the go/)).toBeInTheDocument();
+    expect(screen.getByText(/Say what needs doing/)).toBeInTheDocument();
     expect(screen.queryByLabelText("Message the assistant")).toBeNull();
+    expect(screen.queryByText(/The assistant is off/)).toBeNull();
+
+    // A click fills the input, another one takes its place.
+    await user.click(
+      screen.getByRole("button", { name: "Fix the failing test" }),
+    );
+    expect(composer()).toHaveValue("Fix the failing test");
+    expect(composer()).toHaveFocus();
+    await user.click(
+      screen.getByRole("button", { name: /how this project is put together/ }),
+    );
+    expect(composer()).toHaveValue("Explain how this project is put together");
+
+    // What the user typed stays.
+    await user.clear(composer());
+    await user.type(composer(), "Mine");
+    await user.click(
+      screen.getByRole("button", { name: "Fix the failing test" }),
+    );
+    expect(composer()).toHaveValue("Mine\nFix the failing test");
+  });
+
+  it("offers no examples without a project", () => {
+    useProjectStore.setState({ projects: [] });
+    render(<AssistantPane />);
+    expect(screen.getByText("Nothing on the go.")).toBeInTheDocument();
+    expect(screen.queryByText(/Say what needs doing/)).toBeNull();
+  });
+
+  it("says in one line what off means, and still takes a job", async () => {
+    const user = userEvent.setup();
+    useAssistantStore.setState({ enabled: false });
+    render(<AssistantPane />);
+    expect(screen.getByText(/The assistant is off/)).toHaveTextContent(
+      "A job you type still runs.",
+    );
+    await user.type(composer(), "Fix the footer{Enter}");
+    expect(invoke).toHaveBeenCalledWith(
+      "job_create",
+      expect.objectContaining({ text: "Fix the footer" }),
+    );
+    useAssistantStore.setState({ enabled: true });
   });
 
   it("groups and orders the jobs, with Done folded and paged", async () => {

@@ -741,7 +741,10 @@ async fn update_assistant_memory_round_trip_via_mcp() {
         .await
         .expect("update_assistant_memory");
     assert!(first_text(&saved).contains("Memory saved"));
-    assert_eq!(orch.assistant_memory(), "The user ships on Fridays.");
+    assert_eq!(orch.assistant_memory(), "- The user ships on Fridays.");
+    orch.rules()
+        .add("Never force push", None)
+        .expect("a rule of the user's");
 
     // The same tool clears it, so the assistant can drop stale notes.
     tools
@@ -750,7 +753,7 @@ async fn update_assistant_memory_round_trip_via_mcp() {
         }))
         .await
         .expect("clear memory");
-    assert_eq!(orch.assistant_memory(), "");
+    assert_eq!(orch.assistant_memory(), "- Never force push");
 
     orch.shutdown().await;
 }

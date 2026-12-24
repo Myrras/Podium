@@ -183,8 +183,8 @@ pub fn run() {
             // The personal assistant's headless CLI child runs in the app
             // data dir: a stable, writable cwd that is not one of the user's
             // projects (it is workspace-wide, not per project). Its
-            // transcript (`assistant.json`) and memory
-            // (`assistant-memory.md`) live there too.
+            // transcript (`assistant.json`) and the user's rules
+            // (`rules.json`) live there too.
             state
                 .orchestrator
                 .configure_assistant(podium_core::AssistantConfig {
@@ -208,8 +208,8 @@ pub fn run() {
             }
             // Every launch starts the assistant on a blank conversation: the
             // panel starts fresh, and a transcript
-            // replayed from days ago is mostly noise. `assistant-memory.md`
-            // survives this, and is what carries continuity instead.
+            // replayed from days ago is mostly noise. The rules
+            // survive this, and are what carries continuity instead.
             // `block_on` rather than a spawned task: `setup` runs on the main
             // thread with no reactor of its own (spawning a bare `tokio` task
             // here once aborted the app), and the clear must be done *before*
@@ -302,6 +302,10 @@ pub fn run() {
             commands::assistant::assistant_new_conversation,
             commands::assistant::assistant_memory_get,
             commands::assistant::assistant_memory_set,
+            commands::assistant::rules_list,
+            commands::assistant::rule_add,
+            commands::assistant::rule_put,
+            commands::assistant::rule_remove,
             commands::assistant::assistant_autonomy_get,
             commands::assistant::assistant_autonomy_set,
             commands::assistant::assistant_enabled_get,

@@ -45,6 +45,8 @@ import type {
   TodoInfo,
   TranscriptEntry,
   WorktreeInfo,
+  Rule,
+  Rules,
 } from "./types";
 
 /** Narrow an unknown rejection to the structured `IpcError` shape. */
@@ -737,6 +739,26 @@ export function assistantMemoryGet(): Promise<string> {
 /** Replace that memory; `""` clears it. */
 export function assistantMemorySet(content: string): Promise<void> {
   return invoke("assistant_memory_set", { content });
+}
+
+export function rulesList(): Promise<Rules> {
+  return invoke("rules_list");
+}
+
+export function ruleAdd(
+  text: string,
+  project?: Rule["project"],
+): Promise<Rules> {
+  return invoke("rule_add", { text, project });
+}
+
+/** Change a rule, or bring a removed one back at `at`. */
+export function rulePut(rule: Rule, at: number): Promise<Rules> {
+  return invoke("rule_put", { rule, at });
+}
+
+export function ruleRemove(id: string): Promise<Rules> {
+  return invoke("rule_remove", { id });
 }
 
 /** The assistant's autonomy mode (how much it may do unasked). */

@@ -146,7 +146,7 @@ describe("App", () => {
   it("shows the add-project affordances while the workspace is empty", () => {
     render(<App />);
 
-    expect(screen.getByText("Add Project…")).toBeInTheDocument();
+    expect(screen.getByText("Open a folder…")).toBeInTheDocument();
     expect(screen.getByText("Add project…")).toBeInTheDocument();
   });
 

@@ -130,6 +130,8 @@ const invoke = vi.fn((cmd: string, args?: unknown) => {
     case "issues_setup_save":
     case "issues_setup_remove":
       return Promise.resolve(sampleIssues);
+    case "rules_list":
+      return Promise.resolve({ rules: [] });
     case "assistant_autonomy_get":
       return Promise.resolve("confirm-destructive");
     case "assistant_autonomy_set":

@@ -589,13 +589,20 @@ impl Orchestrator {
         }
     }
 
-    /// What the assistant remembers across conversations (`assistant-memory.md`).
+    /// The user's rules (Settings → Assistant).
+    pub fn rules(&self) -> &crate::rules::RuleStore {
+        self.assistant.store().rules()
+    }
+
+    /// What the assistant remembers across conversations: the rules that are
+    /// on everywhere, one per line.
     pub fn assistant_memory(&self) -> String {
         self.assistant.store().memory()
     }
 
-    /// Replace that memory; an empty `content` clears it. The running session
-    /// keeps the prompt it started with — the new text lands on its next spawn.
+    /// The user's replacement of that memory; an empty `content` clears it.
+    /// The running session keeps the prompt it started with — the new text
+    /// lands on its next spawn.
     pub fn set_assistant_memory(&self, content: &str) -> CoreResult<()> {
         self.assistant.store().set_memory(content)
     }

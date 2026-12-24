@@ -272,3 +272,19 @@ describe("JobThread", () => {
     expect(input()).toHaveFocus();
   });
 });
+
+describe("JobThread rules", () => {
+  it("offers a rule under the user's own message only", async () => {
+    thread = [
+      entry("r1", "you", "Always add a test"),
+      entry("r2", "colleague", "Never mind the test"),
+    ];
+    seed();
+    render(<JobThread id="job-1" />);
+
+    expect(await screen.findAllByText("Make this a rule?")).toHaveLength(1);
+    expect(
+      screen.getByRole("button", { name: "Only sample-app" }),
+    ).toBeInTheDocument();
+  });
+});

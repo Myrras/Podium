@@ -15,10 +15,10 @@
 //!
 //! The conversation itself is persisted: an [`AssistantStore`] keeps the
 //! transcript and Claude's session id in `assistant.json`, so a restart
-//! replays the chat and resumes the same session (`--resume`). A separate
-//! `assistant-memory.md` — injected into the system prompt, updated by the
-//! assistant over MCP and editable by the user — is what it remembers across
-//! conversations.
+//! replays the chat and resumes the same session (`--resume`). The user's
+//! rules ([`crate::rules`]) — injected into the system prompt, added to by
+//! the assistant over MCP and editable by the user — are what it remembers
+//! across conversations.
 //!
 //! The assistant never writes to the chat on its own account: what needs the
 //! user is filed as Responses items by [`crate::proactivity`]. Podium still
@@ -80,6 +80,7 @@ use crate::error::{CoreError, CoreResult};
 use crate::events::{EventBus, PodiumEvent};
 use crate::ids::{PendingId, ProjectId, ProposalId, ResponseId};
 use crate::responses::{ResponseItem, ResponseKind, ResponseStore};
+use crate::rules::RuleStore;
 
 /// Tools the assistant is never allowed to run: it delegates implementation
 /// work to spawned agents instead of touching the filesystem itself, and
@@ -948,20 +949,18 @@ struct StoreInner {
     /// `assistant.json`; `None` keeps the conversation in memory (tests, or a
     /// data dir that failed to resolve).
     path: Option<PathBuf>,
-    /// `assistant-memory.md`; `None` means the assistant has no memory file.
-    memory_path: Option<PathBuf>,
     conversation: StoredConversation,
 }
 
 /// The assistant's persisted state: the transcript + session id (one JSON
 /// file, atomic writes, exactly like [`crate::todo::TodoStore`]) and the
-/// memory the user can also edit by hand (one markdown file, always read
-/// fresh from disk rather than cached).
+/// user's rules, which are its memory.
 pub struct AssistantStore {
     inner: StdMutex<StoreInner>,
     /// The Responses list. Lives here, beside the conversation, so the queue
     /// code that loses an undelivered reply can put its item back.
     responses: ResponseStore,
+    rules: RuleStore,
 }
 
 impl AssistantStore {
@@ -969,10 +968,10 @@ impl AssistantStore {
         Self {
             inner: StdMutex::new(StoreInner {
                 path: None,
-                memory_path: None,
                 conversation: StoredConversation::default(),
             }),
             responses: ResponseStore::new(),
+            rules: RuleStore::default(),
         }
     }
 
@@ -983,13 +982,31 @@ impl AssistantStore {
         let conversation = load_conversation(&path);
         let mut inner = self.inner.lock().expect(LOCK_POISONED);
         inner.path = Some(path);
-        inner.memory_path = Some(dir.join("assistant-memory.md"));
         inner.conversation = conversation;
+        drop(inner);
+        self.rules.load(dir);
     }
 
     /// The Responses list.
     pub(crate) fn responses(&self) -> &ResponseStore {
         &self.responses
+    }
+
+    /// The user's rules.
+    pub(crate) fn rules(&self) -> &RuleStore {
+        &self.rules
+    }
+
+    /// What the assistant remembers across conversations: the rules that are
+    /// on everywhere, one per line.
+    pub fn memory(&self) -> String {
+        self.rules.memory()
+    }
+
+    /// The user's replacement of that memory; an empty `content` clears it.
+    /// Takes effect in the running session's prompt only on its next (re)spawn.
+    pub fn set_memory(&self, content: &str) -> CoreResult<()> {
+        self.rules.replace_memory(content, true)
     }
 
     /// The rows the panel replays, oldest first.
@@ -1090,26 +1107,6 @@ impl AssistantStore {
             _ => {}
         }
     }
-
-    /// What the assistant remembers across conversations (empty when there is
-    /// no memory file yet). Read from disk every time — the user may edit the
-    /// file by hand.
-    pub fn memory(&self) -> String {
-        let path = self.inner.lock().expect(LOCK_POISONED).memory_path.clone();
-        path.and_then(|p| std::fs::read_to_string(p).ok())
-            .unwrap_or_default()
-    }
-
-    /// Replace the memory; an empty `content` clears it. Takes effect in the
-    /// running session's prompt only on its next (re)spawn.
-    pub fn set_memory(&self, content: &str) -> CoreResult<()> {
-        let Some(path) = self.inner.lock().expect(LOCK_POISONED).memory_path.clone() else {
-            return Err(CoreError::InvalidInput(
-                "the assistant has no memory file".to_string(),
-            ));
-        };
-        write_atomically(&path, content.as_bytes())
-    }
 }
 
 /// Read the conversation from disk; a missing or corrupt file starts empty.
@@ -1135,7 +1132,7 @@ fn save_conversation(inner: &StoreInner) -> CoreResult<()> {
 }
 
 /// Temp file + rename, so a crash mid-write can never tear the file.
-fn write_atomically(path: &Path, bytes: &[u8]) -> CoreResult<()> {
+pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> CoreResult<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -1153,9 +1150,8 @@ pub struct AssistantConfig {
     pub command: String,
     /// Working directory for the child; `None` inherits Podium's own.
     pub cwd: Option<PathBuf>,
-    /// Where `assistant.json` (transcript + session id) and
-    /// `assistant-memory.md` live; `None` keeps the conversation in memory
-    /// and leaves the assistant without a memory file.
+    /// Where `assistant.json` (transcript + session id) and `rules.json`
+    /// live; `None` keeps both in memory.
     pub data_dir: Option<PathBuf>,
 }
 
@@ -1844,7 +1840,7 @@ impl AssistantManager {
     /// heard about a finished agent whenever they next happened to type,
     /// which for a weekend meant a pile of stale `[Podium]` lines at once. A
     /// fresh session is not a stranger: every app start clears the
-    /// conversation anyway, and `assistant-memory.md` carries the continuity.
+    /// conversation anyway, and the rules carry the continuity.
     ///
     /// A spawn that fails is not fatal — the nudge simply waits in the queue,
     /// exactly as it did before. It is still not a user message: it never
@@ -3165,21 +3161,15 @@ mod tests {
     }
 
     #[test]
-    fn memory_round_trips_through_the_file_and_can_be_cleared() {
+    fn memory_round_trips_through_the_rules_and_can_be_cleared() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = store_in(dir.path());
         assert_eq!(store.memory(), "");
 
         store.set_memory("Prefers short answers.").expect("set");
-        assert_eq!(store.memory(), "Prefers short answers.");
+        assert_eq!(store.memory(), "- Prefers short answers.");
         store.set_memory("").expect("clear");
         assert_eq!(store.memory(), "");
-    }
-
-    #[test]
-    fn a_store_without_a_data_dir_cannot_hold_memory() {
-        let store = AssistantStore::new();
-        assert!(store.set_memory("anything").is_err());
     }
 
     #[test]

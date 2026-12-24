@@ -27,6 +27,7 @@ pub mod process;
 pub mod project;
 pub mod responses;
 mod router;
+pub mod rules;
 pub mod scratchpad;
 pub mod subagent;
 pub mod sweep;
@@ -69,6 +70,7 @@ pub use project::ProjectSections;
 pub use responses::{
     LabelledResponse, ResponseItem, ResponseKind, ResponseReason, ResponseState, Upsert,
 };
+pub use rules::{Rule, RuleStore, Rules};
 pub use scratchpad::ScratchpadInfo;
 pub use subagent::{
     SubagentConfig, SubagentInfo, SubagentKind, SubagentMeta, SubagentPhase, SubagentSpawned,

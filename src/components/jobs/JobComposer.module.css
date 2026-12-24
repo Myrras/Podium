@@ -59,3 +59,9 @@
 .files button {
   padding: 2px;
 }
+
+.off {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}

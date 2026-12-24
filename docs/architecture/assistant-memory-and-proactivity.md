@@ -9,13 +9,35 @@ The watcher lives in `proactivity.rs`; its setting `proactive` sits in the
 
 ## Memory
 
-**Memory** is a separate `assistant-memory.md` in the same dir: free-form
-markdown appended to the identity prompt at spawn under `# Your memory`, so it
-survives new conversations. The assistant maintains it itself through the
-`update_assistant_memory` MCP tool (full replace — an empty string clears it),
-and the user can read, edit or clear it in the panel's memory view. It is read
-fresh from disk on every spawn, so hand-editing the file works. A change
-reaches a *running* session only on its next spawn.
+The user's **rules** are the memory (`rules.rs`, `rules.json` in the same
+dir, written atomically): each has a text of one line, `on`, `project`
+(`{root, name}`; absent = everywhere), `createdAt` and `own` (added or changed
+by the user). **Settings → Assistant → Rules** edits them, and a message in a
+job's thread that starts with "always", "never", "from now on", "altijd",
+"nooit" or "voortaan" offers to add one (decided in the frontend, only for the
+user's own typed text).
+
+**Who reads which.** Only rules that are on. The dispatcher's router picks
+from the ones that count everywhere; a job's agent gets the picked ones (all of
+them when no router ran) plus every rule of its project, looked up when it
+starts, at most 8 KiB of text. The assistant's prompt (`# Your memory`, read
+at spawn, so a change reaches a *running* session only on its next one) holds
+the ones that count everywhere, one `- ` line each.
+
+**The assistant's writes.** `update_assistant_memory` replaces that list: a new
+line becomes a rule, a line left out is removed, except a rule of the user's
+own, which stays. A rule that is off or for one project is not in the list and
+is not touched; writing its text again does not turn it on. The memory view in
+the chat panel (`assistant_memory_set`) is the user's replacement, so it
+removes their own too.
+
+**The old memory file.** `assistant-memory.md` is turned into rules once
+(`converted` in `rules.json`), and never written again. One rule per non-blank
+line: a list marker is left off, everything else is literal, and the headings
+and less indented lines above it go in front ("Work › Deploys: …"). A heading
+with nothing under it is a rule itself. If the file cannot be read it is tried
+again at the next start, and Settings says so. A `rules.json` that cannot be
+read is moved to `rules.json.bad` and nothing is converted again.
 
 ## Proactivity
 
@@ -289,7 +311,7 @@ From then on `assistant_send` and
 (`assistant_nudge` / `assistant_poll` and the manager's `deliver_own`), and
 `report_to_assistant` / `spawn_subagent` over MCP answer plain text ("the
 assistant is turned off; nothing was delivered"), so no session is ever
-spawned. Transcript, memory and the Responses list stay on disk. Turning it on
+spawned. Transcript, rules and the Responses list stay on disk. Turning it on
 spawns nothing until the next send or nudge. The manager mirrors the setting
 in an atomic, preset when the settings path is set, so startup honours it too.
 

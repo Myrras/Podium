@@ -7,6 +7,7 @@ import {
   contextAttachment,
   useAssistantContext,
 } from "../../lib/assistantContext";
+import { EXAMPLE_REQUESTS } from "../../lib/jobs";
 import { setSelectedProject, useSelectionStore } from "../../lib/selection";
 import { useAssistantStore } from "../../state/assistantStore";
 import { useJobStore } from "../../state/jobStore";
@@ -72,6 +73,7 @@ export function JobComposer({
   takesRequests?: boolean;
 }) {
   const create = useJobStore((s) => s.create);
+  const enabled = useAssistantStore((s) => s.enabled);
   const [text, setText] = useState("");
   const [files, setFiles] = useState<Pending[]>([]);
   const [busy, setBusy] = useState(false);
@@ -104,7 +106,12 @@ export function JobComposer({
     const { draft, setDraft } = useAssistantStore.getState();
     if (!takesRequests || draft === null) return;
     setDraft(null);
-    setText((current) => (current ? `${current}\n${draft}` : draft));
+    // One example takes the place of another; anything typed stays.
+    setText((current) =>
+      current && !EXAMPLE_REQUESTS.includes(current)
+        ? `${current}\n${draft}`
+        : draft,
+    );
     setFocusTick((n) => n + 1);
   }, [incoming, takesRequests]);
   useEffect(() => {
@@ -268,6 +275,12 @@ export function JobComposer({
           Start
         </button>
       </div>
+      {!enabled && (
+        <p className={styles.off}>
+          The assistant is off: nothing comes in or goes out by itself. A job
+          you type still runs.
+        </p>
+      )}
     </form>
   );
 }
