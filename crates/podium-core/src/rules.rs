@@ -5,7 +5,7 @@
 //!
 //! One JSON file (`rules.json`) in the app data dir, written atomically.
 //! Until [`RuleStore::load`] is called the list is in-memory only. See
-//! "Memory" in `docs/architecture/assistant-memory-and-proactivity.md`.
+//! "Rules" in `docs/architecture/assistant-rules-and-check.md`.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};

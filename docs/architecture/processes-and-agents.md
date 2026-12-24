@@ -43,7 +43,7 @@ over MCP).
 `activity/hooks.rs` adds six Claude Code command hooks (`SessionStart`,
 `SubagentStart`, `SubagentStop`, `Stop`, `PostToolUse` on `Bash`,
 `UserPromptSubmit`) to the
-`--settings` Podium already passes, to count running sub-agents and background
+`--settings` Podium already passes, to count running sub-agents of the CLI and background
 shells. Every payload's `transcript_path` also names the Claude config dir the
 agent really uses (`Store::config_dir`). Each hook
 writes one event file (`<secs>-<pid>.json`, temp name then rename) into
@@ -53,8 +53,7 @@ payload that starts a background shell (`"backgroundTaskId"`).
 
 `SessionStart` and `UserPromptSubmit` also answer with
 `hookSpecificOutput.sessionTitle` read from `title` in that dir (a JSON
-string, `hooks::set_title`): the Claude session title, which is also its peer
-name. Podium writes it on every start and on `rename_process`, as
+string, `hooks::set_title`): the Claude session title. Podium writes it on every start and on `rename_process`, as
 `podium-<tag> <name>`, so `/resume` shows Podium's name. Claude Code applies
 `sessionTitle` only from those two events (not `PostToolUse` or `Stop`), so a
 rename lands at the agent's next prompt; at launch `SessionStart` overrides
@@ -65,7 +64,7 @@ An agent whose turn ended while a background shell still runs reads Working,
 not Idle.
 
 Injected only on native Unix. Off when the user passes their own `--settings`,
-for a lean sub-agent, on Windows and for the WSL backend; those agents have no
+for a [helper](helpers.md), on Windows and for the WSL backend; those agents have no
 counts.
 
 Cleanup: an agent missing from 60 poll rounds in a row (stopped or removed)
@@ -73,6 +72,27 @@ loses its state and directory. Rounds, not time, so a paused UI sweeps
 nothing. Counts are reset when an agent starts, so a restart starts from zero
 and its hook recreates the directory. The
 per-start wipe of the mcp config dir clears the rest.
+
+### Pushes
+
+An agent's push or PR/MR asks for permission like any command, unless the user's
+own Claude Code rules allow it. `PUSH_DENY_RULES` (`agent/mod.rs`, in every Claude
+Code agent's `--settings`; deny beats allow) block what must never go out that way:
+
+- force, `+refspec`, delete, mirror/prune/all, `--receive-pack`/`--exec`,
+  submodules, push options, `--no-verify`, tag pushes
+- URL/`@` destinations, main/master as the destination
+- any quoting, `$`/backtick/brace expansion or a literal `*` (glob refspec) in
+  a push
+- a push or a PR/MR fed through `xargs`, another repository for a PR/MR, and
+  every way to read a local file into one (`--body-file`, `--attach`, …)
+
+They match the command's text only, so these slip past (see the code comment):
+`git -C … push`, aliases, some flag clusters, an scp-style `host:path` without a
+user, an explicit push to another branch, an implicit push of a checked-out main.
+The CLI's own prompt is the backstop. The test's matcher mirrors CLI 2.1.292:
+re-check it on a CLI upgrade. With the user's own `--settings` none of this
+applies, except on a [job](jobs.md#who-asks).
 
 ### Session colour
 

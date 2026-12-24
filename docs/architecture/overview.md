@@ -18,14 +18,13 @@ podium/
 │  ├─ config.rs                # podium.yml serde types (deny_unknown_fields)
 │  ├─ process/                 # ProcessKind/Status/Spec, pty.rs (engine), scrollback.rs, supervisor.rs
 │  ├─ agent/                   # AgentAdapter trait + claude.rs (ClaudeCodeAdapter) + auggie.rs (AuggieAdapter), McpConnectInfo, settings.rs (agents.json), session_memory.rs, cleanup.rs (exited-agent sweep), folder_trust.rs (pre-accepted trust for the assistant workspace)
-│  ├─ mcp/                     # built-in MCP server (mod.rs) + the 45 tools (tools.rs, and job_tools.rs for the job ones) + stdio bridge (bridge.rs) + CLI subcommands (cli.rs)
-│  ├─ assistant.rs             # the personal assistant: headless Claude Code child, stream-json in/out, autonomy gate + proposals, transcript store, pending queue
-│  ├─ subagent.rs              # the assistant's sub-agents: kinds, phases, cap + queue (SubagentBook), launch restrictions, nudge texts
-│  ├─ responses.rs             # the assistant's Responses list (ResponseItem + persistent ResponseStore)
+│  ├─ mcp/                     # built-in MCP server (mod.rs) + the 35 tools (tools.rs, and job_tools.rs for the job ones) + stdio bridge (bridge.rs) + CLI subcommands (cli.rs)
+│  ├─ assistant.rs             # the assistant's settings (AssistantSettings), its events and the prompt of the routine check
+│  ├─ subagent.rs              # helpers, the agents of jobs without a project: kinds, phases, cap + queue (SubagentBook), launch restrictions
 │  ├─ jobs.rs                  # jobs: every request with its thread (Job + persistent JobStore)
 │  ├─ router.rs                # the dispatcher's one model call: which project a new job belongs to, and which rules apply
-│  ├─ rules.rs                 # the user's rules, the assistant's memory (RuleStore → rules.json), converted once from assistant-memory.md
-│  ├─ proactivity.rs           # EventBus watcher filing waiting / crashed agents as Responses items, and the timer of the external sweep
+│  ├─ rules.rs                 # the user's rules (RuleStore → rules.json), converted once from assistant-memory.md
+│  ├─ proactivity.rs           # the timer of the routine check, and which agents wait for the user
 │  ├─ sweep.rs                 # the external sweep's own headless Haiku session (Slack/Teams routine check); what it finds goes to orchestrator/intake.rs
 │  ├─ issues.rs                # the Git board: issues + PRs/MRs of a project's origin repo in Kanban columns (GitHub via `gh`, temporarily self-hosted GitLab)
 │  ├─ boards.rs                # persistent Git-board cache (BoardStore → boards.json, CachedBoard)
