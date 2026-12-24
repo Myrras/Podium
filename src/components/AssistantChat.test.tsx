@@ -6,12 +6,6 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: vi.fn(() => Promise.resolve(null)),
 }));
-const wav = new Uint8Array([82, 73, 70, 70]);
-vi.mock("../lib/voice", () => ({
-  startRecording: vi.fn(() =>
-    Promise.resolve({ stop: () => Promise.resolve(wav) }),
-  ),
-}));
 
 import { useSelectionStore } from "../lib/selection";
 import { useProjectStore } from "../state/projectStore";
@@ -160,19 +154,6 @@ describe("AssistantChat", () => {
 describe("AssistantChat — voice", () => {
   beforeEach(() => seed(true));
 
-  it("records while the mic is held and dictates on release", async () => {
-    const dictate = vi.fn(() => Promise.resolve());
-    useAssistantStore.setState({ dictate });
-    const user = userEvent.setup();
-    renderChat();
-    const mic = screen.getByLabelText("Hold to talk");
-    await user.pointer({ keys: "[MouseLeft>]", target: mic });
-    expect(mic).toHaveAttribute("aria-pressed", "true");
-    await user.pointer({ keys: "[/MouseLeft]", target: mic });
-    expect(dictate).toHaveBeenCalledWith(wav);
-    expect(mic).toHaveAttribute("aria-pressed", "false");
-  });
-
   it("toggles read-aloud from the header", async () => {
     const setVoice = vi.fn();
     useAssistantStore.setState({ setVoice });
@@ -186,6 +167,5 @@ describe("AssistantChat — voice", () => {
     seed(false);
     renderChat();
     expect(screen.queryByLabelText("Read replies aloud")).toBeNull();
-    expect(screen.queryByLabelText("Hold to talk")).toBeNull();
   });
 });

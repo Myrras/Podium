@@ -313,7 +313,6 @@ pub fn run() {
             commands::assistant::assistant_response_reply,
             commands::assistant::assistant_subagents_list,
             commands::assistant::assistant_subagent_stop,
-            commands::assistant::assistant_transcribe,
             commands::assistant::assistant_speak,
             commands::backend::backend_settings_get,
             commands::backend::backend_settings_set_wsl_distro,

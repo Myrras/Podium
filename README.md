@@ -434,13 +434,8 @@ they did.
   streams; a "New activity ↓" button (shown only when a new reply or notice arrives) jumps back to the bottom.
 - **Attachments** — drop, paste or pick files; images are inlined (shrunk to
   1568 px), text is inlined, everything else travels as a path.
-- **Voice (macOS)** — hold the mic button next to Send to talk; on release
-  the recording is transcribed on your Mac by whisper.cpp and sent. The
-  speaker button in the header reads replies aloud with macOS `say` (code
-  blocks and markup skipped). Nothing leaves the machine. Needs
-  `brew install whisper-cpp` and a model at
-  `~/Library/Application Support/com.podium.app/whisper/ggml-base.bin`; the
-  chat says how to get either when it is missing.
+- **Read-aloud (macOS)** — the speaker button in the header reads replies aloud
+  with macOS `say` (code blocks and markup skipped). Nothing leaves the machine.
 
 ![The assistant parking a destructive action as a proposal card, then spawning an agent](docs/media/assistant.gif)
 
@@ -463,8 +458,6 @@ through the stdio bridge (see below).
 - **Node.js** + **pnpm**
 - An agent CLI on your `PATH` if you want to spawn agents — e.g. `claude`
   ([Claude Code](https://docs.claude.com/en/docs/claude-code))
-- Optional, for the assistant's voice (macOS): `whisper-cpp` (Homebrew) and a
-  whisper model (see [The personal assistant](#the-personal-assistant))
 - Optional, on Windows: a WSL 2 distro, to run everything inside WSL (see
   [Windows with a WSL backend](#windows-with-a-wsl-backend))
 

@@ -32,7 +32,6 @@ import {
   assistantSetResponseState,
   assistantResponseReply,
   assistantSpeak,
-  assistantTranscribe,
   assistantResponsesList,
   assistantSend,
   assistantSubagentStop,
@@ -355,8 +354,6 @@ interface AssistantState {
   /** Read replies aloud. Off at every launch; off also stops the voice mid-sentence. */
   voice: boolean;
   setVoice: (on: boolean) => void;
-  /** Transcribe a push-to-talk recording and send it as the user's turn. */
-  dictate: (audio: Uint8Array) => Promise<void>;
 }
 
 /** Id of the last chat row read aloud; only newer assistant rows are read. */
@@ -440,16 +437,6 @@ export const useAssistantStore = create<AssistantState>((set, get) => ({
     spokenUpTo = messages[messages.length - 1]?.id ?? spokenUpTo;
     if (!voice) void assistantSpeak("").catch(() => {});
     set({ voice });
-  },
-  dictate: async (audio) => {
-    try {
-      const text = await assistantTranscribe(audio);
-      if (text) await get().send(text);
-      else
-        get().pushNotice("Nothing heard. Hold the mic button while you speak.");
-    } catch (e) {
-      get().pushNotice(toIpcError(e).message);
-    }
   },
   loadSubagents: async () => {
     const gen = subagentsSnapshotGen;

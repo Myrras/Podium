@@ -30,7 +30,6 @@ import {
   Italic,
   Link,
   Link2,
-  Mic,
   Volume2,
   VolumeX,
   List,
@@ -118,8 +117,7 @@ export const AttachIcon = icon(Paperclip, { size: 15 });
 export const ImageAttachmentIcon = icon(ImageGlyph, { size: 14 });
 export const FileAttachmentIcon = icon(FileGlyph, { size: 14 });
 export const ReplyIcon = icon(Reply);
-// Voice: push-to-talk, read-aloud on/off.
-export const MicIcon = icon(Mic, { size: 15 });
+// Read-aloud on/off.
 export const VoiceOnIcon = icon(Volume2);
 export const VoiceOffIcon = icon(VolumeX);
 // Overview rows: park until it changes, and bring a parked item back.

@@ -3,12 +3,11 @@
 //! message-queue settings, deciding on a proposed action, and managing the
 //! pending-input queue (edit/remove a waiting message, interrupt the running
 //! turn), the Responses list (read, mark as read, reply), and its sub-agents
-//! (list, stop), plus voice: transcribing a dictation and reading replies
-//! aloud. Replies (and the
-//! outcome of a proposal, queue and Responses changes) stream back as global
+//! (list, stop), plus reading replies aloud.
+//! Replies (and the outcome of a proposal, queue and Responses changes) stream back as global
 //! `assistant:event` events (see `events.rs`).
 
-use tauri::{AppHandle, Manager, State};
+use tauri::State;
 
 use podium_core::assistant::{AssistantPolling, SweepScope};
 use podium_core::{
@@ -272,21 +271,6 @@ pub async fn assistant_response_reply(
         .orchestrator
         .reply_assistant_response(id, &text)
         .await?)
-}
-
-/// Transcribe a push-to-talk recording (a WAV file's bytes) locally with
-/// whisper.cpp; returns the text (empty when nothing was said). The model is
-/// `{app_data_dir}/whisper/ggml-base.bin`; a missing model or `whisper-cli`
-/// fails with kind `voice` and a message that says how to install it.
-// shortcut: `audio` crosses IPC as a JSON number array (~4x its size); move to
-// a raw `tauri::ipc::Request` body if long dictations feel slow.
-#[tauri::command]
-pub async fn assistant_transcribe(app: AppHandle, audio: Vec<u8>) -> Result<String, IpcError> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| IpcError::new("io", format!("cannot resolve app data dir: {e}")))?;
-    Ok(podium_core::voice::transcribe(audio, dir.join(podium_core::voice::MODEL_FILE)).await?)
 }
 
 /// Read `text` aloud with macOS `say`, cutting off what is still being read;

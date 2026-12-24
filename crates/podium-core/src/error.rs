@@ -104,7 +104,7 @@ pub enum CoreError {
     #[error("{0}")]
     IssuesMove(String),
 
-    /// Speech-to-text or read-aloud failed; Podium-owned text only.
+    /// Read-aloud failed; Podium-owned text only.
     #[error("{0}")]
     Voice(String),
 

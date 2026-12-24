@@ -18,8 +18,6 @@ import {
 } from "../lib/assistantContext";
 import { useSelectionStore } from "../lib/selection";
 import { textPreview } from "../lib/textPreview";
-import type { Recording } from "../lib/voice";
-import { startRecording } from "../lib/voice";
 import type { ChatMessage, ChatProposal } from "../state/assistantStore";
 import { useAssistantStore } from "../state/assistantStore";
 import { Markdown } from "./Markdown";
@@ -31,7 +29,6 @@ import {
   FileAttachmentIcon,
   ImageAttachmentIcon,
   MemoryIcon,
-  MicIcon,
   ReplyIcon,
   SendIcon,
   StopIcon,
@@ -261,9 +258,6 @@ export function AssistantChat({
   const setDraft = useAssistantStore((s) => s.setComposer);
   const voice = useAssistantStore((s) => s.voice);
   const setVoice = useAssistantStore((s) => s.setVoice);
-  const dictate = useAssistantStore((s) => s.dictate);
-  const [mic, setMic] = useState<"idle" | "recording" | "transcribing">("idle");
-  const recording = useRef<Promise<Recording> | null>(null);
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [dragOver, setDragOver] = useState(false);
   // What the user has selected elsewhere in Podium, shown as chips and
@@ -462,36 +456,6 @@ export function AssistantChat({
       ...toSend.map(toAttachment),
       ...activeContext.map(contextAttachment),
     ]);
-  }
-
-  /** Push-to-talk: record while the mic button is held. */
-  function startTalking() {
-    if (recording.current || mic !== "idle") return;
-    const rec = startRecording();
-    recording.current = rec;
-    setMic("recording");
-    rec.catch((e: unknown) => {
-      recording.current = null;
-      setMic("idle");
-      pushNotice(
-        `The microphone is not available: ${e instanceof Error ? e.message : String(e)}`,
-      );
-    });
-  }
-
-  /** Released: transcribe locally and send what was said. */
-  async function stopTalking() {
-    const rec = recording.current;
-    if (!rec) return;
-    recording.current = null;
-    setMic("transcribing");
-    try {
-      await dictate(await (await rec).stop());
-    } catch {
-      // A failed start was already reported by startTalking.
-    } finally {
-      setMic("idle");
-    }
   }
 
   /**
@@ -784,35 +748,6 @@ export function AssistantChat({
                   }
                 }}
               />
-              <button
-                type="button"
-                className={styles.iconBtn}
-                aria-label="Hold to talk"
-                title={
-                  mic === "transcribing"
-                    ? "Transcribing…"
-                    : "Hold to talk: transcribed on this machine, then sent"
-                }
-                aria-pressed={mic === "recording"}
-                disabled={mic === "transcribing"}
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  startTalking();
-                }}
-                onPointerUp={() => void stopTalking()}
-                onPointerLeave={() => void stopTalking()}
-                onKeyDown={(e) => {
-                  if ((e.key === " " || e.key === "Enter") && !e.repeat) {
-                    e.preventDefault();
-                    startTalking();
-                  }
-                }}
-                onKeyUp={(e) => {
-                  if (e.key === " " || e.key === "Enter") void stopTalking();
-                }}
-              >
-                <MicIcon />
-              </button>
               <button
                 type="submit"
                 className={styles.sendBtn}

@@ -857,15 +857,6 @@ export function assistantResponseReply(
   return invoke("assistant_response_reply", { id, text });
 }
 
-/**
- * Transcribe a push-to-talk recording (WAV bytes) locally with whisper.cpp.
- * Resolves to the text, `""` when nothing was said; a missing whisper.cpp or
- * model rejects with kind `voice` and how to install it.
- */
-export function assistantTranscribe(audio: Uint8Array): Promise<string> {
-  return invoke("assistant_transcribe", { audio: Array.from(audio) });
-}
-
 /** Read `text` aloud (macOS `say`), cutting off what is still being read; `""` only stops. */
 export function assistantSpeak(text: string): Promise<void> {
   return invoke("assistant_speak", { text });

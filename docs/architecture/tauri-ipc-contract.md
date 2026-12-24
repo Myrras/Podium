@@ -166,7 +166,6 @@ maps camelCase JS argument keys to the snake_case Rust parameters.
 | `assistant_responses_list` | –                                        | `ResponseItem[]` (newest first) |
 | `assistant_set_response_state` | `{ key, state }` (`open`/`parked`/`dismissed`; unknown key: `responseNotFound`) | – |
 | `assistant_response_reply` | `{ id, text }`                           | `bool` — as `assistant_send` |
-| `assistant_transcribe`  | `{ audio }` (WAV bytes as a number array; whisper.cpp, local) | `string` (`""` = nothing heard; missing whisper/model: `voice`) |
 | `assistant_speak`       | `{ text }` (macOS `say`; cuts off the current read-out; `""` only stops) | – |
 
 ## Window

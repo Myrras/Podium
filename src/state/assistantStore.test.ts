@@ -41,7 +41,6 @@ vi.mock("../ipc/commands", () => ({
   assistantSubagentsList: vi.fn(() => Promise.resolve([])),
   assistantSubagentStop: vi.fn(() => Promise.resolve()),
   assistantSpeak: vi.fn(() => Promise.resolve()),
-  assistantTranscribe: vi.fn(() => Promise.resolve("")),
   toIpcError: (e: unknown) => {
     if (typeof e === "object" && e !== null && "kind" in e && "message" in e) {
       return e as { kind: string; message: string };
@@ -68,7 +67,6 @@ import {
   assistantSpeak,
   assistantSubagentStop,
   assistantSubagentsList,
-  assistantTranscribe,
 } from "../ipc/commands";
 import type { ResponseItem, SubagentInfo } from "../ipc/types";
 
@@ -1153,7 +1151,6 @@ describe("assistantStore — voice", () => {
     vi.mocked(assistantSend).mockClear();
     vi.mocked(assistantSend).mockResolvedValue(true);
     vi.mocked(assistantSpeak).mockClear();
-    vi.mocked(assistantTranscribe).mockReset();
     useAssistantStore.setState({ messages: [], busy: false, voice: false });
   });
 
@@ -1188,37 +1185,5 @@ describe("assistantStore — voice", () => {
     store.apply({ type: "message", text: "Not read." });
     store.apply({ type: "turnEnd", error: null });
     expect(assistantSpeak).not.toHaveBeenCalled();
-  });
-
-  it("sends a dictation as the user's turn", async () => {
-    vi.mocked(assistantTranscribe).mockResolvedValue(
-      "Zet hem op info klant nodig",
-    );
-    const audio = new Uint8Array([1, 2]);
-    await useAssistantStore.getState().dictate(audio);
-    expect(assistantTranscribe).toHaveBeenCalledWith(audio);
-    expect(assistantSend).toHaveBeenCalledWith(
-      "Zet hem op info klant nodig",
-      [],
-    );
-  });
-
-  it("reports silence and a missing whisper.cpp in the chat, sending nothing", async () => {
-    await useAssistantStore.getState().dictate(new Uint8Array());
-    vi.mocked(assistantTranscribe).mockRejectedValue({
-      kind: "voice",
-      message:
-        "whisper.cpp is not installed: run `brew install whisper-cpp`, then try again.",
-    });
-    await useAssistantStore.getState().dictate(new Uint8Array());
-    expect(assistantSend).not.toHaveBeenCalled();
-    const notices = useAssistantStore
-      .getState()
-      .messages.filter((m) => m.role === "notice")
-      .map((m) => m.text);
-    expect(notices).toEqual([
-      "Nothing heard. Hold the mic button while you speak.",
-      "whisper.cpp is not installed: run `brew install whisper-cpp`, then try again.",
-    ]);
   });
 });

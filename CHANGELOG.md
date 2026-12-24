@@ -19,7 +19,7 @@ when it merges.
 - Floor mode: a front desk in the corner with the assistant's bot and a queue of open items (Reply, Park, Dismiss; messages: Reply or Done), and desks that show agents ready to review or parked. In Floor mode the title bar's Assistant button is gone and the assistant's power button sits on the front desk.
 - Settings > Assistant > Desktop notifications: notify when an agent asks a question, crashed or is ready to review. Messages never notify.
 - The assistant's bot reads through letters while it checks Slack and Teams.
-- Voice for the assistant (macOS): hold the mic button to talk, transcribed on your Mac by whisper.cpp; the speaker button reads replies aloud. Nothing leaves the machine.
+- Read-aloud for the assistant (macOS): the speaker button reads replies aloud. Nothing leaves the machine.
 - Floor mode: keep agents in view; edge beacons show focused agents that are off screen.
 - The routine Slack/Teams check can be limited to specific channels and people (Settings → External polling).
 - Settings → External polling has switches for Slack direct messages, public channels and private channels, and each listed Slack channel can be switched off without removing it. Message items that fall out of scope leave the overview, also when nothing is left to check.
