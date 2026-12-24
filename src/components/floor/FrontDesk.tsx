@@ -14,7 +14,7 @@ import { formatRelativeTime } from "../../lib/dateFormat";
 import { showAgent } from "../../lib/floor/camera";
 import { roomOf, useRooms } from "../../lib/floor/rooms";
 import { personSheet } from "../../lib/floor/sprites";
-import { groupJobs } from "../../lib/jobs";
+import { groupJobs, jobAgentKeys } from "../../lib/jobs";
 import { useKeepFocus } from "../../lib/useKeepFocus";
 import { useAssistantStore } from "../../state/assistantStore";
 import { useFloorStore } from "../../state/floorStore";
@@ -49,9 +49,7 @@ export function FrontDesk({
   const [surfaceRef] = useKeepFocus();
   const { forYou } = groupJobs(jobs, order);
   // An agent with a job is queued as that job, not twice.
-  const withJob = new Set(
-    order.map((id) => `agent:${jobs[id]?.agent?.processId}`),
-  );
+  const withJob = jobAgentKeys(jobs);
   const open = responses
     .filter((r) => r.state === "open" && !withJob.has(r.key))
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));

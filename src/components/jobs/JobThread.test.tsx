@@ -17,6 +17,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 import type { JobSummary, ThreadEntry } from "../../ipc/jobs";
+import { useAssistantStore } from "../../state/assistantStore";
 import { useJobStore } from "../../state/jobStore";
 import { useProcessStore } from "../../state/processStore";
 import { JobThread } from "./JobThread";
@@ -24,6 +25,7 @@ import { asking, colleague, entry, job } from "./testJobs";
 
 const initial = useJobStore.getState();
 const initialProcesses = useProcessStore.getState();
+const initialAssistant = useAssistantStore.getState();
 let thread: ThreadEntry[];
 let refuse: boolean;
 
@@ -49,6 +51,7 @@ describe("JobThread", () => {
   beforeEach(() => {
     useJobStore.setState(initial, true);
     useProcessStore.setState(initialProcesses, true);
+    useAssistantStore.setState(initialAssistant, true);
     thread = [];
     refuse = false;
     vi.mocked(invoke).mockImplementation((command) => {
@@ -185,6 +188,42 @@ describe("JobThread", () => {
     await open({ defaultTab: "terminal" });
     expect(screen.getByText("The agent is not running.")).toBeInTheDocument();
   });
+
+  it.each([
+    ["2024-04-03T12:00:00Z", true],
+    [null, false], // queued: no terminal yet
+  ])(
+    "shows the terminal of a sub-agent started at %s",
+    async (startedAt, shown) => {
+      seed({ agent: { name: "Ada", processId: "sub-1" } });
+      useAssistantStore.setState({
+        subagents: [
+          {
+            id: "sub-1",
+            name: "Ada",
+            kind: "full",
+            task: "Sort the sample notes",
+            phase: startedAt ? "running" : "queued",
+            status: {
+              state: "running",
+              pid: 1,
+              since: "2024-04-03T12:00:00Z",
+            },
+            createdAt: "2024-04-03T12:00:00Z",
+            startedAt,
+            endedAt: null,
+            expiresAt: null,
+            result: null,
+            error: null,
+            question: null,
+          },
+        ],
+      });
+      await open({ defaultTab: "terminal" });
+      expect(!!screen.queryByTestId("terminal-view")).toBe(shown);
+      expect(!!screen.queryByText("The agent is not running.")).toBe(!shown);
+    },
+  );
 
   it("says when the job is gone", async () => {
     const onClose = vi.fn();

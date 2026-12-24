@@ -51,18 +51,26 @@ function useLeaving(room: RoomModel) {
 const askedAt = ({ job }: DeskModel) => Date.parse(job?.updatedAt ?? "");
 
 /**
- * The job whose question bubble is open, one per room: the one the user picked
- * by its mark, else the one that waits longest. It stays open while others
- * come and go, so no button moves from under the pointer.
+ * The job whose question bubble is open, at most one per room: the one the user
+ * picked by its mark, else the one that waits longest. It stays open while
+ * others come and go, so no button moves from under the pointer. Closing it
+ * keeps the questions of that moment shut; a new one still opens by itself.
  */
 function useOpenQuestion(desks: DeskModel[]) {
   const [picked, pick] = useState<JobId | null>(null);
+  const [shut, setShut] = useState<string[]>([]);
   const asking = desks.filter((d) => d.job?.question?.to === "you");
   const open = asking.some((d) => d.job?.id === picked)
     ? picked
-    : (asking.sort((a, b) => askedAt(a) - askedAt(b))[0]?.job?.id ?? null);
+    : (asking
+        .filter((d) => !shut.includes(d.job!.question!.id))
+        .sort((a, b) => askedAt(a) - askedAt(b))[0]?.job?.id ?? null);
   if (open !== picked) pick(open);
-  return [open, pick] as const;
+  const close = () => {
+    setShut(asking.map((d) => d.job!.question!.id));
+    pick(null);
+  };
+  return [open, pick, close] as const;
 }
 
 export const Room = memo(function Room({ room }: { room: RoomModel }) {
@@ -71,7 +79,7 @@ export const Room = memo(function Room({ room }: { room: RoomModel }) {
   const dragId = useRef<string | null>(null);
   const [overId, setOverId] = useState<string | null>(null);
   const leaving = useLeaving(room);
-  const [question, openQuestion] = useOpenQuestion(room.desks);
+  const [question, openQuestion, closeQuestion] = useOpenQuestion(room.desks);
   const style = {
     left: rect.x,
     top: rect.y,
@@ -150,6 +158,7 @@ export const Room = memo(function Room({ room }: { room: RoomModel }) {
                 job={job}
                 open={question === job.id}
                 onOpen={() => openQuestion(job.id)}
+                onClose={closeQuestion}
                 room={rect}
                 index={i}
                 marks={room.marks}

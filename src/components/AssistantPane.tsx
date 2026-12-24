@@ -162,11 +162,15 @@ export function AssistantPane() {
 function OpenJob({ id, onBack }: { id: string; onBack: () => void }) {
   const processId = useJobStore((s) => s.jobs[id]?.agent?.processId);
   const active = useProcessStore((s) => s.activeProcessId);
+  // A sub-agent's terminal is in the work area by its own route.
+  const openSubagent = useLayoutStore((s) => s.openSubagent);
+  const asSubagent = !!processId && processId === openSubagent;
   // Anything else in the work area takes the terminal's place there.
   const covered = useLayoutStore(
     (s) => !!(s.openBoard || s.openScratchpad || s.openTodo || s.openSubagent),
   );
-  const inWorkArea = !!processId && processId === active && !covered;
+  const inWorkArea =
+    asSubagent || (!!processId && processId === active && !covered);
   return (
     <div className={styles.thread}>
       <button
@@ -181,7 +185,10 @@ function OpenJob({ id, onBack }: { id: string; onBack: () => void }) {
         id={id}
         onShowHere={
           inWorkArea
-            ? () => useProcessStore.getState().setActiveProcess(null)
+            ? () => {
+                if (asSubagent) useLayoutStore.getState().clearOpenSubagent();
+                else useProcessStore.getState().setActiveProcess(null);
+              }
             : undefined
         }
       />

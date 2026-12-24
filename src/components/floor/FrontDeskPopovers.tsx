@@ -9,7 +9,7 @@
 
 import { useEffect, useState } from "react";
 
-import { groupJobs } from "../../lib/jobs";
+import { groupJobs, jobAgentKeys } from "../../lib/jobs";
 import { useAssistantStore } from "../../state/assistantStore";
 import { useFloorStore } from "../../state/floorStore";
 import { useJobStore } from "../../state/jobStore";
@@ -82,8 +82,10 @@ export function FrontDeskPopovers() {
 function NeedsList() {
   const jobs = useJobStore((s) => s.jobs);
   const order = useJobStore((s) => s.order);
-  const responses = useAssistantStore((s) => s.responses.length);
+  const responses = useAssistantStore((s) => s.responses);
   const { forYou } = groupJobs(jobs, order);
+  // As on the desk: an agent with a job is listed as that job, not twice.
+  const withJob = jobAgentKeys(jobs);
   return (
     <>
       {forYou.length > 0 && (
@@ -96,7 +98,9 @@ function NeedsList() {
         </ul>
       )}
       {/* Its "Nothing needs you" would contradict the jobs above. */}
-      {(forYou.length === 0 || responses > 0) && <ResponsesSection />}
+      {(forYou.length === 0 || responses.some((r) => !withJob.has(r.key))) && (
+        <ResponsesSection hideKeys={withJob} />
+      )}
     </>
   );
 }

@@ -23,8 +23,8 @@ One window, three columns:
   Processes, Terminals, Worktrees and Scratchpads.
 - **Middle — the work area.** A real terminal for whatever you have focused,
   or the detail pane of a to-do or scratchpad.
-- **Right — the personal assistant.** A chat panel that can see and drive
-  everything Podium manages, across all open projects.
+- **Right — the personal assistant.** Your list of jobs, and a chat that can see
+  and drive everything Podium manages, across all open projects.
 
 ## Feature tour
 
@@ -54,7 +54,7 @@ section. With Worktrees off, a worktree's terminals are listed under Terminals.
 
 Podium has two views. **Project mode** is the sidebar and work area above.
 **Floor mode** replaces them with a map: a **room per project**, a **desk per
-agent**. Podium asks which you want on first start (and once after updating
+job or agent**. Podium asks which you want on first start (and once after updating
 from a version without it). Closing the question without choosing gives you
 Project mode for that run and asks again next start. Switch any time in
 Settings > General > Appearance > View.
@@ -67,7 +67,12 @@ Settings > General > Appearance > View.
   saved; **Reset layout** puts every room back. The header's chips,
   a click on a nameplate and **Fit all** move the camera to one project or to all
   of them; Esc shows everything.
-- **Desks.** A working agent types in a lit room; an idle one is a grey bot with
+- **Desks.** Every desk is a job: answer a question above the desk, or click the
+  desk for the thread. The desk shows the job and the colleague it is for; a
+  click on the **?** of an open question puts it away. A finished job clears its
+  desk once you have closed the thread, and jobs without a project get their own
+  room, the **Front office**. An agent without a job has a desk under its own
+  name. A working agent types in a lit room; an idle one is a grey bot with
   a floating Zzz in a quiet room (flat background), one that waits on you has an
   amber **?**, ended and crashed ones are grey without Zzz (crashed with a red
   **!**). Each agent in a room has its own bot design (8 in all). Sub-agents
@@ -92,8 +97,9 @@ Settings > General > Appearance > View.
   rack light or a popover row for its menu. A section hidden for the project
   hides its fixture. Drag the corner of an open to-do or scratchpad, or of
   the terminal or Git board modal, to resize it; the size is kept for next time.
-- **Terminal.** A click on a desk or service opens its terminal in a modal over the
-  floor. Esc goes to the terminal, so it does not close the modal: click
+- **Terminal.** A click on a service, a terminal or an agent without a job opens
+  its terminal in a modal over the floor (a job's terminal is a tab of its
+  thread). Esc goes to the terminal, so it does not close the modal: click
   beside it to hide it. The modal has one header bar (the terminal's own) with the
   terminal's state. Stop is an icon at the far left and asks first; **×** closes
   the agent or terminal (stops and removes it) and asks first; Shift + click skips the
@@ -107,13 +113,20 @@ Settings > General > Appearance > View.
   terminal and run a command in the worktree (both only with Terminals on), and to remove it (not while a process runs there). **⋯** is the project menu:
   rename, colour, Git board (a modal over the floor; Esc or a click beside it closes it), Reload podium.yml, Remove project. A `podium.yml` error shows as an icon on the nameplate and as text in **⋯**. **Add project...** is
   the last chip in the header.
-- **Front desk.** The assistant sits in the bottom-right corner of the map with
-  a queue of what needs you. Hover an item for Reply, Park and Dismiss (a message: Reply or Done); click it
-  to fly to that agent (which takes the item off the queue). Past six items, **+N** opens the full list; its bot opens
-  the chat above the desk. The desk's power button turns the assistant on or off. Esc inside closes it.
-  A desk shows a tick when its agent is ready to review (opening the agent clears it), and sleeps while its
-  item is parked. While the assistant checks Slack and Teams, its bot reads
-  through letters.
+- **Front desk.** The assistant sits in the bottom-right corner of the map, and
+  it is where [jobs](#the-personal-assistant) start and come back: type one and
+  press Enter. The figures are the jobs that need you (**?** a question, **✓** a
+  result; a colleague's job carries their name); hover one to answer it, or
+  click it to open the job. When a new job gets its project, a paper flies to
+  that room. The tray holds the finished jobs, with **Reopen**. Behind the jobs
+  queue the open items of the overview (below), except those about an agent that
+  has a job: hover one for Reply, Park and Dismiss (a message: Reply or Done);
+  click it to fly to that agent (which takes the item off the queue). Past six,
+  **+N** opens the full list; the bot opens the chat above the desk. The desk's
+  power button turns the assistant on or off. Esc inside a popover closes it.
+  A desk shows a tick when its agent is ready to review (opening the agent
+  clears it), and sleeps while its item is parked. While the assistant checks
+  Slack and Teams, its bot reads through letters.
 - **Waypoints.** A room that needs you while out of view gets a marker on the edge
   of the map with an amber **?** (waiting agents) or red **!** (crashed) count;
   click it to fly there. Counts also show in the header, the chips and nameplates.
@@ -291,9 +304,27 @@ demand; a failed refresh keeps the last board with the error inline.
 
 ### The personal assistant
 
-A workspace-wide chat panel backed by a long-lived headless Claude Code
-session with its own MCP endpoint into Podium. It reads and drives everything
-Podium manages, but **only orchestrates** — project code work goes out to a
+A workspace-wide panel that opens on your list of jobs, with a chat one switch
+away (**Chat** in its header). In Floor mode the front desk takes its place.
+
+- **Jobs** — a job is one request with its own thread. Type what needs doing at
+  the top and press Enter; drop or paste files onto that line to send them
+  along. Podium finds the project and starts an agent there by itself, and asks
+  first when it is not sure or when your autonomy setting wants a yes. The list
+  has **For you** (questions, then results, the longest waiting first, then the
+  overview's items), **Underway** and **Done**. Answer a question on its card.
+  Click a card for its thread, where you can send a message and **Reopen** a
+  finished job, and for the agent's terminal; **Back** or Esc returns to the
+  list. The title-bar button counts the jobs that need you. The agent reports
+  through three tools: `job_update` (what it is doing), `job_ask` (a question)
+  and `job_done` (the result). Messages are typed into its terminal once it is
+  free: not over your unsent draft or an open menu. A stopped agent that is
+  still in the sidebar is resumed first; after a restart of Podium, a job's
+  agent is not brought back yet.
+
+The chat is backed by a long-lived headless Claude Code session with its own MCP
+endpoint into Podium. It reads and drives everything Podium manages, but
+**only orchestrates** — project code work goes out to a
 spawned agent, and lookups and other one-off work go to its own sub-agents (see
 below); the one thing it does itself is send a message you ask it to send. Its
 replies stay short: real warnings and whether agents are done, no recap of what
@@ -363,7 +394,7 @@ they did.
   open it from the list and answer "Yes, I trust this folder" once.
 - **Power switch** — the power button in the title bar (next to the assistant
   button; on the front desk in Floor mode) turns the assistant off: no session, no desktop
-  notifications, and its running sub-agents are stopped. The panel then shows
+  notifications, and its running sub-agents are stopped. The chat then shows
   "The assistant is off" with a *Turn on* button; the choice is remembered.
 - **From the Claude desktop app** — connect the app in Settings → MCP and it
   can message the assistant for you and read its answer. Those messages show
@@ -374,7 +405,9 @@ they did.
   a blank conversation.
 - **Overview** — the assistant is silent by default: it never writes to the
   chat on its own. What needs you is kept as a list, *Needs you* and *Parked*
-  (the Responses list, pinned above the chat; the front desk in Floor mode):
+  (the Responses list, under **For you** in the job list and pinned above the
+  chat, the front desk in Floor mode; the job list and the front desk leave out
+  agents that have a job):
   an agent waiting on you, an agent that crashed, an agent ready to review
   (it reported back or finished its to-do), and Slack/Teams messages waiting
   for you. Each row shows the agent's bot with its state; click it to go to the
@@ -443,10 +476,11 @@ they did.
 ### Built-in MCP server
 
 Podium runs a bearer-authenticated MCP server on an ephemeral localhost port
-and exposes **40 tools** over it (34 to the agents it spawns; the assistant's route adds `add_response` and the sub-agent tools; external apps get the agents' ones plus `message_assistant` and `read_assistant`; a lookup sub-agent's own route serves only the read-only tools and its report): process inspection and control, agent
+and exposes **43 tools** over it (37 to the agents it spawns; the assistant's route adds `add_response` and the sub-agent tools; external apps get the agents' ones without the three job tools, plus `message_assistant` and `read_assistant`; a lookup sub-agent's own route serves only the read-only tools and its report): process inspection and control, agent
 spawning (and respawning a stuck agent with the answer in its prompt), the
 full to-do, scratchpad and worktree surfaces, the Git board (`get_board`,
-`move_board_item`), assistant memory, Responses items and sub-agents, and sender
+`move_board_item`), assistant memory, Responses items and sub-agents, the job
+tools (`job_update`, `job_ask`, `job_done`), and sender
 verification for cross-session messages.
 
 Agents Podium spawns get the URL + token automatically. External clients go
@@ -578,8 +612,9 @@ Podium leans on direct manipulation, so a fair amount is not signposted.
 | Keys                       | Where                | Does                                                             |
 | -------------------------- | -------------------- | ---------------------------------------------------------------- |
 | `⌘,` / `Ctrl+,`            | anywhere             | Open Settings (macOS goes through the native menu item)           |
-| `Enter` / `Shift+Enter`    | assistant composer   | Send / newline                                                    |
-| `↑` / `↓`                  | assistant composer   | Shell-style recall of your previous messages                      |
+| `Enter` / `Shift+Enter`    | job and chat composer | Start the job, or send / newline                                 |
+| `Escape`                   | an open job          | Back to the list                                                  |
+| `↑` / `↓`                  | chat composer        | Shell-style recall of your previous messages                      |
 | `⌘Enter` / `Ctrl+Enter`     | New agent dialog     | Start the agent, also from the prompt field                       |
 | `Enter` / `Escape`         | any inline field     | Commit / cancel a rename, tag, to-do or title edit                |
 | `F5`, `⌘R` / `Ctrl+R`      | anywhere             | Deliberately swallowed — a reload would take your agents with it  |
@@ -602,7 +637,7 @@ last) line, so a multi-line draft still navigates normally.
 - **⌘/Ctrl+click** a to-do or scratchpad title, or an agent/process row, to
   add it to a multi-select; **Shift+click** to extend the range over a list.
   Selected rows become chips above the assistant's composer, so your next
-  message to it carries them as context; for to-dos and scratchpads the
+  job or chat message carries them as context; for to-dos and scratchpads the
   selection bar also starts one agent on the whole group. Selecting *text*
   anywhere — a detail pane, a terminal — does the same. Opening an item
   deliberately does not select it, and each chip has an × to drop it from the
@@ -614,7 +649,7 @@ last) line, so a multi-line draft still navigates normally.
   both widths persist.
 - **Collapse** a project header to fold all its subsections away; that too is
   remembered, per project.
-- **Drop or paste** files and images straight onto the assistant panel.
+- **Drop or paste** files and images straight onto the job line or the chat.
 - Right-click is suppressed outside text fields — the webview's "Save as /
   Print" menu is not something a desktop app should offer.
 

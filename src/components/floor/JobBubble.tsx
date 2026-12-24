@@ -22,6 +22,7 @@ export function JobBubble({
   job,
   open,
   onOpen,
+  onClose,
   room,
   index,
   marks,
@@ -30,6 +31,7 @@ export function JobBubble({
   open: boolean;
   /** Open this one instead of the room's other bubble. */
   onOpen: () => void;
+  onClose: () => void;
   room: Size;
   /** The desk, among those of the room. */
   index: number;
@@ -49,7 +51,9 @@ export function JobBubble({
         aria-expanded={shown}
         onMouseEnter={onOpen}
         onFocus={onOpen}
+        // Hovering opens on entry only, so a click here closes for good.
         onClick={() => {
+          if (shown) return onClose();
           onOpen();
           // Too far out for a bubble: the thread has the question too.
           if (!readable) useFloorStore.getState().openJob(job.id);

@@ -208,6 +208,41 @@ describe("AssistantPane jobs", () => {
     expect(screen.getByTestId("term")).toBeInTheDocument();
   });
 
+  it("does not mount a sub-agent's terminal that the work area shows", async () => {
+    const user = userEvent.setup();
+    useAssistantStore.setState({
+      subagents: [
+        {
+          id: "sub-1",
+          name: "Ada",
+          kind: "full",
+          task: "Sort the sample notes",
+          phase: "running",
+          status: { state: "running", pid: 1, since: "2024-04-03T12:00:00Z" },
+          createdAt: "2024-04-03T12:00:00Z",
+          startedAt: "2024-04-03T12:00:00Z",
+          endedAt: null,
+          expiresAt: null,
+          result: null,
+          error: null,
+          question: null,
+        },
+      ],
+    });
+    useLayoutStore.setState({ openSubagent: "sub-1" });
+    seed(job({ agent: { name: "Ada", processId: "sub-1" } }));
+    render(<AssistantPane />);
+    await user.click(
+      screen.getByRole("button", { name: "Fix the sample export" }),
+    );
+    await user.click(screen.getByRole("tab", { name: "Terminal" }));
+    expect(screen.queryByTestId("term")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Show it here" }));
+    expect(useLayoutStore.getState().openSubagent).toBeNull();
+    expect(screen.getByTestId("term")).toBeInTheDocument();
+  });
+
   it("starts a job in the attached project, with the other context", async () => {
     const user = userEvent.setup();
     useSelectionStore.setState({

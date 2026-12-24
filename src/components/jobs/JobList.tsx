@@ -3,7 +3,7 @@
 import { useState } from "react";
 
 import type { JobSummary } from "../../ipc/jobs";
-import { groupJobs } from "../../lib/jobs";
+import { groupJobs, jobAgentKeys } from "../../lib/jobs";
 import { useAssistantStore } from "../../state/assistantStore";
 import { useJobStore } from "../../state/jobStore";
 import { CaretIcon } from "../icons";
@@ -24,12 +24,7 @@ export function JobList({ onOpen }: { onOpen: (id: string) => void }) {
 
   const { forYou, underway, done } = groupJobs(jobs, order);
   // An agent with a job is already a card here.
-  const agentKeys = new Set(
-    order.flatMap((id) => {
-      const processId = jobs[id]?.agent?.processId;
-      return processId ? [`agent:${processId}`] : [];
-    }),
-  );
+  const agentKeys = jobAgentKeys(jobs);
   const hasResponses = responses.some((r) => !agentKeys.has(r.key));
 
   const lastAt = done.findIndex((j) => j.id === last);

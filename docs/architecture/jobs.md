@@ -3,8 +3,14 @@
 A **job** is one request with its own thread, shared by the user, the agent
 working on it and whoever asked (the user or a colleague). It lives in
 `crates/podium-core/src/jobs.rs` (types + `JobStore`) and
-`orchestrator/jobs.rs` (the `Orchestrator` methods). There is no UI yet, and
-the seams below still do nothing.
+`orchestrator/jobs.rs` (the `Orchestrator` methods). A new job is
+[dispatched](#dispatch) to an agent, which reports back with its
+[tools](#agent-tools); messages reach it by [delivery](#delivery). The UI is the
+job list in the assistant panel (`src/components/jobs/`) and, in Floor mode, the
+[front desk](floor-mode.md#front-desk) and the
+[desks](floor-mode.md#jobs-on-the-floor). Bringing
+back a job's agent that has no process (`orchestrator/lifecycle.rs`) is not
+built yet: see [Seams](#seams).
 
 ## Shape
 
@@ -79,9 +85,9 @@ never both and never neither:
   message. That is a timeout, an earlier answer, a replaced question, a finished
   job, or an ordinary message (`job_send`) instead of an answer.
 
-"Passes on" above is this rule. "Tells the agent" is `deliver` when the agent has a `processId`, else
-`resume_job_agent`; without an agent nothing, since the dispatcher starts one
-from the thread.
+"Passes on" above is this rule. "Tells the agent" is [`deliver`](#delivery) when
+the agent has a `processId`, else `resume_job_agent`; without an agent it is the
+dispatcher's ([Dispatch](#dispatch)).
 
 ## Agent tools
 
@@ -226,7 +232,8 @@ same question at startup; nothing starts unasked.
 
 `Job.dispatch` (`DispatchNotes`) holds what must survive a restart: the paths of
 the attachments, the memory lines the router picked, whether the user let an
-untrusted colleague in, and what the last question was about. Not for the UI.
+untrusted colleague in, and what the last question was about. Not for the UI:
+`job_get` leaves it out.
 
 **The router** is `claude -p` on Haiku with no tools, MCP servers, hooks or
 `CLAUDE.md`, in an empty folder (`router-workspace`): 25 seconds a try, two
@@ -252,24 +259,22 @@ Each is a file of its own, so the task that fills it in owns the whole file:
 
 | Seam | Owner | Now |
 | ---- | ----- | --- |
-| `orchestrator/dispatch.rs`: `dispatch_job` | dispatcher | does nothing |
-| `orchestrator/delivery.rs`: `deliver` → `Delivery` | message delivery | `Held` |
+| `orchestrator/dispatch.rs`: `dispatch_job` | dispatcher | built: [Dispatch](#dispatch) |
+| `orchestrator/delivery.rs`: `deliver` → `Delivery` | message delivery | built: [Delivery](#delivery) |
 | `orchestrator/lifecycle.rs`: `resume_job_agent` | agent lifecycle | does nothing |
-| `mcp/job_tools.rs`: second tool router on `PodiumTools` | job MCP tools | no tools |
+| `mcp/job_tools.rs`: second tool router on `PodiumTools` | job MCP tools | built: [Agent tools](#agent-tools) |
 
 `deliver` runs after the message is stored and an answered question is closed,
-so the user cannot retry: it answers `Held` for what can still be delivered
-later and an error only for what never will.
+so the user cannot retry: it answers `Ok` for what can still be delivered later
+and an error only for what never will.
 
-Which helpers each task uses, all `pub(crate)` in `orchestrator/jobs.rs`:
+Which helpers the tasks still to come use, all in `orchestrator/jobs.rs`:
 
 | Task | Uses |
 | ---- | ---- |
-| dispatcher | `job_get`, `job_set_agent`, `job_add_entry` (`dispatcher`), `job_ask`, `job_set_status_line` |
-| message delivery | only fills in `deliver`; `job_by_process` for the job behind a process |
-| job MCP tools | `job_by_process`, `job_ask` + `job_wait_answer`, `job_finish`, `job_set_status_line`, `job_add_entry` |
 | agent lifecycle | fills in `resume_job_agent`; `job_by_process`, `job_set_agent` with or without a `processId` |
 | Slack/Teams intake | `job_create` with a `colleague` origin, `job_colleague_reply` for what they write after |
 
-A tool added to `mcp/job_tools.rs` is on every route except the lookup one
-(allow-list); hide it elsewhere with `with_disabled` in the constructors.
+A tool added to `mcp/job_tools.rs` belongs in `JOB_TOOLS`, which the
+constructors use to hide it from the assistant's and external routes; the lookup
+route's allow-list leaves it out by itself.

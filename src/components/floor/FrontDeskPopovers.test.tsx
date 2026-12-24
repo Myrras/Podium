@@ -139,6 +139,41 @@ describe("FrontDeskPopovers", () => {
     expect(list()).toBeNull();
   });
 
+  it("leaves the items of agents that have a job out of the list", async () => {
+    const user = userEvent.setup();
+    const [first, ...rest] = useAssistantStore.getState().responses;
+    useAssistantStore.setState({
+      responses: [{ ...first, text: "The job already says this" }, ...rest],
+    });
+    seedJobs([asking({ agent: { name: "Ada", processId: "proc-1" } })]);
+    renderDesk();
+    // One job and the six other items.
+    await user.click(screen.getByRole("button", { name: "Show all 7" }));
+    expect(within(list()!).queryByText("The job already says this")).toBeNull();
+    expect(within(list()!).getAllByText(question.text).length).toBeGreaterThan(
+      0,
+    );
+  });
+
+  it("leaves the responses list out when jobs cover all of it", async () => {
+    const user = userEvent.setup();
+    seedJobs(
+      [1, 2, 3, 4, 5, 6, 7].map((n) =>
+        job({
+          id: `j${n}`,
+          state: "ready",
+          agent: { name: "Ada", processId: `proc-${n}` },
+        }),
+      ),
+    );
+    renderDesk();
+    await user.click(screen.getByRole("button", { name: "Show all 7" }));
+    expect(
+      screen.getByRole("list", { name: "Jobs that need you" }),
+    ).toBeInTheDocument();
+    expect(list()).toBeNull();
+  });
+
   it("opens the tray from its button and closes it again", async () => {
     const user = userEvent.setup();
     seedJobs([job({ state: "done" })]);

@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { HTMLAttributes, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JobSummary } from "../../ipc/jobs";
@@ -195,6 +196,36 @@ describe("Room questions", () => {
     fireEvent.click(mark(1));
     expect(bubbles()).toEqual(["Question: Job 1"]);
     expect(useFloorStore.getState().jobId).toBeNull();
+  });
+
+  it("closes the open bubble on its mark until asked for again", async () => {
+    // Real event order: entering hovers it open before the click lands.
+    const user = userEvent.setup();
+    const jobs = [ask(1, 1), ask(2, 2)];
+    const { rerender } = render(<Room room={roomWith(jobs)} />);
+
+    await user.click(mark(1));
+    // The pointer stays on the mark, and the next question does not jump in.
+    expect(bubbles()).toEqual([]);
+    expect(mark(1)).toHaveAttribute("aria-expanded", "false");
+    await user.click(mark(1));
+    expect(bubbles()).toEqual(["Question: Job 1"]);
+
+    await user.click(mark(1));
+    await user.unhover(mark(1));
+    await user.hover(mark(1));
+    expect(bubbles()).toEqual(["Question: Job 1"]);
+
+    await user.click(mark(1));
+    act(() => {
+      mark(1).blur();
+      mark(1).focus();
+    });
+    expect(bubbles()).toEqual(["Question: Job 1"]);
+
+    await user.click(mark(1));
+    rerender(<Room room={roomWith([...jobs, ask(3, 3)])} />);
+    expect(bubbles()).toEqual(["Question: Job 3"]);
   });
 
   it("keeps the open bubble while others change, then takes the next", () => {

@@ -12,6 +12,8 @@ import {
 } from "react";
 
 import type { JobSummary, ThreadEntry } from "../../ipc/jobs";
+import { subagentProcess } from "../../lib/subagents";
+import { useAssistantStore } from "../../state/assistantStore";
 import { useJobStore } from "../../state/jobStore";
 import { useProcessStore } from "../../state/processStore";
 import { CloseIcon, SendIcon } from "../icons";
@@ -301,9 +303,15 @@ function Terminal({
   job: JobSummary;
   onShowHere?: () => void;
 }) {
-  const process = useProcessStore((s) =>
-    s.processes.find((p) => p.id === job.agent?.processId),
+  const id = job.agent?.processId;
+  const own = useProcessStore((s) => s.processes.find((p) => p.id === id));
+  // An assistant sub-agent is never in the process store.
+  const subagent = useAssistantStore((s) =>
+    s.subagents.find((a) => a.id === id),
   );
+  // A queued one has no terminal yet.
+  const process =
+    own ?? (subagent?.startedAt ? subagentProcess(subagent) : undefined);
   if (!process) {
     return <p className={styles.note}>The agent is not running.</p>;
   }

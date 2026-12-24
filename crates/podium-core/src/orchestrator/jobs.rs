@@ -73,9 +73,12 @@ impl Orchestrator {
         self.jobs.list()
     }
 
-    /// One job with its thread.
+    /// One job with its thread. Without the dispatcher's notes (paths, memory
+    /// lines): what this returns goes to the webview.
     pub fn job_get(&self, id: JobId) -> CoreResult<Job> {
-        self.jobs.get(id)
+        let mut job = self.jobs.get(id)?;
+        job.dispatch = Default::default();
+        Ok(job)
     }
 
     /// Create a job and have it dispatched. It is stored and published
@@ -217,7 +220,6 @@ impl Orchestrator {
 
 // Called by the dispatcher, the job MCP tools, the lifecycle task and the
 // Slack/Teams intake.
-#[allow(dead_code)]
 impl Orchestrator {
     /// Put an agent on the job; a `starting` job is `working` from then on.
     /// Public for the MCP tests in `tests/job_tools.rs`.
@@ -278,6 +280,7 @@ impl Orchestrator {
 
     /// A colleague wrote back on the job: closes a question that was theirs
     /// and passes the text on. A question for the user stays open.
+    #[allow(dead_code)] // for the Slack/Teams intake
     pub(crate) async fn job_colleague_reply(&self, id: JobId, text: &str) -> CoreResult<()> {
         let updated = self.jobs.colleague_reply(id, text)?;
         self.pass_answer_on(id, ThreadFrom::Colleague, updated)
@@ -523,5 +526,21 @@ mod tests {
         assert_eq!(orch.job_get(id).unwrap().summary.state, JobState::NeedsYou);
         orch.job_answer(id, question, "Yes").await.unwrap();
         assert_eq!(wait.await.unwrap().as_deref(), Some("Yes"));
+    }
+
+    #[tokio::test]
+    async fn job_get_leaves_the_dispatcher_s_notes_out() {
+        let orch = Orchestrator::new();
+        let id = job(&orch).await;
+        orch.jobs
+            .edit(id, |job| {
+                job.dispatch.files = vec!["/tmp/job-files/1.png".to_string()];
+                job.dispatch.rules = Some(vec!["Ask before a deploy".to_string()]);
+            })
+            .unwrap();
+        let sent = serde_json::to_value(orch.job_get(id).unwrap()).unwrap();
+        assert!(sent.get("dispatch").is_none(), "{sent}");
+        // Still there for the dispatcher.
+        assert!(orch.jobs.get(id).unwrap().dispatch.rules.is_some());
     }
 }

@@ -18,11 +18,12 @@ podium/
 │  ├─ config.rs                # podium.yml serde types (deny_unknown_fields)
 │  ├─ process/                 # ProcessKind/Status/Spec, pty.rs (engine), scrollback.rs, supervisor.rs
 │  ├─ agent/                   # AgentAdapter trait + claude.rs (ClaudeCodeAdapter) + auggie.rs (AuggieAdapter), McpConnectInfo, settings.rs (agents.json), session_memory.rs, cleanup.rs (exited-agent sweep), folder_trust.rs (pre-accepted trust for the assistant workspace)
-│  ├─ mcp/                     # built-in MCP server (mod.rs) + the 40 tools (tools.rs) + the job tools' router (job_tools.rs) + stdio bridge (bridge.rs) + CLI subcommands (cli.rs)
+│  ├─ mcp/                     # built-in MCP server (mod.rs) + the 43 tools (tools.rs, and job_tools.rs for the job ones) + stdio bridge (bridge.rs) + CLI subcommands (cli.rs)
 │  ├─ assistant.rs             # the personal assistant: headless Claude Code child, stream-json in/out, autonomy gate + proposals, transcript/memory store, pending queue
 │  ├─ subagent.rs              # the assistant's sub-agents: kinds, phases, cap + queue (SubagentBook), launch restrictions, nudge texts
 │  ├─ responses.rs             # the assistant's Responses list (ResponseItem + persistent ResponseStore)
 │  ├─ jobs.rs                  # jobs: every request with its thread (Job + persistent JobStore)
+│  ├─ router.rs                # the dispatcher's one model call: which project a new job belongs to
 │  ├─ proactivity.rs           # EventBus watcher filing waiting / crashed agents and Slack/Teams messages as Responses items
 │  ├─ sweep.rs                 # the external sweep's own headless Haiku session (Slack/Teams routine check); only findings reach the assistant
 │  ├─ issues.rs                # the Git board: issues + PRs/MRs of a project's origin repo in Kanban columns (GitHub via `gh`, temporarily self-hosted GitLab)
@@ -43,8 +44,10 @@ podium/
 │  └─ commands/{project,recents,workspace,process,agent,assistant,backend,jobs,mcp,todo}.rs
 └─ src/                        # React + Vite frontend
    ├─ components/              # Sidebar, ProcessRow, TodoSubsection, TerminalPane/View, StatusDot, modals, …
+   │  ├─ jobs/                 # job list, card, thread, composer and question (assistant panel)
+   │  └─ floor/                # Floor mode: map, rooms, desks with their jobs, front desk with its tray and paper flight
    ├─ state/                   # Zustand stores (project, process, todo, job, layout, settings, theme, toast)
-   ├─ lib/                     # terminalRegistry, termProtocol, useAgentActivity, motion, …
+   ├─ lib/                     # terminalRegistry, termProtocol, useAgentActivity, jobs (grouping), motion, …
    └─ ipc/                     # typed command wrappers + event listeners + hand-written types
 ```
 

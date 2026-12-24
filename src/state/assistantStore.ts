@@ -59,15 +59,17 @@ import { useLayoutStore } from "./layoutStore";
 /**
  * Is the user already looking at the assistant's Responses list? True only
  * when the app window is focused and the assistant is on screen (Project
- * mode: the pane is open; Floor mode: the front desk popover is open) — the
+ * mode: the pane is open; Floor mode: the front desk's chat or +N list is open,
+ * not its tray of finished jobs) — the
  * same "don't ping the window you're watching" rule `agentActivityStore`
  * applies to agents.
  */
 function isAssistantVisible(): boolean {
   if (!document.hasFocus()) return false;
-  return useLayoutStore.getState().mode === "floor"
-    ? useFloorStore.getState().deskPopover !== null
-    : useLayoutStore.getState().assistantOpen;
+  if (useLayoutStore.getState().mode !== "floor")
+    return useLayoutStore.getState().assistantOpen;
+  const desk = useFloorStore.getState().deskPopover;
+  return desk === "chat" || desk === "list";
 }
 
 export type ChatRole =

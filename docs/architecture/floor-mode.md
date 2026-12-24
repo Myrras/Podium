@@ -176,7 +176,10 @@ layer. It is where jobs ([jobs.md](jobs.md)) start and come back.
 - Queue (a list): one figure per job in `groupJobs().forYou` (questions, then
   results, longest waiting first), then the open Responses items, except an
   `agent:<process id>` item about an agent that has a job. Six show; "+N" opens
-  the `list` popover (the `forYou` jobs, then `ResponsesSection`).
+  the `list` popover (the `forYou` jobs, then `ResponsesSection`, without the
+  same agent items: `jobAgentKeys` in `lib/jobs.ts`).
+- Of the popovers only `chat` and `list` show the Responses, so an open `tray`
+  does not hold back their notifications (`assistantStore`).
 - A job figure's card (`JobBrief`, CSS hover or focus-within) holds the question
   with `JobQuestion`, or the status line and Open; the figure itself calls
   `openJob`. A colleague's job is a person sprite with their name. Hover and
@@ -235,6 +238,9 @@ is cleared.
 drags the desk or opens the thread) plus the bubble around `JobQuestion`. `Room`
 opens one per room: the longest-waiting question, or the one whose mark was last
 hovered, focused or clicked. An open bubble stays while others come and go.
+A click on the mark of the open bubble closes it: the questions asked by then
+stay shut until the mark is entered, focused or clicked again, a new one still
+opens by itself.
 Below `BUBBLE_Z` it closes, and the mark opens the thread.
 
 `bubbleSpot` (`geometry.ts`) places it: above the desk, else right, left or

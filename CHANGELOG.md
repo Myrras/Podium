@@ -24,6 +24,15 @@ when it merges.
 - Floor mode: keep agents in view; edge beacons show focused agents that are off screen.
 - The routine Slack/Teams check reads only the Slack channels, direct messages and Teams chats you list (Settings → External polling), by name or id, each with its own switch. Nothing is listed at first, so nothing is checked until you add to the lists.
 - Message items that fall out of scope leave the overview, also when nothing is left to check.
+- An agent working on a job can post what it is doing, ask you a question and hand in its result in the job's thread.
+- A new job finds its project and starts an agent there by itself. Podium asks when it is not sure, when your autonomy setting wants a yes, or when a colleague you do not trust is asking.
+- Messages to an agent are typed into its terminal once it is free: not over your unsent draft or an open menu, and a stopped agent is resumed first.
+- The assistant panel is now your list of jobs: start one, answer its questions, follow its thread and reopen it. The chat is one switch away.
+- Floor: give a job from the front desk, answer the jobs that need you there, and find finished ones in its tray.
+- Floor: a paper flies to the room when a new job gets its project.
+- Floor: a desk shows the job its agent works on and the colleague it is for. Click it for the thread; the terminal is one tab away.
+- Floor: an agent's question hangs above its desk with answer buttons, the recommended one first.
+- Floor: finished jobs clear their desk once you have closed the thread, and jobs without a project get their own room, the Front office.
 
 ### Changed
 

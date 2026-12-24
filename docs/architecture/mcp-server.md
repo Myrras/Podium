@@ -6,7 +6,7 @@ Podium manages. It is rmcp streamable-HTTP nested in axum on `127.0.0.1:0`
 
 ## Tools
 
-40 tools: 37 on the assistant route, 34 on the agents' route, 36 on the
+43 tools: 37 on the assistant route, 37 on the agents' route, 36 on the
 external route, 11 on the lookup route (see [Routes](#routes)).
 
 ### Projects and processes
@@ -119,10 +119,10 @@ bearer token; the bridge has another (`server.json`).
 
 | Route | For | Behaviour |
 | ----- | --- | --------- |
-| agents' route | spawned agents | 34 tools. |
+| agents' route | spawned agents | 37 tools. |
 | `/mcp-assistant` (`mcp::ASSISTANT_PATH`) | the personal assistant | 37 tools. That route is its identity, and `PodiumTools::call_tool` puts calls arriving there through the autonomy gate (see [Personal assistant](assistant.md)). |
 | `/mcp-lookup` (`mcp::LOOKUP_PATH`) | a *lookup* sub-agent | 11 tools. `PodiumTools::new_lookup` lists and runs only `subagent::unprompted_podium_tools` (the read-only tools without `add_response`/`list_subagents`, plus `report_to_assistant` and `ask_assistant`). |
-| `/mcp-external` (`mcp::EXTERNAL_PATH`) | external apps, through the stdio bridge | 36 tools: the agents' ones plus `message_assistant` and `read_assistant`. Takes only the bridge's token. |
+| `/mcp-external` (`mcp::EXTERNAL_PATH`) | external apps, through the stdio bridge | 36 tools: the agents' ones without the job tools, plus `message_assistant` and `read_assistant`. Takes only the bridge's token. |
 
 ### Who may speak to the assistant as the user
 

@@ -767,7 +767,7 @@ mod tests {
         let question = orch.job_get(id).unwrap().summary.question.unwrap();
         orch.job_colleague_reply(id, "Start").await.unwrap();
         idle(&orch).await;
-        let job = orch.job_get(id).unwrap();
+        let job = orch.jobs.get(id).unwrap();
         assert_eq!(job.summary.question, Some(question));
         assert!(!job.dispatch.allowed);
 
@@ -775,7 +775,7 @@ mod tests {
         orch.job_send(id, "Who is this?").await.unwrap();
         orch.job_colleague_reply(id, "Start").await.unwrap();
         idle(&orch).await;
-        let job = orch.job_get(id).unwrap();
+        let job = orch.jobs.get(id).unwrap();
         assert_eq!(job.dispatch.asked, Some(Asked::Colleague));
         assert!(!job.dispatch.allowed);
         assert!(job.summary.question.is_some());

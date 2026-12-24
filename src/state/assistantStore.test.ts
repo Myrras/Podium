@@ -877,20 +877,26 @@ describe("assistantStore", () => {
       expect(notifyAssistant).toHaveBeenCalledOnce();
     });
 
-    it("in Floor mode only the front desk popover counts as visible", () => {
-      vi.spyOn(document, "hasFocus").mockReturnValue(true);
-      useLayoutStore.setState({ mode: "floor", assistantOpen: true });
-      useFloorStore.setState({ deskPopover: null });
-      snapshot(responseItem());
-      expect(notifyAssistant).toHaveBeenCalledOnce();
+    // The tray holds finished jobs, not the Responses.
+    it.each([
+      [null, 1],
+      ["chat", 0],
+      ["list", 0],
+      ["tray", 1],
+    ] as const)(
+      "in Floor mode, with desk popover %s, pings %i times",
+      (deskPopover, pings) => {
+        vi.spyOn(document, "hasFocus").mockReturnValue(true);
+        useLayoutStore.setState({ mode: "floor", assistantOpen: true });
+        useFloorStore.setState({ deskPopover });
 
-      notifyAssistant.mockClear();
-      useFloorStore.setState({ deskPopover: "chat" as never });
-      snapshot(responseItem());
-      expect(notifyAssistant).not.toHaveBeenCalled();
-      useFloorStore.setState({ deskPopover: null });
-      useLayoutStore.setState({ mode: "project" });
-    });
+        snapshot(responseItem());
+
+        expect(notifyAssistant).toHaveBeenCalledTimes(pings);
+        useFloorStore.setState({ deskPopover: null });
+        useLayoutStore.setState({ mode: "project" });
+      },
+    );
 
     it("skips an item about the agent the user is viewing", () => {
       viewed.mockReturnValue("proc-1");
