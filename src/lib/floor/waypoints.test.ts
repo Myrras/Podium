@@ -80,6 +80,15 @@ describe("waypoints", () => {
     expect(waypoints(rooms, cam, { w: 50, h: 50 })).toHaveLength(3);
   });
 
+  it("returns for a centred rect whose row is already full", () => {
+    const view = { w: 200, h: 100 };
+    const centred = { x: 0, y: 0, w: 200, h: 100 };
+    const marks: EdgeMark[] = [];
+    for (let i = 0; i < 3; i++)
+      marks.push(edgeSpot(centred, { w: 170, h: 32 }, view, marks));
+    expect(marks).toHaveLength(3);
+  });
+
   it("keeps beacon-sized markers apart in the same corner", () => {
     const corner = { x: 3000, y: 1900, w: 200, h: 100 };
     const marks: EdgeMark[] = [];

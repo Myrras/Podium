@@ -62,8 +62,8 @@ export function edgeSpot(
     ? [y, loY, hiY, size.h + GAP]
     : [x, loX, hiX, size.w + GAP];
   const [edge, min, max, depth, mid, out] = onSide
-    ? [x, loX, hiX, size.w + GAP, W / 2, Math.sign(dx)]
-    : [y, loY, hiY, size.h + GAP, H / 2, Math.sign(dy)];
+    ? [x, loX, hiX, size.w + GAP, W / 2, Math.sign(dx) || 1]
+    : [y, loY, hiY, size.h + GAP, H / 2, Math.sign(dy) || 1];
   const at = (along: number, across: number) =>
     onSide ? { x: across, y: along } : { x: along, y: across };
   /** First free spot on a row: forward to the far end, then back to the near end. */
