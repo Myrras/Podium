@@ -66,7 +66,11 @@ impl Orchestrator {
         let new: Vec<&WaitingMessage> = thread
             .messages
             .iter()
-            .filter(|m| !jobs.iter().any(|(_, intake)| intake.knows(&m.heard())))
+            .filter(|m| {
+                // Nor what Podium wrote there itself, should the check list it.
+                let mut jobs = jobs.iter();
+                !jobs.any(|(job, intake)| intake.knows(&m.heard()) || job.sent(&m.text))
+            })
             .take(*room)
             .collect();
         *room -= new.len();

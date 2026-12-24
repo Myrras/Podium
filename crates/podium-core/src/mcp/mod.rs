@@ -22,17 +22,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::{Request, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
-use axum::response::Response;
-use axum::Router;
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Json, Router};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::McpConnectInfo;
 use crate::error::CoreResult;
-use crate::orchestrator::Orchestrator;
+use crate::orchestrator::{self, Orchestrator};
 pub(crate) use job_tools::JOB_TOOLS;
 use tools::PodiumTools;
 
@@ -57,6 +58,11 @@ pub const AGENT_PATH: &str = "/mcp";
 /// messenger. It takes only the token in `server.json`, which no config
 /// Podium hands its own sessions carries.
 pub const EXTERNAL_PATH: &str = "/mcp-external";
+
+/// Endpoint of a session that posts one message to a colleague: Claude Code
+/// asks here about every tool call it makes. Not behind the bearer tokens but
+/// behind a key of that one session: see `orchestrator/outbox.rs`.
+pub(crate) const OUTBOX_PATH: &str = "/mcp-outbox";
 
 /// Set in the environment of the assistant's and the sweep's session, so a
 /// bridge they start (the user's own `podium` registration) knows it is not
@@ -188,6 +194,11 @@ pub async fn start_with_answer_wait(
             Router::new()
                 .nest_service(EXTERNAL_PATH, external_service)
                 .layer(auth(&[&external_token])),
+        )
+        .merge(
+            Router::new()
+                .route(OUTBOX_PATH, post(outbox_gate))
+                .with_state(Arc::clone(&orchestrator)),
         );
 
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
@@ -252,8 +263,23 @@ async fn require_bearer(
     }
 }
 
+/// The bearer is the key of the session that asks; what it may do with that is
+/// for the outbox to say.
+async fn outbox_gate(
+    State(orchestrator): State<Arc<Orchestrator>>,
+    headers: HeaderMap,
+    Json(message): Json<serde_json::Value>,
+) -> Response {
+    let key = headers.get(header::AUTHORIZATION);
+    let key = key.and_then(|v| v.to_str().ok()?.strip_prefix("Bearer "));
+    match orchestrator::outbox::gate(&orchestrator, key.unwrap_or_default(), &message) {
+        Some(answer) => Json(answer).into_response(),
+        None => StatusCode::ACCEPTED.into_response(),
+    }
+}
+
 /// 64 hex chars (~244 bits) from two v4 UUIDs — no extra RNG dependency.
-fn generate_token() -> String {
+pub(crate) fn generate_token() -> String {
     format!(
         "{}{}",
         uuid::Uuid::new_v4().simple(),

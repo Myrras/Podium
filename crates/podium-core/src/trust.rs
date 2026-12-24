@@ -10,6 +10,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ids::JobId;
+use crate::jobs::OutgoingKind;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,9 +62,195 @@ pub(crate) fn may_answer(list: &[Colleague], source: &str, id: &str, conversatio
     })
 }
 
+/// Most messages that go out by themselves in an hour, over all jobs.
+pub(crate) const MAX_AUTO_PER_HOUR: usize = 10;
+
+/// What happens with something for the colleague on a job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Way {
+    /// It goes out by itself.
+    Send,
+    /// It waits for the user's Send.
+    Draft,
+    /// It is not said at all.
+    Nothing,
+}
+
+/// All that decides which [`Way`] something goes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Case<'a> {
+    pub kind: OutgoingKind,
+    /// Who asked for the job, and where it would go.
+    pub source: &'a str,
+    pub id: &'a str,
+    pub conversation: &'a str,
+    /// Podium can send to that place at all.
+    pub reachable: bool,
+    pub assistant_on: bool,
+    /// How many went out by themselves in the last hour.
+    pub auto_last_hour: usize,
+    /// The user allowed changes on the job.
+    pub changes_allowed: bool,
+    /// The user stopped the agent while it was at work.
+    pub stopped: bool,
+}
+
+/// The one place that decides whether something goes out without the user. Ask
+/// it right before sending: the user may just have changed their mind.
+pub(crate) fn way(list: &[Colleague], case: &Case) -> Way {
+    let Case {
+        source,
+        id,
+        conversation,
+        ..
+    } = *case;
+    let answer = case.kind == OutgoingKind::Answer;
+    let may = if answer {
+        may_answer(list, source, id, conversation) && !case.changes_allowed && !case.stopped
+    } else {
+        !conversation.is_empty()
+            && find(list, source, id).is_some_and(|c| c.conversation == conversation)
+    };
+    if may && case.reachable && case.assistant_on && case.auto_last_hour < MAX_AUTO_PER_HOUR {
+        return Way::Send;
+    }
+    match case.kind {
+        OutgoingKind::Question | OutgoingKind::Answer => Way::Draft,
+        OutgoingKind::OnIt | OutgoingKind::Waits => Way::Nothing,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_goes_out_by_itself() {
+        use OutgoingKind::*;
+        let trusted = |auto_answer| Colleague {
+            source: "slack".to_string(),
+            id: "U1".to_string(),
+            name: "Ada".to_string(),
+            conversation: "C1".to_string(),
+            auto_answer,
+        };
+        let case = Case {
+            kind: OnIt,
+            source: "Slack",
+            id: "U1",
+            conversation: "C1",
+            reachable: true,
+            assistant_on: true,
+            auto_last_hour: 0,
+            changes_allowed: false,
+            stopped: false,
+        };
+        let no = Way::Nothing;
+        let (send, draft) = (Way::Send, Way::Draft);
+        let answers = [trusted(true)];
+        let asks_first = [trusted(false)];
+        let nowhere = [Colleague {
+            conversation: String::new(),
+            ..trusted(true)
+        }];
+        // For each: "On it", a question, an answer, "It waits".
+        let rows: Vec<(&str, &[Colleague], Case, [Way; 4])> = vec![
+            ("trusted here", &asks_first, case, [send, send, draft, send]),
+            ("and answers", &answers, case, [send, send, send, send]),
+            (
+                "another conversation",
+                &answers,
+                Case {
+                    conversation: "C2",
+                    ..case
+                },
+                [no, draft, draft, no],
+            ),
+            (
+                "no conversation",
+                &nowhere,
+                Case {
+                    conversation: "",
+                    ..case
+                },
+                [no, draft, draft, no],
+            ),
+            ("nobody trusted", &[], case, [no, draft, draft, no]),
+            (
+                "someone else",
+                &answers,
+                Case { id: "U2", ..case },
+                [no, draft, draft, no],
+            ),
+            (
+                "another source",
+                &answers,
+                Case {
+                    source: "Teams",
+                    ..case
+                },
+                [no, draft, draft, no],
+            ),
+            (
+                "changes allowed",
+                &answers,
+                Case {
+                    changes_allowed: true,
+                    ..case
+                },
+                [send, send, draft, send],
+            ),
+            (
+                "stopped",
+                &answers,
+                Case {
+                    stopped: true,
+                    ..case
+                },
+                [send, send, draft, send],
+            ),
+            (
+                "assistant off",
+                &answers,
+                Case {
+                    assistant_on: false,
+                    ..case
+                },
+                [no, draft, draft, no],
+            ),
+            (
+                "nowhere to send to",
+                &answers,
+                Case {
+                    reachable: false,
+                    ..case
+                },
+                [no, draft, draft, no],
+            ),
+            (
+                "the tenth this hour",
+                &answers,
+                Case {
+                    auto_last_hour: 9,
+                    ..case
+                },
+                [send; 4],
+            ),
+            (
+                "one more",
+                &answers,
+                Case {
+                    auto_last_hour: 10,
+                    ..case
+                },
+                [no, draft, draft, no],
+            ),
+        ];
+        for (what, list, case, expected) in rows {
+            let got = [OnIt, Question, Answer, Waits].map(|kind| way(list, &Case { kind, ..case }));
+            assert_eq!(got, expected, "{what}");
+        }
+    }
 
     #[test]
     fn a_colleague_is_their_source_and_id_and_answers_stay_in_one_conversation() {

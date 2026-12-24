@@ -300,6 +300,14 @@ impl AgentSettingsStore {
         save(&inner).inspect_err(|_| inner.settings.assistant.colleagues = before)
     }
 
+    /// What a trusted colleague reads when an agent starts. A change that
+    /// cannot be saved is not made.
+    pub fn set_on_it_text(&self, text: String) -> CoreResult<()> {
+        let mut inner = self.inner.lock().expect(LOCK_POISONED);
+        let before = std::mem::replace(&mut inner.settings.assistant.on_it_text, text);
+        save(&inner).inspect_err(|_| inner.settings.assistant.on_it_text = before)
+    }
+
     /// Set (or clear) the global default adapter; returns the updated settings.
     /// A blank id clears it (back to the built-in default).
     pub fn set_default_adapter(&self, adapter_id: Option<String>) -> CoreResult<AgentSettings> {

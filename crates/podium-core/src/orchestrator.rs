@@ -50,6 +50,7 @@ mod intake;
 mod jobs;
 mod lifecycle;
 mod office;
+pub(crate) mod outbox;
 mod overlap;
 mod trust;
 
@@ -389,6 +390,8 @@ pub struct Orchestrator {
     dispatcher: dispatch::Dispatcher,
     /// Which jobs are getting their agent back right now.
     reviving: lifecycle::Reviving,
+    /// What is on its way to a colleague.
+    outbox: outbox::Outbox,
     /// Global, cross-project agent settings (command override + default args
     /// per adapter, plus the merge mode).
     agent_settings: AgentSettingsStore,
@@ -439,6 +442,7 @@ impl Orchestrator {
             answer_waiters: Mutex::default(),
             dispatcher: dispatch::Dispatcher::default(),
             reviving: Mutex::default(),
+            outbox: outbox::Outbox::default(),
             events,
             supervisor,
             adapters: AdapterRegistry::default(),
@@ -4305,6 +4309,7 @@ impl Orchestrator {
         // nothing kills.
         self.sweep.shutdown().await;
         self.dispatcher.stop();
+        self.outbox.stop();
         self.assistant.shutdown().await;
         if self.agent_settings.get().remember_sessions {
             self.capture_agent_sessions().await;

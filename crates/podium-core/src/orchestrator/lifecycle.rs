@@ -531,6 +531,7 @@ impl Watch {
 
     fn check(&mut self, orch: &Arc<Orchestrator>) {
         orch.follow_job_agents();
+        orch.say_it_waits();
         let jobs = orch.jobs.with_agent();
         let runs = |job: &JobSummary| job.agent.as_ref().is_some_and(|a| a.process_id.is_some());
         let activity = match jobs.iter().any(|(job, _)| runs(job)) {

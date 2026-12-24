@@ -237,7 +237,7 @@ impl Orchestrator {
     }
 
     /// End the call waiting for a question that closed without an answer.
-    fn end_wait(&self, closed: Option<QuestionId>) {
+    pub(super) fn end_wait(&self, closed: Option<QuestionId>) {
         if let Some(question) = closed {
             self.answer_waiters
                 .lock()
@@ -276,6 +276,9 @@ impl Orchestrator {
     ) -> CoreResult<QuestionId> {
         let (question, updated) = self.jobs.ask(id, text, options, recommended, to)?;
         self.end_wait(updated.closed);
+        if to == QuestionTo::Colleague {
+            self.send_draft(id);
+        }
         Ok(question)
     }
 
@@ -340,8 +343,22 @@ impl Orchestrator {
 
     /// The agent's result: the job is `ready`.
     pub(crate) fn job_finish(&self, id: JobId, result: &str) -> CoreResult<()> {
-        let updated = self.jobs.finish(id, result)?;
+        self.job_finish_with(id, result, None)
+    }
+
+    /// [`Self::job_finish`], with what the agent wrote for the colleague who
+    /// asked.
+    pub(crate) fn job_finish_with(
+        &self,
+        id: JobId,
+        result: &str,
+        reply: Option<&str>,
+    ) -> CoreResult<()> {
+        let updated = self.jobs.finish(id, result, reply)?;
         self.end_wait(updated.closed);
+        if reply.is_some() {
+            self.send_draft(id);
+        }
         Ok(())
     }
 

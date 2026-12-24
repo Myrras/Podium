@@ -77,6 +77,10 @@ struct JobAskParams {
 struct JobDoneParams {
     /// What was done, what was checked, links (PR, issue) and what is left.
     result: String,
+    /// Only for a job from a colleague: the answer for them, in their own
+    /// language, at most 3500 characters. It must stand on its own: they see
+    /// nothing else. No file paths or secrets, and nothing about you.
+    reply: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -159,7 +163,7 @@ impl PodiumTools {
     }
 
     #[tool(
-        description = "Hand in the result of your job when you have finished: what was done, what was checked, links (PR, issue) and what is left. The user reads it in the job's thread. After a follow-up, call it again with the new result."
+        description = "Hand in the result of your job when you have finished: what was done, what was checked, links (PR, issue) and what is left. The user reads it in the job's thread. When a colleague asked for the job, also give `reply`: the message that answers them. The user may have to send it. After a follow-up, call it again with the new result."
     )]
     async fn job_done(
         &self,
@@ -168,7 +172,7 @@ impl PodiumTools {
     ) -> Result<CallToolResult, McpError> {
         let job = self.own_job(&context)?;
         self.orchestrator
-            .job_finish(job, &p.result)
+            .job_finish_with(job, &p.result, p.reply.as_deref())
             .map_err(core_error)?;
         if let Some(sub_agent) = self.caller(&context) {
             self.orchestrator

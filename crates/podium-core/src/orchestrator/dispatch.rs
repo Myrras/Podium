@@ -76,6 +76,12 @@ impl Dispatcher {
         self.running.lock().expect(LOCK_POISONED).contains_key(&id)
     }
 
+    /// For a task that outlives the call it starts in; `None` before
+    /// [`Orchestrator::start_dispatcher`] and once the app is gone.
+    pub(super) fn orchestrator(&self) -> Option<Arc<Orchestrator>> {
+        self.orchestrator.get().and_then(Weak::upgrade)
+    }
+
     /// End the router calls that are still going (app shutdown).
     pub(super) fn stop(&self) {
         self.stopped.send_replace(true);
@@ -131,7 +137,7 @@ impl Orchestrator {
     }
 
     fn dispatch_in_background(&self, id: JobId, attachments: Vec<Attachment>) {
-        let Some(orchestrator) = self.dispatcher.orchestrator.get().and_then(Weak::upgrade) else {
+        let Some(orchestrator) = self.dispatcher.orchestrator() else {
             tracing::warn!("a job waits: the dispatcher is not started");
             return;
         };
@@ -439,7 +445,10 @@ impl Orchestrator {
         self.job_set_status_line(id, &status)?;
         let job = self.jobs.get(id)?;
         match self.spawn_job_agent(&job, &place, open).await {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                self.say_on_it(id);
+                Ok(())
+            }
             // The next run asks what to do with it.
             Err(CoreError::ShuttingDown) => Ok(()),
             Err(e) => {
