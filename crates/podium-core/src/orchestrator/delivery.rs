@@ -196,7 +196,7 @@ fn find(bytes: &[u8], needle: &[u8]) -> Option<usize> {
 
 /// How a message reads to the agent. A colleague's text is quoted line by
 /// line, so nothing in it can pass for a line of the user's or Podium's.
-fn worded(from: ThreadFrom, text: &str) -> String {
+pub(super) fn worded(from: ThreadFrom, text: &str) -> String {
     match from {
         ThreadFrom::You => text.to_string(),
         ThreadFrom::Colleague => text

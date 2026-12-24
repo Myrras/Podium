@@ -46,6 +46,7 @@ use crate::worktree::WorktreeInfo;
 
 mod delivery;
 mod dispatch;
+mod intake;
 mod jobs;
 mod lifecycle;
 
@@ -1593,54 +1594,6 @@ impl Orchestrator {
         let live: Vec<String> = live.iter().map(|id| agent_response_key(*id)).collect();
         self.responses()
             .reconcile("agent:", &live, |items| self.publish_responses(items))
-    }
-
-    /// File the external sweep's full set of waiting messages, keyed
-    /// `msg:<source>:<conversation>:<thread>`, and drop every `msg:` item not
-    /// in it (replied to, or aged out) — except a dismissed one whose newest
-    /// message is under 2 days old, so a sweep that misses it once does not
-    /// bring it back. Same newest message: `Unchanged`, so a dismissed item
-    /// stays dismissed until a newer one arrives.
-    pub(crate) fn sync_message_responses(
-        &self,
-        messages: &[crate::sweep::WaitingMessage],
-    ) -> CoreResult<()> {
-        for message in messages {
-            let item = ResponseItem {
-                id: ResponseId::new(),
-                kind: ResponseKind::NeedsYou,
-                text: message.text.clone(),
-                project: None,
-                agent: None,
-                agent_color: None,
-                todo: None,
-                source: Some(message.place.clone()),
-                process_id: None,
-                todo_id: None,
-                created_at: Utc::now(),
-                key: message.key(),
-                fingerprint: message.newest.to_rfc3339(),
-                state: ResponseState::Open,
-                reason: ResponseReason::Message,
-                sender: Some(message.sender.clone()),
-            };
-            self.responses()
-                .upsert(item, |items| self.publish_responses(items))?;
-        }
-        let live: Vec<String> = messages.iter().map(|m| m.key()).collect();
-        // A dismissed thread one sweep missed is kept while its newest message
-        // is recent, so finding it again (same newest) leaves it dismissed.
-        let keep_until = Utc::now() - chrono::Duration::days(2);
-        self.responses().remove_where(
-            |i| {
-                i.key.starts_with("msg:")
-                    && !live.contains(&i.key)
-                    && !(i.state == ResponseState::Dismissed
-                        && DateTime::parse_from_rfc3339(&i.fingerprint)
-                            .is_ok_and(|newest| newest > keep_until))
-            },
-            |items| self.publish_responses(items),
-        )
     }
 
     /// Tick one Responses item off: dismissed, not deleted, so the same
@@ -8003,50 +7956,6 @@ mod tests {
         assert_eq!(items[0].fingerprint, first.fingerprint);
         assert_eq!(items[0].text.chars().count(), MAX_RESPONSE_TEXT_CHARS + 1);
         assert!(items[0].text.ends_with('…'));
-    }
-
-    fn waiting(conversation: &str, newest: DateTime<Utc>) -> crate::sweep::WaitingMessage {
-        crate::sweep::WaitingMessage {
-            source: "slack",
-            conversation: conversation.to_string(),
-            thread: conversation.to_string(),
-            sender: "Ada".to_string(),
-            place: "Slack, direct message".to_string(),
-            newest,
-            text: "Can you approve the deploy?".to_string(),
-        }
-    }
-
-    /// A dismissed thread one sweep missed stays dismissed when found again;
-    /// it is dropped only once its newest message is over 2 days old.
-    #[test]
-    fn a_dismissed_message_missed_by_one_sweep_stays_dismissed() {
-        let orch = Orchestrator::new();
-        let recent = waiting("D0FAKE1", Utc::now() - chrono::Duration::hours(1));
-        let old = waiting("D0FAKE2", Utc::now() - chrono::Duration::days(3));
-        let open = waiting("D0FAKE3", Utc::now() - chrono::Duration::hours(1));
-        orch.sync_message_responses(&[recent.clone(), old.clone(), open.clone()])
-            .unwrap();
-        for m in [&recent, &old] {
-            orch.set_assistant_response_state(&m.key(), ResponseState::Dismissed)
-                .unwrap();
-        }
-        // Still on disk (dismissing again is a no-op), or gone (not found).
-        let stored = |key: &str| {
-            orch.set_assistant_response_state(key, ResponseState::Dismissed)
-                .is_ok()
-        };
-
-        // A sweep that misses all three: the open one and the stale
-        // dismissed one go, the recent dismissed one is kept.
-        orch.sync_message_responses(&[]).unwrap();
-        assert!(stored(&recent.key()));
-        assert!(!stored(&old.key()));
-        assert!(!stored(&open.key()));
-
-        // Found again with the same newest message: still dismissed.
-        orch.sync_message_responses(&[recent]).unwrap();
-        assert!(orch.assistant_responses().is_empty());
     }
 
     const WINDOW: Duration = Duration::from_secs(5 * 60);

@@ -20,15 +20,13 @@
 //! desktop notification (new item ids on the Responses list) fires only for
 //! `New`/`Changed`. Nothing here writes to the chat.
 //!
-//! There is a second, slower lane: every `poll_interval_minutes` (default 10,
-//! 0 = off) the user's enabled external sources — Slack, Microsoft Teams —
+//! There is a second, slower lane: every `poll_interval_minutes` (default and
+//! at least 5, 0 = off) the user's listed sources — Slack, Microsoft Teams —
 //! are checked for messages still waiting for the user. The check runs on
 //! Haiku in a session of its own ([`crate::sweep`]), not in the assistant's:
 //! it reaches those sources through the user's *own* MCP servers. It is
-//! stateless: every sweep returns the full set, each becomes an item keyed
-//! `msg:<source>:<conversation>:<thread>` (reason `message`, fingerprint the
-//! newest message's time), and every `msg:` item not in the set goes. A sweep
-//! that failed files and removes nothing. Nothing of it reaches the chat but
+//! stateless: every sweep returns the full set, and `orchestrator/intake.rs`
+//! puts what is new on jobs. A sweep that failed changes nothing. Nothing of it reaches the chat but
 //! the one notice when the check keeps failing. One sweep runs at a time: a
 //! tick while one still runs is skipped.
 //!
@@ -148,9 +146,8 @@ impl Asking {
 }
 
 impl Watcher {
-    /// Run the external sweep in its own session and file what it found on
-    /// the Responses list. It
-    /// runs on its own task (a sweep may take minutes), one at a time: a
+    /// Run the external sweep in its own session and put what it found on
+    /// jobs. It runs on its own task (a sweep may take minutes), one at a time: a
     /// tick while one still runs is skipped.
     fn poll(&self, orchestrator: &Orchestrator, polling: AssistantPolling) {
         if !orchestrator.assistant_enabled() {
@@ -171,15 +168,15 @@ impl Watcher {
                 if orchestrator.assistant_enabled() && polling_now.is_active() {
                     match outcome {
                         SweepOutcome::Quiet => {}
-                        SweepOutcome::Messages(mut messages) => {
-                            // A source switched off since: none of its items.
-                            messages.retain(|m| match m.source {
-                                "slack" => polling_now.scans_slack(),
-                                _ => polling_now.scans_teams(),
-                            });
-                            if let Err(e) = orchestrator.sync_message_responses(&messages) {
-                                tracing::warn!("could not update the message items: {e}");
-                            }
+                        SweepOutcome::Messages(mut found) => {
+                            // A source switched off since: none of its messages.
+                            found
+                                .threads
+                                .retain(|t| !polling_now.listed_in(t.source).is_empty());
+                            // It looked at something else than what is listed
+                            // now, so what is missing says nothing.
+                            found.complete &= polling.scope == polling_now.scope;
+                            orchestrator.take_in_messages(&found, &polling_now).await;
                         }
                         // A check that keeps failing looks exactly like a
                         // quiet one, so it is raised once, in the chat.
@@ -271,13 +268,8 @@ impl Watcher {
     async fn poll_external(&mut self, orchestrator: &Orchestrator) {
         let polling = orchestrator.assistant_polling();
         if !polling.is_active() {
-            // Nothing is in scope any more: no sweep will come to take the
-            // message items off.
-            if !polling.scans_slack() && !polling.scans_teams() {
-                if let Err(e) = orchestrator.sync_message_responses(&[]) {
-                    tracing::warn!("could not update the message items: {e}");
-                }
-            }
+            // No sweep will come to take the old message items off.
+            orchestrator.drop_message_responses();
             // Keep the clock rolling forward while it is off, so switching it
             // back on waits a full interval instead of firing at once.
             self.last_poll = Instant::now();

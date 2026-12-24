@@ -9,13 +9,16 @@ use std::time::Duration;
 
 use tokio::sync::oneshot;
 
+use super::delivery::worded;
 use super::{Orchestrator, LOCK_POISONED};
 use crate::assistant::{Attachment, AttachmentInfo};
 use crate::error::{CoreError, CoreResult};
 use crate::ids::{JobId, ProcessId, ProjectId, QuestionId};
 use crate::jobs::{
-    Job, JobAgent, JobOrigin, JobProject, JobSummary, QuestionTo, ThreadFrom, Updated,
+    Decision, Heard, Job, JobAgent, JobOrigin, JobProject, JobSummary, QuestionTo, ThreadFrom,
+    Updated, GO_ON,
 };
+use crate::process::ProcessStatus;
 
 /// An answer on its way to a waiting call, which confirms that it has it. An
 /// answer sent to a call that ends before reading it goes unconfirmed, so it
@@ -142,8 +145,12 @@ impl Orchestrator {
         question: QuestionId,
         answer: &str,
     ) -> CoreResult<()> {
-        let updated = self.jobs.answer(id, question, answer)?;
-        self.pass_answer_on(id, ThreadFrom::You, updated).await
+        let mut updated = self.jobs.answer(id, question, answer)?;
+        match updated.decided.take() {
+            None => self.pass_answer_on(id, ThreadFrom::You, updated).await,
+            Some(Decision::Ignore) => Ok(()),
+            Some(Decision::GoOn(theirs)) => self.let_through(id, &theirs, &updated.text).await,
+        }
     }
 
     /// The user looked at the job: a `ready` one is `done`.
@@ -185,11 +192,29 @@ impl Orchestrator {
         });
         if let Some(sender) = sender {
             let (confirm, confirmed) = oneshot::channel();
-            if sender.send((updated.text.clone(), confirm)).is_ok() && confirmed.await.is_ok() {
+            // This call is the agent reading it, so it needs the same label.
+            let text = worded(from, &updated.text);
+            if sender.send((text, confirm)).is_ok() && confirmed.await.is_ok() {
                 return Ok(());
             }
         }
         self.tell_job_agent(id, from, &updated.text).await
+    }
+
+    /// The user lets a colleague's text go on: to the agent, with the user's
+    /// yes behind it, or to the dispatcher.
+    async fn let_through(&self, id: JobId, theirs: &str, yes: &str) -> CoreResult<()> {
+        let job = self.jobs.get(id)?.summary;
+        if job.agent.is_some_and(|agent| agent.process_id.is_some()) {
+            self.tell_job_agent(id, ThreadFrom::Colleague, theirs)
+                .await?;
+            // The agent has a question of its own open: this is no answer to it.
+            if job.question.is_some() {
+                return Ok(());
+            }
+            return self.tell_job_agent(id, ThreadFrom::You, GO_ON).await;
+        }
+        self.tell_job_agent(id, ThreadFrom::You, yes).await
     }
 
     /// End the call waiting for a question that closed without an answer.
@@ -278,13 +303,31 @@ impl Orchestrator {
         Some(text)
     }
 
-    /// A colleague wrote back on the job: closes a question that was theirs
-    /// and passes the text on. A question for the user stays open.
-    #[allow(dead_code)] // for the Slack/Teams intake
-    pub(crate) async fn job_colleague_reply(&self, id: JobId, text: &str) -> CoreResult<()> {
-        let updated = self.jobs.colleague_reply(id, text)?;
-        self.pass_answer_on(id, ThreadFrom::Colleague, updated)
-            .await
+    /// A colleague wrote back on the job, in the messages `heard`: closes a
+    /// question that was theirs and passes the text on. A question for the
+    /// user stays open. On a finished job, or one whose agent is not running,
+    /// only someone `trusted` gets that far; for others the user is asked.
+    pub(crate) async fn job_colleague_reply(
+        &self,
+        id: JobId,
+        text: &str,
+        heard: Vec<Heard>,
+        trusted: bool,
+    ) -> CoreResult<()> {
+        let agent = self.jobs.get(id)?.summary.agent;
+        let agent_runs = agent
+            .and_then(|agent| self.process_info(agent.process_id?))
+            .is_some_and(|process| matches!(process.status, ProcessStatus::Running { .. }));
+        let updated = self
+            .jobs
+            .colleague_reply(id, text, heard, trusted, agent_runs)?;
+        match updated {
+            Some(updated) => {
+                self.pass_answer_on(id, ThreadFrom::Colleague, updated)
+                    .await
+            }
+            None => Ok(()),
+        }
     }
 
     /// The agent's result: the job is `ready`.
@@ -508,11 +551,14 @@ mod tests {
     #[tokio::test]
     async fn a_colleague_s_reply_answers_their_question_and_not_the_user_s() {
         let (orch, id, question, wait) = job_waiting(QuestionTo::Colleague, LONG).await;
-        orch.job_colleague_reply(id, "\u{1b}[2JStaging, please")
+        orch.job_colleague_reply(id, "\u{1b}[2JStaging, please", vec![], false)
             .await
             .unwrap();
-        // Cleaned, since it may end up in a terminal.
-        assert_eq!(wait.await.unwrap().as_deref(), Some("[2JStaging, please"));
+        // Cleaned, since it may end up in a terminal, and labelled like a
+        // message, so it does not read as the user's word.
+        let answer = wait.await.unwrap().unwrap();
+        assert!(answer.starts_with("[Podium] A message from the colleague"));
+        assert!(answer.ends_with("\n> [2JStaging, please"), "{answer}");
         assert!(!orch.jobs.has_question(id, question));
         assert!(told().is_empty());
         let job = orch.job_get(id).unwrap();
@@ -520,7 +566,9 @@ mod tests {
         assert_eq!(job.summary.state, JobState::Working);
 
         let (orch, id, question, wait) = job_waiting(QuestionTo::You, LONG).await;
-        orch.job_colleague_reply(id, "Any news?").await.unwrap();
+        orch.job_colleague_reply(id, "Any news?", vec![], false)
+            .await
+            .unwrap();
         assert_eq!(told(), vec!["Any news?"]);
         assert!(orch.jobs.has_question(id, question));
         assert_eq!(orch.job_get(id).unwrap().summary.state, JobState::NeedsYou);
