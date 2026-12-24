@@ -820,7 +820,10 @@ async fn a_job_starts_with_what_fits_and_says_what_was_left_out() {
     rule_for(&s, "webshop", "Test the checkout");
     s.router("exit 1");
     let id = s.create("Fix the footer", Some(s.webshop)).await;
-    let job = s.started(id).await;
+    // The notice comes just after the agent.
+    let job = s
+        .until(id, "no notice", |job| !notices(job).is_empty())
+        .await;
     assert_eq!(job.summary.question, None);
     assert!(!s.asked().is_empty());
     let prompt = &s.launches()[0].0;

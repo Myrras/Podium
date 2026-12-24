@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use podium_core::activity::ReportedState;
 use podium_core::mcp::{self, McpServer, CALLER_HEADER};
 use podium_core::platform::WslBackend;
 use podium_core::proactivity::{self, ProactivityConfig};
@@ -1184,7 +1183,7 @@ async fn live(orch: Arc<Orchestrator>, project: ProjectId) {
     // Some way into its turn.
     for _ in 0..200 {
         let activity = orch.output_activity().remove(&first).unwrap();
-        let busy = activity.state == Some(ReportedState::Working);
+        let busy = activity.state == Some(podium_core::activity::ReportedState::Working);
         if busy && activity.state_ms > Some(8000) {
             break;
         }
