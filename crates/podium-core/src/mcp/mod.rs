@@ -13,6 +13,7 @@
 pub mod bridge;
 pub mod cli;
 pub mod install;
+mod job_tools;
 pub mod tools;
 
 use std::net::Ipv4Addr;

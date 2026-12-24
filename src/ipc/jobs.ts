@@ -1,0 +1,130 @@
+/**
+ * Jobs over IPC: hand-written types matching `podium_core::jobs`, the command
+ * wrappers and the two events. Rejections are `IpcError`s, as in
+ * `commands.ts`.
+ */
+
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
+import type { Attachment, ProcessId, ProjectId } from "./types";
+
+export type JobId = string;
+
+/** `ready` = a result waits for the user; `done` = finished and seen. */
+export type JobState = "starting" | "working" | "needsYou" | "ready" | "done";
+
+export type JobOrigin =
+  | { type: "you" }
+  | {
+      type: "colleague";
+      name: string;
+      /** The app it came through, e.g. `Slack`. */
+      source: string;
+      conversation: string;
+      thread: string;
+      trusted: boolean;
+    };
+
+export interface JobQuestion {
+  text: string;
+  options: string[];
+  /** Index into `options`. */
+  recommended?: number;
+  to: "you" | "colleague";
+}
+
+/** The agent on a job; without a `processId` it is not running. */
+export interface JobAgent {
+  processId?: ProcessId;
+  sessionId?: string;
+  name: string;
+  color?: string;
+}
+
+export interface ThreadEntry {
+  id: string;
+  at: string;
+  from: "you" | "agent" | "dispatcher" | "colleague" | "podium";
+  text: string;
+}
+
+/** A job without its thread: what the list and `jobs:changed` carry. */
+export interface JobSummary {
+  id: JobId;
+  title: string;
+  state: JobState;
+  origin: JobOrigin;
+  projectId?: ProjectId;
+  agent?: JobAgent;
+  question?: JobQuestion;
+  statusLine: string;
+  /** File names only. */
+  attachments: string[];
+  linked: JobId[];
+  /** Whether the user has seen the latest question or result. */
+  seen: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Job extends JobSummary {
+  thread: ThreadEntry[];
+}
+
+/** Every job, newest update first. */
+export function jobsList(): Promise<JobSummary[]> {
+  return invoke("jobs_list");
+}
+
+/** One job with its thread. */
+export function jobGet(id: JobId): Promise<Job> {
+  return invoke("job_get", { id });
+}
+
+/** Create a job; the origin is always the user. */
+export function jobCreate(
+  text: string,
+  projectId?: ProjectId,
+  attachments: Attachment[] = [],
+): Promise<JobSummary> {
+  return invoke("job_create", { text, projectId, attachments });
+}
+
+/** Send a message on a job; reopens a finished one. */
+export function jobSend(id: JobId, text: string): Promise<void> {
+  return invoke("job_send", { id, text });
+}
+
+/** Answer the job's open question; refused when there is none. */
+export function jobAnswer(id: JobId, answer: string): Promise<void> {
+  return invoke("job_answer", { id, answer });
+}
+
+/** The user looked at the job: a `ready` one becomes `done`. */
+export function jobSeen(id: JobId): Promise<void> {
+  return invoke("job_seen", { id });
+}
+
+/** Put a `ready` or `done` job back to work. */
+export function jobReopen(id: JobId): Promise<void> {
+  return invoke("job_reopen", { id });
+}
+
+/** The job list changed: every job, newest update first. */
+export function onJobsChanged(
+  handler: (event: { jobs: JobSummary[] }) => void,
+): Promise<UnlistenFn> {
+  return listen<{ jobs: JobSummary[] }>("jobs:changed", (e) =>
+    handler(e.payload),
+  );
+}
+
+/** An entry was added to a job's thread; follows its `jobs:changed`. */
+export function onJobEntry(
+  handler: (event: { jobId: JobId; entry: ThreadEntry }) => void,
+): Promise<UnlistenFn> {
+  return listen<{ jobId: JobId; entry: ThreadEntry }>("jobs:entry", (e) =>
+    handler(e.payload),
+  );
+}

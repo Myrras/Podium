@@ -170,6 +170,20 @@ desktop app); its `installCommand` is the config Podium adds.
 | `assistant_set_response_state` | `{ key, state }` (`open`/`parked`/`dismissed`; unknown key: `responseNotFound`) | – |
 | `assistant_response_reply` | `{ id, text }`                           | `bool` — as `assistant_send` |
 
+## Jobs
+
+See [Jobs](jobs.md).
+
+| Command                 | Args                                        | Returns           |
+| ----------------------- | ------------------------------------------- | ----------------- |
+| `jobs_list`             | –                                           | `JobSummary[]` (newest update first) |
+| `job_get`               | `{ id }` (unknown id: `jobNotFound`)        | `Job` (with `thread`) |
+| `job_create`            | `{ text, projectId?, attachments }` (`Attachment[]`, absolute paths; the origin is always `you`) | `JobSummary` |
+| `job_send`              | `{ id, text }` (reopens a `ready` or `done` job) | –            |
+| `job_answer`            | `{ id, answer }` (refused without an open question for the user) | – |
+| `job_seen`              | `{ id }` (`ready` becomes `done`)           | –                 |
+| `job_reopen`            | `{ id }` (only `ready` or `done`)           | –                 |
+
 ## Window
 
 | Command                 | Args                                        | Returns           |
@@ -208,6 +222,8 @@ output never travels this path).
 | `process:added` / `process:removed` / `process:updated` | `{projectId, processId}` |
 | `process:status` | `{projectId, processId, status}` |
 | `project:opened` / `project:updated` / `project:closed` / `todo:changed` / `scratchpad:changed` / `worktree:changed` / `board:changed` | `{projectId}` |
+| `jobs:changed` | `{jobs: JobSummary[]}` (all of them, newest update first) |
+| `jobs:entry` | `{jobId, entry: ThreadEntry}` (follows its `jobs:changed`) |
 | `assistant:event` | the assistant's chat stream — a bare, `type`-tagged `AssistantEvent` |
 
 ## Field casing

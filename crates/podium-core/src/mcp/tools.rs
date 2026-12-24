@@ -438,7 +438,7 @@ enum Route {
 /// lives in the shared [`Orchestrator`].
 #[derive(Clone)]
 pub struct PodiumTools {
-    orchestrator: Arc<Orchestrator>,
+    pub(super) orchestrator: Arc<Orchestrator>,
     tool_router: ToolRouter<Self>,
     route: Route,
 }
@@ -456,7 +456,7 @@ impl PodiumTools {
             // convention. The same goes for the assistant's sub-agents: an
             // agent neither starts nor lists them (and a sub-agent, which is
             // on this route too, cannot start sub-agents of its own).
-            tool_router: Self::tool_router()
+            tool_router: Self::router()
                 .with_disabled("add_response")
                 .with_disabled("spawn_subagent")
                 .with_disabled("list_subagents")
@@ -485,7 +485,7 @@ impl PodiumTools {
     pub fn new_assistant(orchestrator: Arc<Orchestrator>) -> Self {
         Self {
             orchestrator,
-            tool_router: Self::tool_router()
+            tool_router: Self::router()
                 .with_disabled("ask_assistant")
                 .with_disabled("message_assistant")
                 .with_disabled("read_assistant"),
@@ -500,7 +500,7 @@ impl PodiumTools {
     /// here on the server whatever the CLI lets through.
     pub fn new_lookup(orchestrator: Arc<Orchestrator>) -> Self {
         let allowed = crate::subagent::unprompted_podium_tools();
-        let mut tool_router = Self::tool_router();
+        let mut tool_router = Self::router();
         for tool in Self::all_tool_names() {
             if !allowed.contains(&tool.as_str()) {
                 tool_router.disable_route(tool);
@@ -1376,12 +1376,17 @@ impl PodiumTools {
 }
 
 impl PodiumTools {
+    /// Every tool the server has: the ones here plus [`super::job_tools`].
+    fn router() -> ToolRouter<Self> {
+        Self::tool_router() + Self::job_tool_router()
+    }
+
     /// The name of every tool the server has, on either route. What the
     /// lookup sub-agents' deny list is generated from
     /// ([`crate::subagent::lookup_disallowed_tools`]), so a tool added later
     /// is refused to them by default.
     pub fn all_tool_names() -> Vec<String> {
-        Self::tool_router()
+        Self::router()
             .list_all()
             .into_iter()
             .map(|tool| tool.name.to_string())
@@ -1509,13 +1514,13 @@ fn without_comments(todo: &crate::todo::TodoInfo) -> serde_json::Value {
     value
 }
 
-fn json_result<T: serde::Serialize>(value: &T) -> Result<CallToolResult, McpError> {
+pub(super) fn json_result<T: serde::Serialize>(value: &T) -> Result<CallToolResult, McpError> {
     let json = serde_json::to_string_pretty(value)
         .map_err(|e| McpError::internal_error(format!("serialize result: {e}"), None))?;
     Ok(text_result(json))
 }
 
-fn text_result(text: String) -> CallToolResult {
+pub(super) fn text_result(text: String) -> CallToolResult {
     CallToolResult::success(vec![Content::text(text)])
 }
 
@@ -1560,7 +1565,7 @@ fn parse_project_id(s: &str) -> Result<ProjectId, McpError> {
         .map_err(|_| McpError::invalid_params(format!("invalid project_id: {s}"), None))
 }
 
-fn parse_process_id(s: &str) -> Result<ProcessId, McpError> {
+pub(super) fn parse_process_id(s: &str) -> Result<ProcessId, McpError> {
     ProcessId::from_str(s)
         .map_err(|_| McpError::invalid_params(format!("invalid process_id: {s}"), None))
 }
@@ -1586,7 +1591,7 @@ fn parse_timestamp(s: &str) -> Result<chrono::DateTime<chrono::Utc>, McpError> {
 
 /// Map a [`CoreError`] onto MCP error codes. Every message is Podium-owned
 /// text (never terminal output or secrets), so forwarding is safe.
-fn core_error(e: CoreError) -> McpError {
+pub(super) fn core_error(e: CoreError) -> McpError {
     match e {
         CoreError::Io(_) | CoreError::Pty(_) | CoreError::Config(_) | CoreError::Git(_) => {
             McpError::internal_error(e.to_string(), None)

@@ -28,6 +28,7 @@ import {
   onWindowCloseRequested,
   onWorktreesChanged,
 } from "./ipc/events";
+import { onJobEntry, onJobsChanged } from "./ipc/jobs";
 import { backendWslNetworkingMode } from "./ipc/commands";
 import { isMac, isWindows } from "./lib/platform";
 import {
@@ -39,6 +40,7 @@ import { readTerminalTheme } from "./lib/terminalTheme";
 import { startAgentActivityMonitor } from "./state/agentActivityStore";
 import { useAssistantStore } from "./state/assistantStore";
 import { useIssueStore } from "./state/issueStore";
+import { useJobStore } from "./state/jobStore";
 import { useLayoutStore } from "./state/layoutStore";
 import { useProcessStore } from "./state/processStore";
 import { useProjectStore } from "./state/projectStore";
@@ -111,6 +113,7 @@ export default function App() {
     // Loaded here rather than by the panel: the activity monitor and the
     // quit warning need the assistant's sub-agents with the panel closed too.
     void useAssistantStore.getState().loadSubagents();
+    void useJobStore.getState().load();
     const subscriptions: Promise<UnlistenFn>[] = [
       onProcessAdded(() => void useProcessStore.getState().refresh()),
       onProcessRemoved((e) =>
@@ -152,6 +155,8 @@ export default function App() {
       onBoardChanged((e) => void useIssueStore.getState().hydrate(e.projectId)),
       // The assistant's chat stream (its headless session's output).
       onAssistantEvent((e) => useAssistantStore.getState().apply(e)),
+      onJobsChanged((e) => useJobStore.getState().applyJobs(e.jobs)),
+      onJobEntry((e) => useJobStore.getState().applyEntry(e.jobId, e.entry)),
       // The backend blocked a quit because agents/terminals are still
       // running — surface the warning so the user can confirm or cancel.
       onWindowCloseRequested(() => setCloseWarnOpen(true)),

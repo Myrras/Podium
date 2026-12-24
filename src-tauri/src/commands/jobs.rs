@@ -1,0 +1,65 @@
+//! Job commands: list, read, create, message, answer, mark as seen, reopen.
+//! Changes stream back as the global `jobs:changed` and `jobs:entry` events
+//! (see `events.rs`).
+
+use tauri::State;
+
+use podium_core::{Attachment, Job, JobId, JobOrigin, JobSummary, ProjectId};
+
+use crate::error::IpcError;
+use crate::state::AppState;
+
+/// Every job without its thread, newest update first.
+#[tauri::command]
+pub async fn jobs_list(state: State<'_, AppState>) -> Result<Vec<JobSummary>, IpcError> {
+    Ok(state.orchestrator.jobs_list())
+}
+
+/// One job with its thread.
+#[tauri::command]
+pub async fn job_get(state: State<'_, AppState>, id: JobId) -> Result<Job, IpcError> {
+    Ok(state.orchestrator.job_get(id)?)
+}
+
+/// Create a job. The origin is always the user: the webview cannot claim to
+/// be a colleague.
+#[tauri::command]
+pub async fn job_create(
+    state: State<'_, AppState>,
+    text: String,
+    project_id: Option<ProjectId>,
+    attachments: Vec<Attachment>,
+) -> Result<JobSummary, IpcError> {
+    Ok(state
+        .orchestrator
+        .job_create(&text, project_id, JobOrigin::You, attachments)
+        .await?)
+}
+
+/// Send a message on a job; reopens a finished one.
+#[tauri::command]
+pub async fn job_send(state: State<'_, AppState>, id: JobId, text: String) -> Result<(), IpcError> {
+    Ok(state.orchestrator.job_send(id, &text).await?)
+}
+
+/// Answer the job's open question; refused when there is none.
+#[tauri::command]
+pub async fn job_answer(
+    state: State<'_, AppState>,
+    id: JobId,
+    answer: String,
+) -> Result<(), IpcError> {
+    Ok(state.orchestrator.job_answer(id, &answer).await?)
+}
+
+/// The user looked at the job: a `ready` one becomes `done`.
+#[tauri::command]
+pub async fn job_seen(state: State<'_, AppState>, id: JobId) -> Result<(), IpcError> {
+    Ok(state.orchestrator.job_seen(id)?)
+}
+
+/// Put a `ready` or `done` job back to work.
+#[tauri::command]
+pub async fn job_reopen(state: State<'_, AppState>, id: JobId) -> Result<(), IpcError> {
+    Ok(state.orchestrator.job_reopen(id).await?)
+}

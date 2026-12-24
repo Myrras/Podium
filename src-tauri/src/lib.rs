@@ -166,6 +166,10 @@ pub fn run() {
             state
                 .orchestrator
                 .set_responses_path(app.path().app_data_dir()?.join("assistant-responses.json"));
+            // Jobs and their threads outlive a restart.
+            state
+                .orchestrator
+                .set_jobs_path(app.path().app_data_dir()?.join("jobs.json"));
             // Global agent settings (command override + default args per
             // adapter, merge mode) persist in the app data dir too.
             state
@@ -361,6 +365,13 @@ pub fn run() {
             commands::issues::issues_setup_save,
             commands::issues::issues_setup_remove,
             commands::issues::issues_project_setup_set,
+            commands::jobs::jobs_list,
+            commands::jobs::job_get,
+            commands::jobs::job_create,
+            commands::jobs::job_send,
+            commands::jobs::job_answer,
+            commands::jobs::job_seen,
+            commands::jobs::job_reopen,
             commands::worktree::worktree_list,
             commands::worktree::worktree_remove,
             commands::worktree::worktree_open_in_warp,

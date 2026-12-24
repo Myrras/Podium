@@ -10,7 +10,10 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::broadcast::error::RecvError;
 
-use podium_core::{AssistantEvent, Orchestrator, PodiumEvent, ProcessId, ProcessStatus, ProjectId};
+use podium_core::{
+    AssistantEvent, JobId, JobSummary, Orchestrator, PodiumEvent, ProcessId, ProcessStatus,
+    ProjectId, ThreadEntry,
+};
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,6 +40,18 @@ struct AssistantPayload(AssistantEvent);
 #[serde(rename_all = "camelCase")]
 struct ProjectRefPayload {
     project_id: ProjectId,
+}
+
+#[derive(Clone, Serialize)]
+struct JobsPayload {
+    jobs: Vec<JobSummary>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JobEntryPayload {
+    job_id: JobId,
+    entry: ThreadEntry,
 }
 
 /// Spawn the long-lived task that re-emits core events to the frontend.
@@ -127,6 +142,10 @@ fn forward(app: &AppHandle, event: PodiumEvent) {
         }
         PodiumEvent::BoardChanged { project_id } => {
             app.emit("board:changed", ProjectRefPayload { project_id })
+        }
+        PodiumEvent::JobsChanged { jobs } => app.emit("jobs:changed", JobsPayload { jobs }),
+        PodiumEvent::JobEntryAdded { job_id, entry } => {
+            app.emit("jobs:entry", JobEntryPayload { job_id, entry })
         }
     };
     if let Err(e) = result {

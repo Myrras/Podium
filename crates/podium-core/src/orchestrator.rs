@@ -27,6 +27,7 @@ use crate::error::{CoreError, CoreResult};
 use crate::events::{EventBus, PodiumEvent};
 use crate::ids::{CommentId, LinkId, TodoId};
 use crate::ids::{PendingId, ProcessId, ProjectId, ProposalId, ResponseId, ScratchpadId};
+use crate::jobs::JobStore;
 use crate::platform::WslBackend;
 use crate::process::pty::{ExitCallback, PtyProcess, TermChunk};
 use crate::process::scrollback::{OutputActivity, ScrollbackBuffer};
@@ -42,6 +43,11 @@ use crate::subagent::{
 use crate::sweep::{SweepConfig, SweepManager, SweepRun};
 use crate::todo::{TodoInfo, TodoStore};
 use crate::worktree::WorktreeInfo;
+
+mod delivery;
+mod dispatch;
+mod jobs;
+mod lifecycle;
 
 /// Capacity (in chunks) of each process's raw-output broadcast channel.
 const CHUNK_CHANNEL_CAPACITY: usize = 1024;
@@ -333,6 +339,8 @@ pub struct Orchestrator {
     scratchpads: ScratchpadStore,
     /// The last Git board per project and scope (survives restarts).
     boards: BoardStore,
+    /// Every request with its thread ([`crate::jobs`]).
+    jobs: JobStore,
     /// Global, cross-project agent settings (command override + default args
     /// per adapter, plus the merge mode).
     agent_settings: AgentSettingsStore,
@@ -377,6 +385,7 @@ impl Orchestrator {
             assistant: Arc::new(AssistantManager::new(events.clone())),
             assistant_toggle: tokio::sync::Mutex::new(()),
             sweep: Arc::new(SweepManager::new()),
+            jobs: JobStore::new(events.clone()),
             events,
             supervisor,
             adapters: AdapterRegistry::default(),

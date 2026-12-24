@@ -66,6 +66,9 @@ pub enum CoreError {
     )]
     ResponseNotFound,
 
+    #[error("job not found")]
+    JobNotFound,
+
     #[error("agent limit reached: a project can run at most 8 agents at once")]
     AgentLimitReached,
 

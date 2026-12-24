@@ -81,6 +81,10 @@ uuid_newtype!(
     /// Identifies one item on the assistant's Responses list.
     ResponseId
 );
+uuid_newtype!(
+    /// Identifies a job.
+    JobId
+);
 
 #[cfg(test)]
 mod tests {

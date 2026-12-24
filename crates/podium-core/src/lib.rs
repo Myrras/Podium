@@ -17,6 +17,7 @@ pub mod error;
 pub mod events;
 pub mod ids;
 pub mod issues;
+pub mod jobs;
 pub mod justfile;
 pub mod mcp;
 pub mod orchestrator;
@@ -48,10 +49,14 @@ pub use boards::CachedBoard;
 pub use error::{CoreError, CoreResult};
 pub use events::{EventBus, PodiumEvent};
 pub use ids::{
-    CommentId, LinkId, PendingId, ProcessId, ProjectId, ProposalId, ResponseId, ScratchpadId,
-    TodoId,
+    CommentId, JobId, LinkId, PendingId, ProcessId, ProjectId, ProposalId, ResponseId,
+    ScratchpadId, TodoId,
 };
 pub use issues::{Board, IssueProvider, IssuesOverview, ItemKind};
+pub use jobs::{
+    Job, JobAgent, JobOrigin, JobQuestion, JobState, JobSummary, QuestionTo, ThreadEntry,
+    ThreadFrom,
+};
 pub use mcp::McpServer;
 pub use orchestrator::{normalize_project_name, Orchestrator, ProjectInfo};
 pub use proactivity::ProactivityConfig;

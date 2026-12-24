@@ -97,8 +97,8 @@ The shared skeleton (workspace shape, `justfile`, the CI callers, config files, 
 Shipped and current (v1.1.x). The counts are the source of truth: keep them in sync when you add a command or MCP tool.
 
 - ✅ **`podium-core`**: the whole domain, with the built-in MCP server (axum + rmcp streamable-HTTP, bearer auth, 40 tools). Zero Tauri dependency; unit and real-PTY/MCP integration tests on plain `cargo test`.
-- ✅ **Tauri IPC layer** (`src-tauri`): **102 commands**, per-attach terminal `Channel` streaming, global-event forwarder, locked-down CSP.
-- ✅ **Frontend** (`src/`): sidebar, work-area views, xterm.js terminals outside React, assistant chat panel, Zustand stores, typed IPC wrappers over all 102 commands.
+- ✅ **Tauri IPC layer** (`src-tauri`): **109 commands**, per-attach terminal `Channel` streaming, global-event forwarder, locked-down CSP.
+- ✅ **Frontend** (`src/`): sidebar, work-area views, xterm.js terminals outside React, assistant chat panel, Zustand stores, typed IPC wrappers over all 109 commands.
 
 ## Tech stack
 
@@ -120,6 +120,7 @@ Notes live in `docs/architecture/`, not here. Read the matching file before chan
 - `docs/architecture/processes-and-agents.md` — PTY processes, supervision, agent adapters, session memory
 - `docs/architecture/mcp-server.md` — built-in MCP server, auth, tools; read when adding a tool
 - `docs/architecture/cross-session-messaging.md` — messages between assistant/agent sessions
+- `docs/architecture/jobs.md` — jobs: states, thread, store, events and the seams still to fill in
 - `docs/architecture/todos.md` — per-project to-dos
 - `docs/architecture/scratchpads-and-worktrees.md` — shared notes, managed worktrees
 - `docs/architecture/git-board.md` — issues and PRs/MRs board, cache
