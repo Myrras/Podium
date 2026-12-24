@@ -53,8 +53,21 @@ pub async fn run_stdio(server_json: PathBuf) -> CoreResult<()> {
         tokio::io::stdout(),
         server_json,
         BridgeTiming::default(),
+        endpoint(|key| std::env::var_os(key).is_some()),
     )
     .await
+}
+
+/// The route this bridge serves: the external apps' one, unless it runs
+/// inside a session Podium launched (the user's own `podium` registration
+/// loads there too). Such a session must not speak to the assistant as the
+/// user, so its bridge gets the agents' tools.
+fn endpoint(has_env: impl Fn(&str) -> bool) -> &'static str {
+    if has_env("PODIUM_PROCESS_ID") || has_env(super::OWN_SESSION_ENV) {
+        super::AGENT_PATH
+    } else {
+        super::EXTERNAL_PATH
+    }
 }
 
 /// Relay `input` (client → server) and `output` (server → client) through
@@ -66,12 +79,13 @@ pub async fn run_bridge<R, W>(
     output: W,
     server_json: PathBuf,
     timing: BridgeTiming,
+    endpoint: &'static str,
 ) -> CoreResult<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let mut bridge = Bridge::new(server_json, timing, output)?;
+    let mut bridge = Bridge::new(server_json, timing, output, endpoint)?;
     let mut lines = BufReader::new(input).lines();
     while let Some(line) = lines.next_line().await? {
         // Framing is one JSON-RPC message per line; skip anything else.
@@ -114,11 +128,18 @@ struct Bridge<W> {
     initialized_note: Option<Value>,
     /// The old session died with its server — redo the handshake first.
     needs_reinit: bool,
+    /// The server route every message goes to.
+    endpoint: &'static str,
     out: W,
 }
 
 impl<W: AsyncWrite + Unpin> Bridge<W> {
-    fn new(server_json: PathBuf, timing: BridgeTiming, out: W) -> CoreResult<Self> {
+    fn new(
+        server_json: PathBuf,
+        timing: BridgeTiming,
+        out: W,
+        endpoint: &'static str,
+    ) -> CoreResult<Self> {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(5))
             .build()
@@ -133,6 +154,7 @@ impl<W: AsyncWrite + Unpin> Bridge<W> {
             init_request: None,
             initialized_note: None,
             needs_reinit: false,
+            endpoint,
             out,
         })
     }
@@ -220,7 +242,7 @@ impl<W: AsyncWrite + Unpin> Bridge<W> {
         connect: &ConnectInfo,
         msg: &Value,
     ) -> Result<Vec<Value>, DeliverError> {
-        let url = format!("{}/mcp", connect.url.trim_end_matches('/'));
+        let url = format!("{}{}", connect.url.trim_end_matches('/'), self.endpoint);
         let mut request = self
             .http
             .post(&url)
@@ -334,8 +356,13 @@ pub struct OneShotClient {
 impl OneShotClient {
     /// Read `server_json` and run the MCP handshake.
     pub async fn connect(server_json: PathBuf) -> Result<Self, String> {
-        let bridge = Bridge::new(server_json, BridgeTiming::default(), tokio::io::sink())
-            .map_err(|e| e.to_string())?;
+        let bridge = Bridge::new(
+            server_json,
+            BridgeTiming::default(),
+            tokio::io::sink(),
+            super::AGENT_PATH,
+        )
+        .map_err(|e| e.to_string())?;
         let mut client = Self { bridge, next_id: 1 };
         let init = json!({
             "jsonrpc": "2.0",
@@ -378,7 +405,11 @@ impl OneShotClient {
         let (Some(connect), Some(session)) = (self.bridge.connect, self.bridge.session_id) else {
             return;
         };
-        let url = format!("{}/mcp", connect.url.trim_end_matches('/'));
+        let url = format!(
+            "{}{}",
+            connect.url.trim_end_matches('/'),
+            self.bridge.endpoint
+        );
         let _ = self
             .bridge
             .http
@@ -448,8 +479,16 @@ fn parse_sse(body: &str) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_sse, tool_call_request, tool_result};
+    use super::{endpoint, parse_sse, tool_call_request, tool_result};
     use serde_json::json;
+
+    #[test]
+    fn a_bridge_inside_podiums_own_sessions_is_not_an_external_app() {
+        assert_eq!(endpoint(|_| false), crate::mcp::EXTERNAL_PATH);
+        for own in ["PODIUM_PROCESS_ID", crate::mcp::OWN_SESSION_ENV] {
+            assert_eq!(endpoint(|key| key == own), crate::mcp::AGENT_PATH);
+        }
+    }
 
     #[test]
     fn builds_a_tools_call_request() {

@@ -117,7 +117,8 @@
   animation: messageIn var(--dur-2) var(--ease-out);
 }
 
-.message[data-role="user"] {
+.message[data-role="user"],
+.message[data-role="external"] {
   background: var(--surface-2);
   border: 1px solid var(--border);
   white-space: pre-wrap;
@@ -256,6 +257,13 @@
   background: var(--surface-2);
   border: 1px solid var(--border);
   font-size: var(--fs-sm);
+}
+
+/* Marks a message sent from an app outside Podium. */
+.externalLabel {
+  display: block;
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
 }
 
 /* The reply itself wraps like any message; only the "Re:" label is clipped. */

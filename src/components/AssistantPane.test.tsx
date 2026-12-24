@@ -815,6 +815,17 @@ describe("AssistantPane", () => {
       expect(screen.getByText("Ran 1 action · list todos")).toBeInTheDocument();
     });
 
+    it("marks a message that came from an external app", async () => {
+      vi.mocked(assistantTranscript).mockResolvedValue([
+        { role: "external", text: "Any news?", at: "2026-01-02T09:00:00Z" },
+      ]);
+
+      render(<AssistantPane />);
+
+      const row = (await screen.findByText("External app")).parentElement;
+      expect(row).toHaveTextContent("Any news?");
+    });
+
     it("demotes a replayed nudge just like a live one", async () => {
       vi.mocked(assistantTranscript).mockResolvedValue([
         {

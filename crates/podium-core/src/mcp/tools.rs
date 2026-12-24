@@ -1,8 +1,10 @@
-//! The 36 MCP tools Podium exposes — all thin calls into [`Orchestrator`],
-//! returning JSON (or plain text for output tails). Agents get 33 of them:
-//! `add_response`, `spawn_subagent` and `list_subagents` are the assistant's.
-//! A lookup sub-agent's route ([`crate::mcp::LOOKUP_PATH`]) gets 10: the
-//! read-only ones and `report_to_assistant`.
+//! The 40 MCP tools Podium exposes — all thin calls into [`Orchestrator`],
+//! returning JSON (or plain text for output tails). Agents get 34 of them:
+//! `add_response` and the sub-agent tools are the assistant's, and
+//! `message_assistant` and `read_assistant` are only on the external apps'
+//! route ([`crate::mcp::EXTERNAL_PATH`], 36). A lookup sub-agent's route
+//! ([`crate::mcp::LOOKUP_PATH`]) gets 11: the read-only ones,
+//! `report_to_assistant` and `ask_assistant`.
 //!
 //! The same surface serves the personal assistant, on its own endpoint
 //! ([`crate::mcp::ASSISTANT_PATH`], built via [`PodiumTools::new_assistant`]).
@@ -34,6 +36,15 @@ const MAX_SUMMARY_CHARS: usize = 300;
 /// The plain answer to `report_to_assistant` / `spawn_subagent` while the
 /// assistant is turned off: not an error, there is just nobody to tell.
 const ASSISTANT_OFF: &str = "the assistant is turned off; nothing was delivered";
+
+/// The same for an external app, which can pass on what to do about it.
+const ASSISTANT_OFF_EXTERNAL: &str =
+    "The assistant is turned off in Podium, so it cannot be reached. The user can turn it on in \
+     Podium's assistant panel.";
+
+/// How long `message_assistant` waits for the reply. MCP clients time a tool
+/// call out themselves, commonly after 60 seconds.
+const ASSISTANT_REPLY_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
 
 /// Default number of trailing lines returned by `get_process_output`.
 const DEFAULT_OUTPUT_LINES: usize = 100;
@@ -198,6 +209,12 @@ pub struct AskAssistantParams {
     /// The one question you are blocked on, with the options you see and the
     /// one you would pick.
     pub question: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct MessageAssistantParams {
+    /// The message, in the user's words where possible (must not be blank).
+    pub text: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -412,6 +429,9 @@ enum Route {
     /// [`crate::mcp::LOOKUP_PATH`]: lookup sub-agents — the read-only tools
     /// and their own report, nothing else.
     Lookup,
+    /// [`crate::mcp::EXTERNAL_PATH`]: external apps through the stdio bridge.
+    /// The agents' tools plus the two that talk to the assistant.
+    External,
 }
 
 /// The MCP tool surface. One instance is created per HTTP session; all state
@@ -440,9 +460,24 @@ impl PodiumTools {
                 .with_disabled("add_response")
                 .with_disabled("spawn_subagent")
                 .with_disabled("list_subagents")
-                .with_disabled("answer_subagent"),
+                .with_disabled("answer_subagent")
+                // Those speak to the assistant for the user, which nothing
+                // Podium launched may do.
+                .with_disabled("message_assistant")
+                .with_disabled("read_assistant"),
             route: Route::Agent,
         }
+    }
+
+    /// The external apps' tools: the agents' ones, plus talking to the
+    /// assistant. No tool on any route confirms a proposal; only the user
+    /// does, in Podium's window.
+    pub fn new_external(orchestrator: Arc<Orchestrator>) -> Self {
+        let mut tools = Self::new(orchestrator);
+        tools.tool_router.enable_route("message_assistant");
+        tools.tool_router.enable_route("read_assistant");
+        tools.route = Route::External;
+        tools
     }
 
     /// The same tools for the personal assistant, gated by its autonomy mode.
@@ -450,7 +485,10 @@ impl PodiumTools {
     pub fn new_assistant(orchestrator: Arc<Orchestrator>) -> Self {
         Self {
             orchestrator,
-            tool_router: Self::tool_router().with_disabled("ask_assistant"),
+            tool_router: Self::tool_router()
+                .with_disabled("ask_assistant")
+                .with_disabled("message_assistant")
+                .with_disabled("read_assistant"),
             route: Route::Assistant,
         }
     }
@@ -660,6 +698,36 @@ impl PodiumTools {
              turn now and wait for it."
                 .to_string(),
         ))
+    }
+
+    #[tool(
+        description = "Send a message to Podium's personal assistant on the user's behalf and wait for its reply. The assistant runs the user's Podium workspace (projects, agents, to-dos, messages); it shares one conversation with Podium's own chat panel, where this message shows as coming from an external app. Returns JSON: status \"answered\" with the reply, \"failed\" with an error, or \"stillWorking\" when it takes longer than 45 seconds: then call read_assistant a little later instead of sending the message again. The assistant often hands work to an agent and says so; the outcome then also arrives later, through read_assistant. pendingProposals lists actions the assistant may not take until the user confirms them in Podium's window: tell the user, no tool can confirm them."
+    )]
+    pub async fn message_assistant(
+        &self,
+        Parameters(p): Parameters<MessageAssistantParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match self
+            .orchestrator
+            .message_assistant_externally(&p.text, ASSISTANT_REPLY_WAIT)
+            .await
+        {
+            Ok(reply) => json_result(&reply),
+            Err(CoreError::AssistantDisabled) => {
+                Ok(text_result(ASSISTANT_OFF_EXTERNAL.to_string()))
+            }
+            Err(e) => Err(core_error(e)),
+        }
+    }
+
+    #[tool(
+        description = "Read the recent conversation with Podium's personal assistant (the last 20 messages, oldest first, including what the user wrote in Podium), to fetch a reply message_assistant did not wait for. Returns JSON: working (a turn is still running or waiting, so check again later), lastError when the last turn failed, messages (role \"external\" is a message sent from an external app, \"user\" one typed in Podium), and pendingProposals: actions waiting for the user to confirm in Podium's window. No tool can confirm them."
+    )]
+    pub async fn read_assistant(&self) -> Result<CallToolResult, McpError> {
+        if !self.orchestrator.assistant_enabled() {
+            return Ok(text_result(ASSISTANT_OFF_EXTERNAL.to_string()));
+        }
+        json_result(&self.orchestrator.external_assistant_view().await)
     }
 
     #[tool(

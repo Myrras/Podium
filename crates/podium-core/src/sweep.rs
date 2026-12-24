@@ -656,6 +656,7 @@ fn spawn(config: &SweepConfig) -> CoreResult<SweepSession> {
         std::fs::create_dir_all(cwd)?;
     }
     let mut cmd = Command::new(shell);
+    crate::platform::backend_env(cmd.as_std_mut(), crate::mcp::OWN_SESSION_ENV, "1");
     cmd.args(prefix)
         .arg(sweep_command(config)?)
         .stdin(Stdio::piped())

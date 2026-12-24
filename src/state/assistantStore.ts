@@ -99,7 +99,9 @@ export type ChatRole =
    * the first line names the item it answers, the same shape the backend
    * stores under `TranscriptRole::Reply`, so a replayed reply renders alike.
    */
-  | "reply";
+  | "reply"
+  /** A message sent through an external app, such as the Claude desktop app. */
+  | "external";
 
 /**
  * Bumped on every `responsesChanged` snapshot, so a `loadResponses` fetch
@@ -814,6 +816,12 @@ export const useAssistantStore = create<AssistantState>((set, get) => ({
         case "notice":
           return {
             messages: [...s.messages, message("nudge", event.text)],
+          };
+        // Sent by an app outside Podium, so nothing here showed it yet.
+        case "externalMessage":
+          return {
+            busy: true,
+            messages: [...s.messages, message("external", event.text)],
           };
         case "toolFailed":
           return {

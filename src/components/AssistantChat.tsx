@@ -596,6 +596,11 @@ export function AssistantChat({
                     <ProposalCard proposal={g.proposal} />
                   ) : g.role === "reply" ? (
                     <ReplyLine text={g.text} />
+                  ) : g.role === "external" ? (
+                    <>
+                      <span className={styles.externalLabel}>External app</span>
+                      {g.text}
+                    </>
                   ) : (
                     g.text
                   )}
@@ -1006,8 +1011,8 @@ function ReplyLine({ text }: { text: string }) {
 }
 
 /**
- * One message waiting for the current turn to end. Only a user message is
- * editable/removable — a nudge or proposal-outcome notice is Podium's own
+ * One message waiting for the current turn to end. Only a user message (typed
+ * here or sent from an external app) is editable/removable — a nudge or proposal-outcome notice is Podium's own
  * text, shown as-is until it is delivered.
  */
 function PendingRow({ item }: { item: QueuedMessage }) {
@@ -1049,6 +1054,11 @@ function PendingRow({ item }: { item: QueuedMessage }) {
         />
       ) : (
         <span className={styles.pendingText}>
+          {item.kind === "external" && (
+            <>
+              <span className={styles.replyLabel}>External app:</span>{" "}
+            </>
+          )}
           {item.replyTo && (
             <>
               <span className={styles.replyLabel}>Re: {item.replyTo}</span>{" "}
@@ -1063,7 +1073,7 @@ function PendingRow({ item }: { item: QueuedMessage }) {
         </span>
       )}
       <span className={styles.pendingStatus}>waiting…</span>
-      {item.kind === "user" && !editing && (
+      {(item.kind === "user" || item.kind === "external") && !editing && (
         <div className={styles.pendingActions}>
           <button
             type="button"

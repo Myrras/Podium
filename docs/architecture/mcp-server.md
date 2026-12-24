@@ -2,12 +2,12 @@
 
 The built-in MCP server (`mcp/`) is how agents inspect and orchestrate what
 Podium manages. It is rmcp streamable-HTTP nested in axum on `127.0.0.1:0`
-(ephemeral port) behind a **per-run bearer token**.
+(ephemeral port) behind **per-run bearer tokens**.
 
 ## Tools
 
-37 tools on the assistant route, 34 on the agents' route, 11 on the lookup
-route (see [Routes](#routes)).
+40 tools: 37 on the assistant route, 34 on the agents' route, 36 on the
+external route, 11 on the lookup route (see [Routes](#routes)).
 
 ### Projects and processes
 
@@ -71,6 +71,23 @@ route (see [Routes](#routes)).
 | `answer_subagent` | Same. |
 | `ask_assistant` | A sub-agent's question to the assistant. Every route but the assistant's, run only for a valid sub-agent caller key. |
 
+### Talking to the assistant from outside
+
+| Tool | Meaning |
+| ---- | ------- |
+| `message_assistant` | An external app sends the assistant a message and waits up to 45 s for the reply. External route only. |
+| `read_assistant` | The last 20 prose rows, whether a turn still runs, and why the last one failed. External route only. |
+
+`message_assistant { text }` goes through the ordinary session and queue
+(`AssistantManager::send_external`, see
+[Personal assistant](assistant.md#external-messages)). The answer has a
+`status`: `answered` with the `reply`, `failed` with an `error`, or
+`stillWorking` when the wait ran out: MCP clients time a call out themselves,
+often after 60 s. The turn goes on and `read_assistant` returns the reply.
+Both list `pendingProposals`; no tool on any route resolves one. With the
+assistant off, both say so in plain text. The bridge relays one message at a
+time, so other calls from the same app wait along.
+
 ### Sub-agent tool details
 
 `spawn_subagent { kind, task, name?, args?, lean? }` is gated by its `kind`
@@ -87,13 +104,34 @@ without one is refused.
 
 ## Routes
 
-The same surface is served on three routes, all behind the same bearer token.
+The same surface is served on four routes. Podium's own sessions share one
+bearer token; the bridge has another (`server.json`).
 
 | Route | For | Behaviour |
 | ----- | --- | --------- |
 | agents' route | spawned agents | 34 tools. |
 | `/mcp-assistant` (`mcp::ASSISTANT_PATH`) | the personal assistant | 37 tools. That route is its identity, and `PodiumTools::call_tool` puts calls arriving there through the autonomy gate (see [Personal assistant](assistant.md)). |
 | `/mcp-lookup` (`mcp::LOOKUP_PATH`) | a *lookup* sub-agent | 11 tools. `PodiumTools::new_lookup` lists and runs only `subagent::unprompted_podium_tools` (the read-only tools without `add_response`/`list_subagents`, plus `report_to_assistant` and `ask_assistant`). |
+| `/mcp-external` (`mcp::EXTERNAL_PATH`) | external apps, through the stdio bridge | 36 tools: the agents' ones plus `message_assistant` and `read_assistant`. Takes only the bridge's token. |
+
+### Who may speak to the assistant as the user
+
+`message_assistant` speaks for the user, so nothing Podium launched may call
+it:
+
+- It is disabled on the agents', assistant and lookup routes, and the token in
+  every config Podium writes for its sessions gets a 401 on `/mcp-external`.
+- The bridge's token opens `/mcp-external` and `/mcp` only.
+- A Claude Code session Podium launched may also load the user's own `podium`
+  registration, so start a bridge. That bridge sees `PODIUM_PROCESS_ID`
+  (agents, sub-agents) or `PODIUM_OWN_SESSION` (the assistant, the sweep) in
+  its environment and serves `/mcp` instead.
+
+The first two hold on the server. The third is the bridge's own check: it
+relies on the CLI passing its environment on, and does not work in WSL-backend
+mode, where the variables do not travel back to the Windows binary. A session
+with a shell can also read `server.json`, or clear the variable. As
+everywhere here, the OS user is the trust boundary.
 
 On the lookup route `call_tool` refuses anything else before dispatch, so a
 lookup's "no writes" holds on the server, not only through the tool names the
@@ -101,7 +139,7 @@ CLI hides.
 
 ## Caller identity
 
-The bearer token is shared, so each sub-agent's MCP config also carries a
+Podium's sessions share one bearer token, so each sub-agent's MCP config also carries a
 per-sub-agent secret as `X-Podium-Caller` (`mcp::CALLER_HEADER`;
 `SubagentRecord.caller_key`, generated at spawn, resolved by
 `Orchestrator::subagent_for_caller` in constant time).
@@ -127,7 +165,7 @@ boundary.
 
 Spawned agents get the URL + token via 0600 per-agent config files under
 `{app_data_dir}/mcp` (wiped on every start). The same dir holds `server.json`
-(current URL + token, 0600) for the **stdio bridge**.
+(current URL + the bridge's own token, 0600) for the **stdio bridge**.
 
 External MCP clients configure `Podium mcp-bridge` (a subcommand of the app
 binary, `mcp/bridge.rs`) once. The bridge proxies stdio ↔ HTTP, re-reads
@@ -194,13 +232,22 @@ A Claude Code `SessionEnd` hook (in `~/.claude/settings.json`) that leaves a
 
 ## Client install
 
-`mcp/install.rs` registers the bridge with external clients, all via the login
-shell:
+`mcp/install.rs` registers the bridge with external clients. The CLIs go via
+the login shell:
 
 - Claude Code: `claude mcp add --scope user --transport stdio podium -- <exe>
   mcp-bridge`.
 - Auggie: `auggie mcp add podium --command <exe> --args mcp-bridge
   --replace`, its installed-check reading `auggie mcp list --json`.
 
-Each is surfaced in the Settings → MCP tab as a one-click Run/Copy card with
-an installed indicator.
+The **Claude desktop app** has no CLI, so Podium edits its
+`claude_desktop_config.json` (macOS `~/Library/Application Support/Claude/`,
+Windows `%APPDATA%\Claude\`): `mcpServers.podium` gets `command` (the Podium
+binary, a native path in WSL-backend mode too) and `args: ["mcp-bridge"]`. The
+file is the user's and may hold secrets, so every other key stays, the write is
+a temp file plus rename with the original permissions, a symlink is followed,
+a file that is not a JSON object is refused and left alone, and no error or log
+carries its contents. The app reads it at start only.
+
+Each is surfaced in the Settings → MCP tab as a one-click Run (Add)/Copy card
+with an installed indicator.
