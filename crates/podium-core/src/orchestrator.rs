@@ -347,24 +347,6 @@ struct AssistantScope {
     wsl: Option<&'static WslBackend>,
 }
 
-/// Who a verified cross-session message came from, as resolved by
-/// [`Orchestrator::verify_peer_sender`].
-#[derive(Debug, Clone)]
-pub enum PeerSender {
-    /// The personal assistant's own session.
-    Assistant,
-    /// A live agent session Podium spawned.
-    Agent {
-        // Boxed: `ProcessInfo` dwarfs the unit variant otherwise.
-        process: Box<ProcessInfo>,
-        /// Display name of the project it runs in; `None` if that project has
-        /// since been closed.
-        project: Option<String>,
-    },
-    /// A live sub-agent of the assistant's (no project).
-    Subagent { process: Box<ProcessInfo> },
-}
-
 /// Owns all projects and processes; every UI/adapter goes through this.
 pub struct Orchestrator {
     inner: Arc<Mutex<Inner>>,
@@ -633,53 +615,6 @@ impl Orchestrator {
     /// lands on its next spawn.
     pub fn set_assistant_memory(&self, content: &str) -> CoreResult<()> {
         self.assistant.store().set_memory(content)
-    }
-
-    /// Tag identifying the assistant's own CLI session in an inbound
-    /// cross-session message's sender name (see [`crate::agent::peer_tag`]).
-    pub fn assistant_peer_tag(&self) -> String {
-        self.assistant.peer_tag().to_string()
-    }
-
-    /// Resolve a cross-session message's sender name to the Podium session it
-    /// belongs to, or `None` when no live session of Podium's own answers to
-    /// it.
-    ///
-    /// This is the whole of Podium's sender verification, and it deliberately
-    /// lives here rather than in a prompt: the answer comes from Podium's own
-    /// process registry plus the assistant's per-run tag, reached over the
-    /// bearer-token-authenticated MCP channel. Nothing the message asserts
-    /// about its origin is consulted, so a message cannot argue its way into
-    /// being verified.
-    pub fn verify_peer_sender(&self, sender_name: &str) -> Option<PeerSender> {
-        if crate::agent::peer_name_carries(sender_name, &self.assistant_peer_tag()) {
-            return Some(PeerSender::Assistant);
-        }
-        self.processes_with_subagents()
-            .into_iter()
-            // Only agents get a Podium-stamped session name, and only a live
-            // one can be talking: a tag from an exited session is stale.
-            .find(|p| {
-                matches!(p.kind, ProcessKind::Agent { .. })
-                    && matches!(p.status, ProcessStatus::Running { .. })
-                    && crate::agent::peer_name_carries(
-                        sender_name,
-                        &crate::agent::peer_tag(&p.id.to_string()),
-                    )
-            })
-            .map(|p| match p.subagent {
-                Some(_) => PeerSender::Subagent {
-                    process: Box::new(p),
-                },
-                None => PeerSender::Agent {
-                    project: self
-                        .list_projects()
-                        .into_iter()
-                        .find(|proj| proj.id == p.project_id)
-                        .map(|proj| proj.name),
-                    process: Box::new(p),
-                },
-            })
     }
 
     /// How much the assistant may do without asking (Settings → Assistant).
@@ -3903,7 +3838,7 @@ impl Orchestrator {
     /// Rename a process's display name. Blank names are rejected. The rename
     /// does not restart the process or touch its command. A Claude Code agent
     /// with Podium's hooks also gets the Claude session title
-    /// `podium-<tag> <name>` ([`crate::agent::peer_session_title`]) at its
+    /// `podium-<tag> <name>` ([`crate::agent::cli_session_title`]) at its
     /// next prompt or launch. Returns the updated snapshot.
     pub fn rename_process(&self, id: ProcessId, name: &str) -> CoreResult<ProcessInfo> {
         let name = name.trim();
@@ -3930,7 +3865,7 @@ impl Orchestrator {
         // Claude Code's own title follows at the agent's next prompt.
         hooks::set_title(
             id,
-            &crate::agent::peer_session_title(&crate::agent::peer_tag(&id.to_string()), name),
+            &crate::agent::cli_session_title(&crate::agent::session_tag(&id.to_string()), name),
         );
         self.events.publish(PodiumEvent::ProcessUpdated {
             project_id,
@@ -5500,8 +5435,8 @@ fn do_start(
     // the `SessionStart` hook then puts the Podium name back.
     hooks::set_title(
         id,
-        &crate::agent::peer_session_title(
-            &crate::agent::peer_tag(&id.to_string()),
+        &crate::agent::cli_session_title(
+            &crate::agent::session_tag(&id.to_string()),
             &proc.spec.name,
         ),
     );
@@ -5655,10 +5590,10 @@ impl ActivityProbe {
         if !self.claude {
             return None;
         }
-        let tag = crate::agent::peer_tag(&self.id.to_string());
+        let tag = crate::agent::session_tag(&self.id.to_string());
         claude_status::read(&claude_status::Probe {
             config_dir: config_dir?,
-            session_name: &crate::agent::peer_session_name(&tag),
+            session_name: &crate::agent::cli_session_name(&tag),
             pty_pid: self.pty.as_ref().map(|pty| pty.pid()),
             cwd: &self.cwd,
             started: self.started_wall?,
@@ -9566,7 +9501,7 @@ mod tests {
         let id = orch.add_process(project_id, spec).await.unwrap();
         hooks::settings(id, dir.path()).expect("hooks on unix");
         let file = dir.path().join("hooks").join(id.to_string()).join("title");
-        let tag = crate::agent::peer_tag(&id.to_string());
+        let tag = crate::agent::session_tag(&id.to_string());
         let title =
             || serde_json::from_str::<String>(&std::fs::read_to_string(&file).unwrap()).unwrap();
 
@@ -9617,7 +9552,7 @@ mod tests {
             sessions.join("1.json"),
             serde_json::json!({
                 "pid": 1,
-                "name": crate::agent::peer_session_name(&crate::agent::peer_tag(&id.to_string())),
+                "name": crate::agent::cli_session_name(&crate::agent::session_tag(&id.to_string())),
                 "cwd": cwd,
                 "startedAt": started_at,
                 "status": "idle",

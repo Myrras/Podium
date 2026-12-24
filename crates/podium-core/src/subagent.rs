@@ -1286,10 +1286,7 @@ mod tests {
                 "{tool}"
             );
         }
-        for tool in ["get_process_output", "list_todos", "verify_sender"]
-            .iter()
-            .chain(own)
-        {
+        for tool in ["get_process_output", "list_todos"].iter().chain(own) {
             assert!(
                 !denied.contains(&format!("mcp__podium__{tool}").as_str()),
                 "{tool}"

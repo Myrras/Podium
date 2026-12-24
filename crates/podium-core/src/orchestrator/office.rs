@@ -520,7 +520,7 @@ pub(super) mod tests {
         names
     }
 
-    const READS: [&str; 9] = [
+    const READS: [&str; 8] = [
         "get_board",
         "get_process_output",
         "get_process_status",
@@ -529,7 +529,6 @@ pub(super) mod tests {
         "list_scratchpads",
         "list_todos",
         "list_worktrees",
-        "verify_sender",
     ];
 
     pub(in crate::orchestrator) fn sorted(tools: &[&str]) -> Vec<String> {

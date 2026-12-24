@@ -17,7 +17,7 @@ pub struct Probe<'a> {
     /// Claude Code's config dir (`$CLAUDE_CONFIG_DIR`, else `~/.claude`).
     pub config_dir: &'a Path,
     /// The `podium-<tag>` name Podium stamps on the session
-    /// ([`crate::agent::peer_session_name`]).
+    /// ([`crate::agent::cli_session_name`]).
     pub session_name: &'a str,
     /// The agent's PTY child, while it has one.
     pub pty_pid: Option<u32>,
@@ -71,7 +71,7 @@ pub fn read(probe: &Probe) -> Option<ClaudeStatus> {
 
     // The tag is fixed-length and random, so a prefix match only adds the
     // suffix Claude appends on a name clash, or the name Podium's hooks
-    // append (`agent::peer_session_title`).
+    // append (`agent::cli_session_title`).
     let by_name = fs::read_dir(&dir)
         .into_iter()
         .flatten()
