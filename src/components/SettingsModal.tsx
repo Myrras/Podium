@@ -671,7 +671,7 @@ function ColleaguesSection() {
             </div>
             <SettingToggle
               label="Answers go out by themselves"
-              help="Only in the conversation where you started trusting them."
+              help="Only in a direct message, the one where you started trusting them. Short questions go there by themselves too. In a channel or group everything the agent writes waits for you."
               value={c.autoAnswer}
               onChange={(enabled) =>
                 run(assistantColleagueAutoAnswer(c.source, c.id, enabled))

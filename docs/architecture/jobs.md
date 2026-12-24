@@ -623,11 +623,15 @@ they asked in. `JobSummary.outgoing` holds what goes out or went:
 | `kind` | When | By itself | Otherwise |
 | ------ | ---- | --------- | --------- |
 | `onIt` | an agent started; once per thread in 24 hours | trusted, here | nothing |
-| `question` | `job_ask` to `colleague` | trusted, here | a draft |
-| `answer` | `reply` of `job_done` | `may_answer`, no changes allowed on the job, and the user never stopped its agent | a draft |
+| `question` | `job_ask` to `colleague` | trusted, here, one-to-one, at most 500 characters | a draft |
+| `answer` | `reply` of `job_done` | `may_answer`, one-to-one | a draft |
 | `waits` | a question has waited 15 minutes for the user; once per job | trusted, here | nothing |
 
-"Here" is the conversation the trust was given in. `trust::way` decides, when it
+"Here" is the conversation the trust was given in. One-to-one (`trust::Room`) is
+`D…` in Slack and `…@unq.gbl.spaces` in Teams: an agent wrote the text after
+reading a stranger's, and in a channel others read it and can write in the
+colleague's name. Neither a question nor an answer goes by itself once the user
+allowed changes on the job or stopped its agent. `trust::way` decides, when it
 is made and again when the post is let through. Nothing goes by itself while the
 assistant is off, or after 10 in the last hour over all jobs. A draft waits for
 the user, also when it could go by itself later.

@@ -67,6 +67,38 @@ pub(crate) fn may_answer(list: &[Colleague], source: &str, id: &str, conversatio
 /// Most messages that go out by themselves in an hour, over all jobs.
 pub(crate) const MAX_AUTO_PER_HOUR: usize = 10;
 
+/// Longest question of an agent's that goes out by itself: enough to ask one
+/// thing, not to carry off what the agent read.
+const MAX_AUTO_QUESTION_CHARS: usize = 500;
+
+/// What a conversation is, by its id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Room {
+    /// Nobody but the user and that person write there.
+    Direct,
+    Group,
+    Channel,
+}
+
+impl Room {
+    /// `None` when the id does not say.
+    pub(crate) fn of(source: &str, conversation: &str) -> Option<Self> {
+        let ends = |end: &str| conversation.ends_with(end);
+        match source.to_ascii_lowercase().as_str() {
+            "slack" => match conversation.chars().next()? {
+                'D' => Some(Self::Direct),
+                'G' => Some(Self::Group),
+                'C' => Some(Self::Channel),
+                _ => None,
+            },
+            "teams" if ends("@unq.gbl.spaces") => Some(Self::Direct),
+            "teams" if ends("@thread.v2") => Some(Self::Group),
+            "teams" if ends("@thread.tacv2") || ends("@thread.skype") => Some(Self::Channel),
+            _ => None,
+        }
+    }
+}
+
 /// What happens with something for the colleague on a job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Way {
@@ -88,6 +120,8 @@ pub(crate) struct Case<'a> {
     pub conversation: &'a str,
     /// Podium can send to that place at all.
     pub reachable: bool,
+    /// How long it is, in characters.
+    pub length: usize,
     pub assistant_on: bool,
     /// How many went out by themselves in the last hour.
     pub auto_last_hour: usize,
@@ -106,12 +140,17 @@ pub(crate) fn way(list: &[Colleague], case: &Case) -> Way {
         conversation,
         ..
     } = *case;
-    let answer = case.kind == OutgoingKind::Answer;
-    let may = if answer {
-        may_answer(list, source, id, conversation) && !case.changes_allowed && !case.stopped
-    } else {
-        !conversation.is_empty()
-            && find(list, source, id).is_some_and(|c| c.conversation == conversation)
+    let here = !conversation.is_empty()
+        && find(list, source, id).is_some_and(|c| c.conversation == conversation);
+    // An agent wrote it, after reading what a colleague wrote. In a channel or
+    // group others read it too, and can write in that colleague's name.
+    let agents_words = Room::of(source, conversation) == Some(Room::Direct)
+        && !case.changes_allowed
+        && !case.stopped;
+    let may = match case.kind {
+        OutgoingKind::OnIt | OutgoingKind::Waits => here,
+        OutgoingKind::Question => here && agents_words && case.length <= MAX_AUTO_QUESTION_CHARS,
+        OutgoingKind::Answer => may_answer(list, source, id, conversation) && agents_words,
     };
     if may && case.reachable && case.assistant_on && case.auto_last_hour < MAX_AUTO_PER_HOUR {
         return Way::Send;
@@ -133,15 +172,16 @@ mod tests {
             source: "slack".to_string(),
             id: "U1".to_string(),
             name: "Ada".to_string(),
-            conversation: "C1".to_string(),
+            conversation: "D1".to_string(),
             auto_answer,
         };
         let case = Case {
             kind: OnIt,
             source: "Slack",
             id: "U1",
-            conversation: "C1",
+            conversation: "D1",
             reachable: true,
+            length: 500,
             assistant_on: true,
             auto_last_hour: 0,
             changes_allowed: false,
@@ -155,6 +195,10 @@ mod tests {
             conversation: String::new(),
             ..trusted(true)
         }];
+        let in_channel = [Colleague {
+            conversation: "C1".to_string(),
+            ..trusted(true)
+        }];
         // For each: "On it", a question, an answer, "It waits".
         let rows: Vec<(&str, &[Colleague], Case, [Way; 4])> = vec![
             ("trusted here", &asks_first, case, [send, send, draft, send]),
@@ -163,7 +207,7 @@ mod tests {
                 "another conversation",
                 &answers,
                 Case {
-                    conversation: "C2",
+                    conversation: "D2",
                     ..case
                 },
                 [no, draft, draft, no],
@@ -194,13 +238,31 @@ mod tests {
                 [no, draft, draft, no],
             ),
             (
+                "a long one",
+                &answers,
+                Case {
+                    length: 501,
+                    ..case
+                },
+                [send, draft, send, send],
+            ),
+            (
+                "trusted in a channel",
+                &in_channel,
+                Case {
+                    conversation: "C1",
+                    ..case
+                },
+                [send, draft, draft, send],
+            ),
+            (
                 "changes allowed",
                 &answers,
                 Case {
                     changes_allowed: true,
                     ..case
                 },
-                [send, send, draft, send],
+                [send, draft, draft, send],
             ),
             (
                 "stopped",
@@ -209,7 +271,7 @@ mod tests {
                     stopped: true,
                     ..case
                 },
-                [send, send, draft, send],
+                [send, draft, draft, send],
             ),
             (
                 "assistant off",
@@ -251,6 +313,23 @@ mod tests {
         for (what, list, case, expected) in rows {
             let got = [OnIt, Question, Answer, Waits].map(|kind| way(list, &Case { kind, ..case }));
             assert_eq!(got, expected, "{what}");
+        }
+    }
+
+    #[test]
+    fn an_id_says_what_the_conversation_is() {
+        for (source, conversation, room) in [
+            ("Slack", "D012ABCDEF", Some(Room::Direct)),
+            ("slack", "G012ABCDEF", Some(Room::Group)),
+            ("Slack", "C012ABCDEF", Some(Room::Channel)),
+            ("Slack", "Ada", None),
+            ("Teams", "19:a_b@unq.gbl.spaces", Some(Room::Direct)),
+            ("teams", "19:ab@thread.v2", Some(Room::Group)),
+            ("Teams", "19:ab@thread.tacv2", Some(Room::Channel)),
+            ("Teams", "D012ABCDEF", None),
+            ("Mail", "D012ABCDEF", None),
+        ] {
+            assert_eq!(Room::of(source, conversation), room, "{conversation}");
         }
     }
 
