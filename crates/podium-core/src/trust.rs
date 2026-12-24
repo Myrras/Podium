@@ -35,6 +35,9 @@ pub struct Colleague {
 pub struct KnownColleague {
     pub job: JobId,
     pub source: String,
+    /// Their id there, and where they wrote: only for showing.
+    pub id: String,
+    pub conversation: String,
     pub name: String,
     /// What they asked, to tell two of the same name apart.
     pub title: String,
@@ -48,6 +51,16 @@ pub struct Colleagues {
     pub known: Vec<KnownColleague>,
     /// What they read when an agent starts; empty for nothing.
     pub on_it_text: String,
+}
+
+/// A name as people read it, to find two of the same: "Ａ da" is "Ada" too.
+pub(crate) fn name_key(name: &str) -> String {
+    let wide = |c: char| match c {
+        '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
+        c => c,
+    };
+    let letters = name.chars().map(wide).filter(|c| c.is_alphanumeric());
+    letters.flat_map(char::to_lowercase).collect()
 }
 
 pub(crate) fn find<'a>(list: &'a [Colleague], source: &str, id: &str) -> Option<&'a Colleague> {

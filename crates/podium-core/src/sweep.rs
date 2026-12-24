@@ -50,7 +50,7 @@ use crate::assistant::{
 use crate::error::CoreResult;
 use crate::events::{EventBus, PodiumEvent};
 use crate::gate;
-use crate::jobs::{clean, one_line};
+use crate::jobs::{clean, one_line, visible};
 
 /// The model the sweep runs on: reading a few channels and judging whether
 /// anything needs the user is a small job, and it runs every few minutes.
@@ -296,8 +296,8 @@ fn waiting_thread(entry: &serde_json::Value) -> Option<(WaitingThread, Vec<serde
 
 fn waiting_message(entry: &serde_json::Value, now: DateTime<Utc>) -> Option<WaitingMessage> {
     let raw = RawMessage::deserialize(entry).ok()?;
-    let sender = one_line(&raw.sender, 40);
-    let text = clean(&raw.text);
+    let sender = one_line(&visible(&raw.sender), 40);
+    let text = visible(&clean(&raw.text));
     let text = text.trim();
     if sender.is_empty() || text.is_empty() {
         return None;

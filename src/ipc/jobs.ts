@@ -36,6 +36,8 @@ export interface JobQuestion {
   to: "you" | "colleague";
   /** It stands in the agent's terminal and is answered there. */
   terminal?: boolean;
+  /** It has a colleague's words in it, all of which the user has to read. */
+  quotes?: boolean;
 }
 
 /** The project a job is about; still readable once that is closed. */
@@ -62,6 +64,8 @@ export interface ThreadEntry {
   text: string;
   /** A clicked answer: the words are not the user's own. */
   picked?: boolean;
+  /** Podium's, with a colleague's words in it: plain text. */
+  quotes?: boolean;
 }
 
 /** A message to the colleague who asked for the job. */
@@ -99,6 +103,8 @@ export interface JobSummary {
   seen: boolean;
   /** The user lets the agent on a colleague's job change things. */
   changesAllowed?: boolean;
+  /** The id of the colleague who asked, where they asked. */
+  askerId?: string;
   /** What goes out to the colleague, or went, oldest first. */
   outgoing?: Outgoing[];
   createdAt: string;

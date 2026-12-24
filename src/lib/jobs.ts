@@ -11,7 +11,7 @@ export const EXAMPLE_REQUESTS = [
 ];
 
 /** As people read a name: "Y o\u200bu" and "ＹＯＵ" are "You" too. */
-const looks = (name: string) =>
+export const looks = (name: string) =>
   name
     .normalize("NFKC")
     .replace(/[\p{C}\p{Z}]/gu, "")
@@ -26,6 +26,35 @@ export function askerOf(job: JobSummary | null): string | null {
   const { name } = job.origin;
   const taken = ["You", "Agent", "Dispatcher", "Podium", job.agent?.name ?? ""];
   return taken.map(looks).includes(looks(name)) ? `${name} (colleague)` : name;
+}
+
+/** What a conversation is, by its id; `null` when that does not say. */
+export function placeOf(source: string, conversation: string): string | null {
+  const ends = (end: string) => conversation.endsWith(end);
+  if (source.toLowerCase() === "slack")
+    return (
+      { D: "direct message", G: "group chat", C: "channel" }[
+        conversation.charAt(0)
+      ] ?? null
+    );
+  if (ends("@unq.gbl.spaces")) return "direct message";
+  if (ends("@thread.v2")) return "group chat";
+  if (ends("@thread.tacv2") || ends("@thread.skype")) return "channel";
+  return null;
+}
+
+/**
+ * Whether Podium can write back where this job was asked. As `Address::of` in
+ * the core, which has the last word: in a channel only in a thread.
+ */
+export function canReach({ origin }: JobSummary): boolean {
+  if (origin.type !== "colleague") return false;
+  const place = placeOf(origin.source, origin.conversation);
+  if (place !== "channel") return place !== null;
+  return (
+    origin.source.toLowerCase() === "slack" &&
+    origin.thread !== origin.conversation
+  );
 }
 
 /** The job the agent in this process works on; the latest one if it had several. */

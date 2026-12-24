@@ -47,19 +47,29 @@ impl Orchestrator {
             {
                 continue;
             }
-            seen.push(who);
             known.push(KnownColleague {
                 job: job.id,
                 source,
+                id: who.1.clone(),
+                conversation: who.2.clone(),
                 name,
                 title: job.title,
             });
+            seen.push(who);
         }
         Colleagues {
             trusted,
             known,
             on_it_text: assistant.on_it_text,
         }
+    }
+
+    /// Change the list, also for the jobs.
+    fn edit_colleagues(&self, change: impl FnOnce(&mut Vec<Colleague>)) -> CoreResult<Colleagues> {
+        self.agent_settings.edit_colleagues(change)?;
+        let colleagues = self.colleagues();
+        self.jobs.set_trusted(colleagues.trusted.clone());
+        Ok(colleagues)
     }
 
     /// Trust the colleague who asked for this job, in the conversation they
@@ -79,7 +89,7 @@ impl Orchestrator {
         if id.is_empty() {
             return Err(unknown());
         }
-        self.agent_settings.edit_colleagues(|list| {
+        self.edit_colleagues(|list| {
             if trust::find(list, &source, &id).is_none() {
                 list.push(Colleague {
                     source: source.to_lowercase(),
@@ -89,8 +99,7 @@ impl Orchestrator {
                     auto_answer: false,
                 });
             }
-        })?;
-        Ok(self.colleagues())
+        })
     }
 
     pub fn set_colleague_auto_answer(
@@ -99,18 +108,15 @@ impl Orchestrator {
         id: &str,
         auto_answer: bool,
     ) -> CoreResult<Colleagues> {
-        self.agent_settings.edit_colleagues(|list| {
+        self.edit_colleagues(|list| {
             for colleague in list.iter_mut().filter(|c| c.source == source && c.id == id) {
                 colleague.auto_answer = auto_answer;
             }
-        })?;
-        Ok(self.colleagues())
+        })
     }
 
     pub fn remove_colleague(&self, source: &str, id: &str) -> CoreResult<Colleagues> {
-        self.agent_settings
-            .edit_colleagues(|list| list.retain(|c| c.source != source || c.id != id))?;
-        Ok(self.colleagues())
+        self.edit_colleagues(|list| list.retain(|c| c.source != source || c.id != id))
     }
 }
 

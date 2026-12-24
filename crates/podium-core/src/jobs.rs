@@ -28,6 +28,7 @@ use crate::error::{CoreError, CoreResult};
 use crate::events::{EventBus, PodiumEvent};
 use crate::ids::{JobId, OutgoingId, ProcessId, ProjectId, QuestionId};
 use crate::subagent::SubagentKind;
+use crate::trust::{self, Colleague};
 
 const LOCK_POISONED: &str = "job store lock poisoned";
 
@@ -159,6 +160,10 @@ pub struct JobQuestion {
     /// thread and closes by itself ([`JobStore::ask_in_terminal`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub terminal: bool,
+    /// It is about a colleague's words and has them in it: the user has to
+    /// read all of it to answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quotes: bool,
     /// When it was asked.
     #[serde(default = "Utc::now")]
     pub at: DateTime<Utc>,
@@ -333,6 +338,9 @@ pub struct ThreadEntry {
     /// An answer the user clicked: the words are the asker's, not theirs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub picked: bool,
+    /// Podium's, with a colleague's words in it: shown as plain text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quotes: bool,
 }
 
 /// A job without its thread: what the list and `jobs:changed` carry.
@@ -358,6 +366,9 @@ pub struct JobSummary {
     /// The user lets the agent on a colleague's job change things.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub changes_allowed: bool,
+    /// The id of the colleague who asked, where they asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asker_id: Option<String>,
     /// What goes out to the colleague, or went, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outgoing: Vec<Outgoing>,
@@ -587,6 +598,7 @@ struct Inner {
     path: Option<PathBuf>,
     /// Newest update first.
     jobs: Vec<Job>,
+    trusted: Vec<Colleague>,
 }
 
 /// Thread-safe job store shared by the orchestrator.
@@ -604,6 +616,7 @@ impl JobStore {
             inner: Mutex::new(Inner {
                 path: None,
                 jobs: Vec::new(),
+                trusted: Vec::new(),
             }),
             events,
         }
@@ -754,7 +767,7 @@ impl JobStore {
                 thread,
                 trusted,
             } => JobOrigin::Colleague {
-                name: defuse(&one_line(&name, MAX_LINE_CHARS)),
+                name: defuse(&one_line(&visible(&name), MAX_LINE_CHARS)),
                 source: one_line(&source, MAX_LINE_CHARS),
                 // Addresses to reply to: never clipped.
                 conversation: clean(&conversation),
@@ -768,7 +781,7 @@ impl JobStore {
             _ => Vec::new(),
         };
         let title_from = |text: &str| match from {
-            ThreadFrom::Colleague => defuse(&title(text)),
+            ThreadFrom::Colleague => defuse(&title(&visible(text))),
             _ => title(text),
         };
         let id = JobId::new();
@@ -792,6 +805,7 @@ impl JobStore {
                 linked: Vec::new(),
                 seen: false,
                 changes_allowed: false,
+                asker_id: Some(intake.asker.clone()).filter(|id| !id.is_empty()),
                 outgoing: Vec::new(),
                 created_at: entry.at,
                 updated_at: entry.at,
@@ -910,6 +924,7 @@ impl JobStore {
     ) -> CoreResult<Option<Updated>> {
         let entry = new_entry(ThreadFrom::Colleague, text)?;
         let mut hold = false;
+        let namesake = self.namesake(id);
         let updated = self.update(id, |job| {
             let intake = &mut job.dispatch.intake;
             // Who writes decides, not whose job it is.
@@ -930,7 +945,7 @@ impl JobStore {
                 job.dispatch.held.push(entry.id);
                 // The question quotes it.
                 job.thread.push(entry.clone());
-                let question = ask_about_held(job)?;
+                let question = ask_about_held(job, namesake)?;
                 job.thread.pop();
                 return Ok([Some(entry), Some(question)].into_iter().flatten());
             }
@@ -948,9 +963,52 @@ impl JobStore {
         Ok((!hold).then_some(updated))
     }
 
+    /// The colleagues the user trusts now; only for [`Self::namesake`].
+    pub fn set_trusted(&self, trusted: Vec<Colleague>) {
+        self.inner.lock().expect(LOCK_POISONED).trusted = trusted;
+    }
+
+    /// What the user has to know about the name of who asked for this job:
+    /// anyone can take a colleague's.
+    fn namesake(&self, id: JobId) -> Option<&'static str> {
+        let inner = self.inner.lock().expect(LOCK_POISONED);
+        let asker = |job: &Job| match &job.summary.origin {
+            JobOrigin::Colleague { name, source, .. } => Some((
+                trust::name_key(name),
+                source.to_lowercase(),
+                job.dispatch.intake.asker.clone(),
+            )),
+            JobOrigin::You => None,
+        };
+        let job = inner.jobs.iter().find(|j| j.summary.id == id)?;
+        let (name, source, person) = asker(job)?;
+        let another = |other: (String, String, String)| {
+            other.0 == name && (other.1, other.2) != (source.clone(), person.clone())
+        };
+        let trusted = |c: &Colleague| {
+            another((
+                trust::name_key(&c.name),
+                c.source.to_lowercase(),
+                c.id.clone(),
+            ))
+        };
+        if inner.trusted.iter().any(trusted) {
+            return Some(
+                "Mind the name: on your trusted list is another account with the same name.",
+            );
+        }
+        inner
+            .jobs
+            .iter()
+            .filter_map(asker)
+            .any(another)
+            .then_some("Mind the name: another account with the same name wrote to you before.")
+    }
+
     /// Ask the user whether the held entries may go on.
     pub fn ask_about_held(&self, id: JobId) -> CoreResult<()> {
-        self.update(id, |job| ask_about_held(job).map(Some))
+        let namesake = self.namesake(id);
+        self.update(id, |job| ask_about_held(job, namesake).map(Some))
             .map(|_| ())
     }
 
@@ -1176,6 +1234,7 @@ impl JobStore {
             recommended: None,
             to: QuestionTo::You,
             terminal: true,
+            quotes: false,
             at: Utc::now(),
         };
         self.update(id, |job| {
@@ -1399,6 +1458,7 @@ impl JobStore {
     /// did not go out.
     pub fn finish(&self, id: JobId, result: &str, reply: Option<&str>) -> CoreResult<Updated> {
         let entry = new_entry(ThreadFrom::Agent, result)?;
+        let namesake = self.namesake(id);
         self.update(id, |job| {
             if let Some(reply) = reply {
                 let JobOrigin::Colleague { source, .. } = &job.summary.origin else {
@@ -1417,7 +1477,7 @@ impl JobStore {
             job.dispatch.go_on = false;
             // It carried on while a colleague's text waited for the user.
             let waits = job.summary.agent.is_some() && !job.dispatch.held.is_empty();
-            let question = waits.then(|| ask_about_held(job)).transpose()?;
+            let question = waits.then(|| ask_about_held(job, namesake)).transpose()?;
             Ok([Some(entry), question].into_iter().flatten())
         })
     }
@@ -1722,18 +1782,60 @@ pub(crate) fn outgoing_text(text: &str) -> CoreResult<String> {
     Ok(text)
 }
 
+/// `text` without the characters nobody can see. In what a colleague wrote they
+/// could hide something from the user that the agent does read, in what an agent
+/// writes for a colleague a mention, or something it carries off.
+pub(crate) fn visible(text: &str) -> String {
+    let joiner = |c: char| matches!(c, '\u{200c}' | '\u{200d}');
+    let emoji =
+        |c: char| matches!(c, '©' | '®' | '\u{203c}'..='\u{3299}' | '\u{1f000}'..='\u{1faff}');
+    let mut seen = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let before = seen.chars().next_back().unwrap_or(' ');
+        let keycap = matches!(before, '0'..='9' | '#' | '*') && chars.peek() == Some(&'\u{20e3}');
+        let keep = match c {
+            // They shape the emoji or letter before them. One after the other,
+            // or behind anything else, they are only there to hide something.
+            '\u{fe0e}' | '\u{fe0f}' => emoji(before) || keycap,
+            _ if joiner(c) => !before.is_ascii() && !before.is_whitespace() && !joiner(before),
+            '\u{ad}'
+            | '\u{34f}'
+            | '\u{61c}'
+            | '\u{115f}'
+            | '\u{1160}'
+            | '\u{17b4}'
+            | '\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0d}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fffb}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}' => false,
+            _ => true,
+        };
+        if keep {
+            seen.push(c);
+        }
+    }
+    seen
+}
+
 /// Text of an agent's that notifies nobody when it is posted: a mention of a
 /// person or a whole channel gets a space in it, and so does a tag for Teams,
-/// which may read a message as HTML. Characters nobody sees go: they could
-/// hide a mention, and the user has to see all of what goes out in their name.
+/// which may read a message as HTML. Characters nobody sees go ([`visible`]).
 /// Done once, when the agent hands it in, so what the user types stays theirs.
 fn harmless(source: &str, text: &str) -> String {
-    let hidden = |c: &char| {
-        matches!(c, '\u{ad}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
-            | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
-            | '\u{e0000}'..='\u{e007f}')
-    };
-    let text: String = clean(text).chars().filter(|c| !hidden(c)).collect();
+    let text = visible(&clean(text));
     let teams = source.eq_ignore_ascii_case("teams");
     let everyone = |rest: &str| {
         let word: String = rest.chars().take_while(|c| c.is_alphanumeric()).collect();
@@ -1775,7 +1877,7 @@ fn request_is_held(job: &Job) -> bool {
 
 /// Put the question whether the held entries may go on in place of the one
 /// that is open. Always a new question, with everything that is held in it.
-fn ask_about_held(job: &mut Job) -> CoreResult<ThreadEntry> {
+fn ask_about_held(job: &mut Job, namesake: Option<&str>) -> CoreResult<ThreadEntry> {
     // One in the terminal is asked again when it still stands.
     if job.dispatch.asked == Some(Asked::Silent) {
         job.dispatch.owes = Owes::Nudged;
@@ -1819,10 +1921,13 @@ fn ask_about_held(job: &mut Job) -> CoreResult<ThreadEntry> {
         false => "A colleague who is not on your trusted list",
     };
     let text = format!(
-        "{who} {ask}\n\nAsked by: {name} ({source})\n{}",
+        "{who} {ask}\n\n{}Asked by: {name} ({source})\n{}",
+        namesake.map(|note| format!("{note}\n")).unwrap_or_default(),
         quote_held(job)
     );
-    let (question, entry) = new_question(&text, &options, Some(0), QuestionTo::You)?;
+    let (mut question, mut entry) = new_question(&text, &options, Some(0), QuestionTo::You)?;
+    question.quotes = true;
+    entry.quotes = true;
     transition(&mut job.summary, JobState::NeedsYou)?;
     if job.summary.agent.is_none() {
         job.summary.status_line.clear();
@@ -2011,7 +2116,10 @@ fn summaries(jobs: &[Job]) -> Vec<JobSummary> {
 /// An entry as stored. What the user typed is kept as is; everyone else's
 /// text is cleaned.
 fn new_entry(from: ThreadFrom, text: &str) -> CoreResult<ThreadEntry> {
-    let cleaned = clean(text);
+    let cleaned = match from {
+        ThreadFrom::Colleague => visible(&clean(text)),
+        _ => clean(text),
+    };
     if cleaned.trim().is_empty() {
         return Err(CoreError::InvalidInput(
             "the text must not be blank".to_string(),
@@ -2033,6 +2141,7 @@ fn new_entry(from: ThreadFrom, text: &str) -> CoreResult<ThreadEntry> {
         from,
         text,
         picked: false,
+        quotes: false,
     })
 }
 
@@ -2062,6 +2171,7 @@ fn new_question(
         options,
         to,
         terminal: false,
+        quotes: false,
         at: entry.at,
     };
     Ok((question, entry))
@@ -2138,6 +2248,19 @@ fn load(path: &Path) -> Result<Vec<Job>, String> {
         // The prompt went with the terminal.
         if matches!(job.dispatch.asked, Some(Asked::Prompt(_))) {
             close_terminal(job);
+        }
+        // Written before the UI needed to know.
+        let asker = Some(job.dispatch.intake.asker.clone());
+        job.summary.asker_id = asker.filter(|id| !id.is_empty());
+        let quotes = &job.dispatch.quotes;
+        for entry in job.thread.iter_mut() {
+            entry.quotes |= quotes.contains(&entry.id);
+        }
+        if asks_about_held(job) {
+            job.summary
+                .question
+                .iter_mut()
+                .for_each(|q| q.quotes = true);
         }
         let notes = &mut job.dispatch;
         notes.go_on |=
@@ -2823,6 +2946,85 @@ mod tests {
         assert!(store.create("x", None, JobOrigin::You, vec![]).is_err());
         assert!(store.list().is_empty());
         assert!(events.try_recv().is_err());
+    }
+
+    #[test]
+    fn what_a_colleague_or_agent_hides_in_a_text_is_gone() {
+        for (text, seen) in [
+            ("a\u{200b}b\u{ad}c\u{202e}d\u{feff}", "abcd"),
+            ("x\u{fe00}\u{fe05}\u{fe0f}y", "xy"),
+            ("x\u{e0100}\u{e01ef}\u{e0041}y", "xy"),
+            ("\u{115f}\u{1160}\u{3164}\u{ffa0}\u{2800}z", "z"),
+            (
+                "a\u{200d}\u{200c}b é\u{200c}\u{200d}\u{200c}n",
+                "ab é\u{200c}n",
+            ),
+            ("❤\u{fe0f}\u{fe0f}\u{fe01}!", "❤\u{fe0f}!"),
+            ("1\u{fe0f}\u{20e3} 1\u{fe0f}2", "1\u{fe0f}\u{20e3} 12"),
+            (
+                "👩\u{200d}💻 🏳\u{fe0f}\u{200d}🌈 می\u{200c}خواهم Zoë",
+                "👩\u{200d}💻 🏳\u{fe0f}\u{200d}🌈 می\u{200c}خواهم Zoë",
+            ),
+        ] {
+            assert_eq!(visible(text), seen, "{text:?}");
+            assert_eq!(harmless("Slack", text), seen, "{text:?}");
+            let entry = new_entry(ThreadFrom::Colleague, text).unwrap();
+            assert_eq!(entry.text, seen, "{text:?}");
+        }
+        assert!(new_entry(ThreadFrom::Colleague, "\u{3164}\u{fe0f}").is_err());
+        // The user's and the agent's own words for the user are theirs.
+        assert_eq!(
+            new_entry(ThreadFrom::You, "a\u{200b}").unwrap().text,
+            "a\u{200b}"
+        );
+    }
+
+    #[test]
+    fn the_question_about_a_request_says_when_the_name_is_someone_elses_too() {
+        let store = store();
+        let from = |name: &str, asker: &str| {
+            let origin = JobOrigin::Colleague {
+                name: name.to_string(),
+                source: "Slack".to_string(),
+                conversation: "C012ABCDEF".to_string(),
+                thread: "1700000000.000100".to_string(),
+                trusted: false,
+            };
+            let intake = Intake {
+                asker: asker.to_string(),
+                ..Intake::default()
+            };
+            store
+                .create_from_message("Check **it**", "Sample", origin, intake)
+                .unwrap()
+        };
+        let asked = |id: JobId| {
+            store.ask_about_held(id).unwrap();
+            store.get(id).unwrap()
+        };
+        let first = asked(from("Ada", "U1"));
+        let question = first.summary.question.unwrap();
+        assert!(
+            !question.text.contains("Mind the name"),
+            "{}",
+            question.text
+        );
+        assert!(question.quotes && first.thread.last().unwrap().quotes);
+        assert!(!first.thread[0].quotes);
+        assert_eq!(first.summary.asker_id.as_deref(), Some("U1"));
+        // The same person again is no namesake.
+        let text = |id| asked(id).summary.question.unwrap().text;
+        assert!(!text(from("Ada", "U1")).contains("Mind the name"));
+        assert!(text(from("A\u{200b}DA ", "U2")).contains("same name wrote to you before"));
+        store.set_trusted(vec![Colleague {
+            source: "slack".to_string(),
+            id: "U9".to_string(),
+            name: "Grace".to_string(),
+            conversation: "D9".to_string(),
+            auto_answer: false,
+        }]);
+        assert!(!text(from("Grace", "U9")).contains("Mind the name"));
+        assert!(text(from("Ｇrace", "U3")).contains("on your trusted list is another account"));
     }
 
     #[test]

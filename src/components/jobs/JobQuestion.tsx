@@ -2,7 +2,8 @@
  * A job's open question to the user: its options as buttons, the recommended
  * one first, and a field for an own answer. `compact` is the bubble above a
  * desk: two lines of text and the buttons. The box around it is the host's.
- * One that stands in the agent's terminal only leads there.
+ * One that stands in the agent's terminal only leads there, and in a bubble one
+ * about a colleague's words leads to the thread.
  */
 
 import { useState } from "react";
@@ -11,19 +12,24 @@ import type { JobQuestion as Question, JobSummary } from "../../ipc/jobs";
 import { askerOf, unsent } from "../../lib/jobs";
 import { useJobStore } from "../../state/jobStore";
 import styles from "./JobQuestion.module.css";
+import { AskerWhereabouts } from "./Whereabouts";
 
 export function JobQuestion({
   job,
   onOpenTerminal,
+  onOpenThread,
   compact = false,
 }: {
   job: JobSummary;
   onOpenTerminal: () => void;
+  /** For `compact`, which has no room for all of a colleague's words. */
+  onOpenThread?: () => void;
   compact?: boolean;
 }) {
   const question = job.question;
   if (question?.to !== "you") return null;
-  if (question.terminal)
+  const unread = compact && question.quotes;
+  if (question.terminal || unread)
     return (
       <div className={styles.question} data-compact={compact || undefined}>
         <p className={styles.text} title={compact ? question.text : undefined}>
@@ -33,21 +39,16 @@ export function JobQuestion({
           <button
             type="button"
             className={`${styles.option} primary`}
-            onClick={onOpenTerminal}
+            onClick={unread ? onOpenThread : onOpenTerminal}
           >
-            Open terminal
+            {unread ? "Read and answer" : "Open terminal"}
           </button>
         </div>
       </div>
     );
   // Keyed: a new question starts with live buttons and an empty field.
   return (
-    <Open
-      key={question.id}
-      jobId={job.id}
-      question={question}
-      compact={compact}
-    />
+    <Open key={question.id} job={job} question={question} compact={compact} />
   );
 }
 
@@ -64,11 +65,11 @@ export function QuestionAnnouncer({ job }: { job: JobSummary }) {
 }
 
 function Open({
-  jobId,
+  job,
   question,
   compact,
 }: {
-  jobId: string;
+  job: JobSummary;
   question: Question;
   compact: boolean;
 }) {
@@ -80,7 +81,7 @@ function Open({
     if (sent) return;
     setSent(true);
     // Accepted: stays disabled until the question is gone.
-    if (!(await answer(jobId, question.id, text))) setSent(false);
+    if (!(await answer(job.id, question.id, text))) setSent(false);
   }
 
   const { options, recommended } = question;
@@ -95,6 +96,7 @@ function Open({
       <p className={styles.text} title={compact ? question.text : undefined}>
         {question.text}
       </p>
+      {question.quotes && <AskerWhereabouts job={job} />}
       {ordered.length > 0 && (
         <div className={styles.options}>
           {ordered.map((option, i) => {

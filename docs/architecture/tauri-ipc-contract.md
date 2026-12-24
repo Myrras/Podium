@@ -165,7 +165,7 @@ desktop app); its `installCommand` is the config Podium adds.
 | `assistant_proactivity_set` | `{ enabled }`                           | `boolean`         |
 | `assistant_polling_get` | –                                           | `AssistantPolling` |
 | `assistant_polling_set` | `{ intervalMinutes, scope: { slackChannels, slackPeople, teams } }` (0 = off; list entries `{ id, label?, enabled? }`) | `AssistantPolling` |
-| `assistant_colleagues_get` | – | `Colleagues` (`trusted`: `{ source, id, name, conversation, autoAnswer }`; `known`: `{ job, source, name, title }`, who wrote and is not trusted; `onItText`: what they read when an agent starts, empty for nothing) |
+| `assistant_colleagues_get` | – | `Colleagues` (`trusted`: `{ source, id, name, conversation, autoAnswer }`; `known`: `{ job, source, id, conversation, name, title }`, who wrote and is not trusted; `onItText`: what they read when an agent starts, empty for nothing) |
 | `assistant_colleague_trust` | `{ job }` (the colleague who asked for it) | `Colleagues` |
 | `assistant_colleague_auto_answer` | `{ source, id, enabled }` | `Colleagues` |
 | `assistant_on_it_text_set` | `{ text }` (at most 3500 characters; empty = nothing goes out) | `Colleagues` |

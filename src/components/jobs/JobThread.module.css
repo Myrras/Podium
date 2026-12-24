@@ -189,6 +189,7 @@
   margin: 0;
   font-size: var(--fs-xs);
   color: var(--text-muted);
+  overflow-wrap: anywhere;
 }
 
 .why {
@@ -198,8 +199,13 @@
 
 /* Typed by a person: line breaks are meant. */
 .entry[data-from="you"] p,
-.entry[data-from="colleague"] p {
+.plain {
   white-space: pre-wrap;
+}
+
+.plain {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .from {

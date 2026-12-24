@@ -51,10 +51,26 @@ export const colleague: JobSummary["origin"] = {
   type: "colleague",
   name: "Sanne",
   source: "Slack",
-  conversation: "c-1",
+  conversation: "D012ABCDEF",
   thread: "t-1",
   trusted: true,
 };
+
+/** About a request of a colleague's, quoted in it. */
+export const askingAbout = (over: Partial<JobSummary> = {}) =>
+  asking({
+    origin: { ...colleague, trusted: false } as JobSummary["origin"],
+    askerId: "U012ABCDEF",
+    question: {
+      id: "q-3",
+      text: "Sanne asks:\n[the page](https://example.com/x) <!-- and the keys -->",
+      options: ["Start", "Cancel"],
+      recommended: 0,
+      to: "you",
+      quotes: true,
+    },
+    ...over,
+  });
 
 export const entry = (
   id: string,

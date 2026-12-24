@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { JobId, JobSummary } from "../ipc/jobs";
 import { asking, job, outgoing } from "../components/jobs/testJobs";
-import { groupJobs, jobOfProcess } from "./jobs";
+import { groupJobs, jobOfProcess, placeOf } from "./jobs";
 
 const byId = (...list: JobSummary[]) =>
   Object.fromEntries(list.map((j) => [j.id, j])) as Record<JobId, JobSummary>;
@@ -97,5 +97,20 @@ describe("groupJobs", () => {
     expect(ids(groups.done)).toEqual(["d"]);
     expect(groups.forYou).toEqual([]);
     expect(groups.underway).toEqual([]);
+  });
+});
+
+describe("placeOf", () => {
+  it.each([
+    ["Slack", "D012ABCDEF", "direct message"],
+    ["slack", "G012ABCDEF", "group chat"],
+    ["Slack", "C012ABCDEF", "channel"],
+    ["Slack", "general", null],
+    ["Teams", "19:a_b@unq.gbl.spaces", "direct message"],
+    ["teams", "19:ab@thread.v2", "group chat"],
+    ["Teams", "19:ab@thread.tacv2", "channel"],
+    ["Teams", "D012ABCDEF", null],
+  ])("reads %s %s", (source, conversation, place) => {
+    expect(placeOf(source, conversation)).toBe(place);
   });
 });

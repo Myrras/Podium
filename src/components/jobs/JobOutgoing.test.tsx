@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -53,6 +53,7 @@ describe("JobOutgoing", () => {
     const draft = screen.getByRole("group", { name: "Draft for Sanne" });
     expect(draft).toHaveTextContent("It works again. - *really*");
     expect(draft).toHaveTextContent("your AI assistant wrote it");
+    expect(draft).toHaveTextContent("direct message · conversation D012ABCDEF");
     await userEvent.click(button("Send to Sanne"));
     expect(calls("job_outgoing_send")).toEqual([
       { id: "job-1", outgoingId: "o-1", text: "It works again.\n- *really*" },
@@ -95,6 +96,22 @@ describe("JobOutgoing", () => {
     expect(writeText).toHaveBeenCalledWith("Yes");
     await user.click(button("Try again"));
     expect(calls("job_outgoing_send")).toHaveLength(1);
+  });
+
+  it("only offers a copy when there is nowhere to send it", async () => {
+    const conversation = "C012ABCDEF";
+    await open({
+      origin: {
+        ...colleague,
+        conversation,
+        thread: conversation,
+      } as JobSummary["origin"],
+      outgoing: [outgoing({ text: "Yes" })],
+    });
+    const draft = screen.getByRole("group", { name: "Draft for Sanne" });
+    const names = within(draft).getAllByRole("button");
+    expect(names.map((b) => b.textContent)).toEqual(["Copy", "Don't send"]);
+    expect(draft).toHaveTextContent("Podium can't reach this conversation");
   });
 
   it("asks to look first when it may have gone out", async () => {

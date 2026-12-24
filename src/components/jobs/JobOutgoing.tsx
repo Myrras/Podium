@@ -7,12 +7,13 @@
 import { useRef, useState } from "react";
 
 import type { JobSummary, Outgoing } from "../../ipc/jobs";
-import { askerOf } from "../../lib/jobs";
+import { askerOf, canReach } from "../../lib/jobs";
 import { useJobStore } from "../../state/jobStore";
 import { toastError } from "../../state/toastStore";
 import question from "./JobQuestion.module.css";
 import styles from "./JobThread.module.css";
 import { useAutoGrow } from "./useAutoGrow";
+import { AskerWhereabouts } from "./Whereabouts";
 
 export function JobOutgoing({ job, out }: { job: JobSummary; out: Outgoing }) {
   const send = useJobStore((s) => s.sendOutgoing);
@@ -26,7 +27,8 @@ export function JobOutgoing({ job, out }: { job: JobSummary; out: Outgoing }) {
   const name = askerOf(job);
   const source = job.origin.type === "colleague" ? job.origin.source : "";
   const editable = out.state === "draft" || out.state === "failed";
-  const editing = editable && edited !== null;
+  const reach = canReach(job);
+  const editing = editable && reach && edited !== null;
 
   async function run(call: Promise<boolean>) {
     setBusy(true);
@@ -71,11 +73,20 @@ export function JobOutgoing({ job, out }: { job: JobSummary; out: Outgoing }) {
           <p className={question.text}>{out.text}</p>
         )}
         {editable && (
-          <p className={styles.small}>
-            It ends with a line that your AI assistant wrote it.
-          </p>
+          <>
+            <p className={styles.small}>
+              It ends with a line that your AI assistant wrote it.
+            </p>
+            <AskerWhereabouts job={job} />
+          </>
         )}
         {out.why && <p className={styles.why}>{out.why}</p>}
+        {editable && !reach && !out.why && (
+          <p className={styles.why}>
+            Podium can't reach this conversation. Copy the text and send it
+            yourself.
+          </p>
+        )}
         {out.state === "unknown" && (
           <p className={styles.why}>
             It may have gone out. Check it in {source} before you send it again.
@@ -83,17 +94,19 @@ export function JobOutgoing({ job, out }: { job: JobSummary; out: Outgoing }) {
         )}
         {(editable || out.state === "unknown") && (
           <div className={question.options}>
-            <button
-              type="button"
-              className={
-                editable ? `${question.option} primary` : question.option
-              }
-              disabled={busy || !text.trim()}
-              onClick={() => void run(send(job.id, out.id, text))}
-            >
-              {sendLabel ?? `Send to ${name}`}
-            </button>
-            {editable && (
+            {reach && (
+              <button
+                type="button"
+                className={
+                  editable ? `${question.option} primary` : question.option
+                }
+                disabled={busy || !text.trim()}
+                onClick={() => void run(send(job.id, out.id, text))}
+              >
+                {sendLabel ?? `Send to ${name}`}
+              </button>
+            )}
+            {editable && reach && (
               <button
                 type="button"
                 disabled={busy}
@@ -102,7 +115,7 @@ export function JobOutgoing({ job, out }: { job: JobSummary; out: Outgoing }) {
                 {editing ? "Undo changes" : "Edit"}
               </button>
             )}
-            {out.state === "failed" && (
+            {(out.state === "failed" || (editable && !reach)) && (
               <button
                 type="button"
                 onClick={() =>

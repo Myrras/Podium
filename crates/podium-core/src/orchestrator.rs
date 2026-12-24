@@ -1727,6 +1727,8 @@ impl Orchestrator {
     /// and load them. Until this is called, settings are held in memory only.
     pub fn set_agent_settings_path(&self, path: PathBuf) {
         self.agent_settings.set_path(path);
+        self.jobs
+            .set_trusted(self.agent_settings.get().assistant.colleagues);
         // The assistant's first session must already match the stored mode.
         self.assistant
             .preset_send_message_blocked(self.assistant_autonomy() == AutonomyMode::ProposeAll);

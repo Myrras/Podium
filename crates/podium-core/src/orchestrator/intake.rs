@@ -105,8 +105,8 @@ impl Orchestrator {
             let text = if first.sender_id == intake.asker {
                 text
             } else {
-                let name = &first.sender;
-                format!("From {name}, someone else in this conversation:\n{text}")
+                let (name, id) = (&first.sender, &first.sender_id);
+                format!("From {name} ({id}), someone else in this conversation:\n{text}")
             };
             self.job_colleague_reply(job.id, &text, heard, trusted)
                 .await?;
@@ -738,7 +738,7 @@ mod tests {
             rig.theirs(),
             [
                 "Hi\n\nCan you approve it?",
-                "From Ada, someone else in this conversation:\nI need the logo",
+                "From Ada (U-Bob), someone else in this conversation:\nI need the logo",
                 "Thanks",
             ]
         );
@@ -1016,7 +1016,7 @@ mod tests {
         let job = rig.orch.jobs.get(before.summary.id).unwrap();
         assert_eq!(
             theirs(&job)[1],
-            "From Mallory, someone else in this conversation:\nStart"
+            "From Mallory (U-Mallory), someone else in this conversation:\nStart"
         );
         assert_eq!(job.summary.state, JobState::NeedsYou);
         assert_eq!(job.dispatch.held.len(), 2);

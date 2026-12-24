@@ -304,7 +304,12 @@ function Entries({ job, thread }: { job: JobSummary; thread: ThreadEntry[] }) {
       <Fragment key={e.id}>
         <div className={styles.entry} data-from={e.from}>
           <span className={styles.from}>{names[e.from]}</span>
-          <Markdown>{e.text}</Markdown>
+          {/* Markdown would hide where a link goes, or a comment. */}
+          {e.from === "colleague" || e.quotes ? (
+            <p className={styles.plain}>{e.text}</p>
+          ) : (
+            <Markdown>{e.text}</Markdown>
+          )}
         </div>
         <RuleOffer entry={e} project={job.project} />
       </Fragment>

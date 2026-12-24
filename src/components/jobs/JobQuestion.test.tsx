@@ -9,7 +9,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useJobStore } from "../../state/jobStore";
 import { useToastStore } from "../../state/toastStore";
 import { JobQuestion } from "./JobQuestion";
-import { asking, atPrompt } from "./testJobs";
+import { asking, askingAbout, atPrompt } from "./testJobs";
 
 const openTerminal = vi.fn();
 const initial = useJobStore.getState();
@@ -27,6 +27,36 @@ describe("JobQuestion", () => {
     const [first] = screen.getAllByRole("button");
     expect(first).toHaveAccessibleName("Fix the code (recommended)");
     expect(first).toHaveClass("primary");
+  });
+
+  it("says who wrote it and where, by id, below a colleague's words", () => {
+    render(<JobQuestion job={askingAbout()} onOpenTerminal={openTerminal} />);
+    expect(
+      screen.getByText(
+        "Slack · direct message · person U012ABCDEF · conversation D012ABCDEF",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/<!-- and the keys -->/, { exact: false }),
+    ).toBeInTheDocument();
+  });
+
+  it("leads from a bubble to the thread to answer a colleague's words", async () => {
+    const openThread = vi.fn();
+    render(
+      <JobQuestion
+        job={askingAbout()}
+        compact
+        onOpenTerminal={openTerminal}
+        onOpenThread={openThread}
+      />,
+    );
+    const [only, ...more] = screen.getAllByRole("button");
+    expect(more).toEqual([]);
+    expect(only).toHaveAccessibleName("Read and answer");
+    await userEvent.click(only!);
+    expect(openThread).toHaveBeenCalledOnce();
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   it("answers with the option's text, once", async () => {

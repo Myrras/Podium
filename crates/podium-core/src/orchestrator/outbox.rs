@@ -111,9 +111,11 @@ impl Address {
         let (source, conversation, thread) = origin.address()?;
         let thread = (thread != conversation).then_some(thread);
         let (source, valid) = match source {
+            // In a channel an answer without a thread is a new message to all.
             "Slack" => (
                 "Slack",
-                slack_conversation(conversation) && thread.is_none_or(slack_message),
+                slack_conversation(conversation)
+                    && thread.map_or(!conversation.starts_with('C'), slack_message),
             ),
             "Teams" => ("Teams", teams_chat(conversation) && thread.is_none()),
             _ => return None,
@@ -718,6 +720,7 @@ mod tests {
         }
         for (source, conversation, thread) in [
             ("Slack", "", ""),
+            ("Slack", "C012ABCDEF", "C012ABCDEF"),
             ("Slack", "#general", ts),
             ("Slack", "Ada", "Ada"),
             ("Slack", "U012ABCDEF", "U012ABCDEF"),

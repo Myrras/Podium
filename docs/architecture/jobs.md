@@ -35,12 +35,14 @@ in `src/ipc/jobs.ts`.
   text to the thread as an `agent` entry. Its `id` is minted by the store, and an
   answer names it, so a late click cannot answer a newer question. `to` is `you`
   or `colleague`; `options` with the index `recommended`; `terminal` means that
-  it stands in the agent's terminal and is answered there.
+  it stands in the agent's terminal and is answered there; `quotes` that a
+  colleague's words are in it.
 - `statusLine`: one line on what happens now, from the agent or Podium.
 - `seen`: whether the user has seen the latest question or result.
 - `attachments`: file names. The files themselves go to the dispatcher once.
 - `linked`: the jobs whose agents work in the same files ([Overlap](#overlap)).
-- `thread`: entries `{ id, at, from, text, picked? }`, `from` one of `you`,
+- `askerId`: the colleague's id where they asked.
+- `thread`: entries `{ id, at, from, text, picked?, quotes? }`, `from` one of `you`,
   `agent`, `dispatcher`, `colleague`, `podium`. `picked`: the user clicked this
   answer, so the words are not their own and offer no
   [rule](assistant-memory-and-proactivity.md#memory).
@@ -480,8 +482,8 @@ title, and the router does not replace it. Messages of one person in a row
 become one entry.
 
 **Who said it.** The first sender is the asker (`Intake.asker`, their id). Text
-of anyone else in the thread starts with "From <name>, someone else in this
-conversation:", also when they use the asker's name. `Orchestrator::is_trusted`
+of anyone else in the thread starts with "From <name> (<id>), someone else in
+this conversation:", also when they use the asker's name. `Orchestrator::is_trusted`
 (source, sender id) says who is trusted: see [Who asks](#who-asks).
 
 **Once.** `Intake.heard` keeps the id, time and sender of each message, written
@@ -523,6 +525,13 @@ user reopened it, it is not closed a second time.
 **Defences at the boundary** (`jobs.rs`), for every text, name and title of a
 colleague:
 
+- `visible` takes out the characters nobody can see (also from what an agent
+  writes for a colleague): the user must see all of what they approve. The UI
+  shows a colleague's text, and Podium's question that quotes it (`quotes`), as
+  plain text: Markdown hides link targets and comments. The bubble above a desk
+  has no answer buttons for such a question.
+- Another account with the same name, trusted or known, is named in the question
+  and in Settings (`trust::name_key`). Not a look-alike in another alphabet.
 - Claude Code puts the file of an `@path` in the prompt by itself, without a
   tool or a permission. `defuse` puts U+200B after every `@` that does not follow
   a letter, digit or `_`. The router's message has `\u0040` for every `@`, also in
@@ -618,7 +627,8 @@ match the command's text, so another spelling gets past them. Not on Auggie.
 
 `orchestrator/outbox.rs` writes back to the colleague who asked, in the thread
 they asked in. `JobSummary.outgoing` holds what goes out or went:
-`{ id, kind, text, state, why?, auto?, at, question?, entry? }`.
+`{ id, kind, text, state, why?, auto?, at, question?, entry? }`. The UI shows
+source, kind of conversation and both ids below a draft and a request.
 
 | `kind` | When | By itself | Otherwise |
 | ------ | ---- | --------- | --------- |
@@ -652,7 +662,9 @@ Podium cannot be reached, the CLI refuses the call.
 
 - The place comes from the job's `origin` and must look exactly like an id of
   that source (`Address::of`). A message in a Teams *channel* needs a team id,
-  which a job does not have: only chats.
+  which a job does not have: only chats. In a Slack channel only in a thread,
+  or it would be a new message to everybody. Without a place the UI only offers
+  a copy (`canReach`).
 - *States*: `draft` → `sending` (stored before the CLI starts) → `posting`
   (stored before the call is let through) → `sent`. `sent` needs that call's own
   success; `failed` means certainly not posted. Anything else is `unknown`, and only

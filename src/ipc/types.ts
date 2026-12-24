@@ -826,6 +826,9 @@ export interface Colleague {
 export interface KnownColleague {
   job: string;
   source: string;
+  /** Their id there, and where they wrote: only for showing. */
+  id: string;
+  conversation: string;
   name: string;
   title: string;
 }
