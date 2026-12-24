@@ -29,6 +29,7 @@ import {
   assistantColleagueRemove,
   assistantColleaguesGet,
   assistantColleagueTrust,
+  assistantOnItTextSet,
   agentSettingsGet,
   agentSettingsSetAdapter,
   agentSettingsSetDefaultAdapter,
@@ -710,6 +711,25 @@ function ColleaguesSection() {
             Nobody has written yet. You can add someone once they have.
           </small>
         )
+      )}
+      {list && (
+        <div className={styles.field}>
+          <label htmlFor="on-it-text">When an agent starts, they get</label>
+          <input
+            id="on-it-text"
+            key={list.onItText}
+            defaultValue={list.onItText}
+            placeholder="Nothing"
+            onBlur={(e) => {
+              if (e.target.value.trim() !== list.onItText)
+                run(assistantOnItTextSet(e.target.value));
+            }}
+          />
+          <small className={styles.rowHelp}>
+            Sent to trusted colleagues only, at most once a day in a thread.
+            Empty sends nothing.
+          </small>
+        </div>
       )}
     </section>
   );

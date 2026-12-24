@@ -829,6 +829,11 @@ export function assistantColleagueAutoAnswer(
   return invoke("assistant_colleague_auto_answer", { source, id, enabled });
 }
 
+/** What a trusted colleague reads when an agent starts; empty for nothing. */
+export function assistantOnItTextSet(text: string): Promise<Colleagues> {
+  return invoke("assistant_on_it_text_set", { text });
+}
+
 /** Stop trusting this colleague. */
 export function assistantColleagueRemove(
   source: string,

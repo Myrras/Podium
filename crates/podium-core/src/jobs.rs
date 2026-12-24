@@ -251,7 +251,7 @@ impl Outgoing {
     }
 
     /// Whether it went out, as far as Podium knows, or is about to.
-    fn is_out(&self) -> bool {
+    pub(crate) fn is_out(&self) -> bool {
         !self.is_open()
     }
 }
@@ -1433,14 +1433,16 @@ impl JobStore {
         let mut inner = self.inner.lock().expect(LOCK_POISONED);
         let at = position(&inner, id)?;
         let before = Before::of(&inner.jobs, &inner.jobs[at]);
-        let mut jobs = inner.jobs.clone();
-        let result = change(&mut jobs[at], &before)?;
-        let out = &mut jobs[at].summary.outgoing;
+        let mut job = inner.jobs[at].clone();
+        let result = change(&mut job, &before)?;
+        let out = &mut job.summary.outgoing;
         while out.len() > MAX_OUTGOING {
             let sent = out.iter().position(|o| o.state == OutgoingState::Sent);
             out.remove(sent.unwrap_or(0));
         }
-        if jobs[at] != inner.jobs[at] {
+        if job != inner.jobs[at] {
+            let mut jobs = inner.jobs.clone();
+            jobs[at] = job;
             self.commit(&mut inner, jobs, Vec::new())?;
         }
         Ok(result)
@@ -2821,5 +2823,40 @@ mod tests {
         assert!(store.create("x", None, JobOrigin::You, vec![]).is_err());
         assert!(store.list().is_empty());
         assert!(events.try_recv().is_err());
+    }
+
+    #[test]
+    fn what_an_agent_writes_notifies_nobody() {
+        for (source, text, safe) in [
+            ("Slack", "Hi <!channel>, a < b", "Hi < !channel>, a < b"),
+            (
+                "Slack",
+                "<@U012ABCDEF> and <!subteam^S1>",
+                "< @U012ABCDEF> and < !subteam^S1>",
+            ),
+            (
+                "Slack",
+                "@here @Everyone, mail a@b.example",
+                "@ here @ Everyone, mail a@b.example",
+            ),
+            ("Slack", "@\u{200b}chan\u{2060}nel", "@ channel"),
+            (
+                "Slack",
+                "<https://x.example|page> <b>",
+                "<https://x.example|page> <b>",
+            ),
+            (
+                "Teams",
+                "<at id=\"0\">Ada</at> 1 <2",
+                "< at id=\"0\">Ada< /at> 1 <2",
+            ),
+            (
+                "Teams",
+                "Zoë 👩\u{200d}💻 \"quoted\"",
+                "Zoë 👩\u{200d}💻 \"quoted\"",
+            ),
+        ] {
+            assert_eq!(harmless(source, text), safe);
+        }
     }
 }

@@ -236,6 +236,15 @@ pub async fn assistant_colleague_auto_answer(
         .set_colleague_auto_answer(&source, &id, enabled)?)
 }
 
+/// What a trusted colleague reads when an agent starts; empty for nothing.
+#[tauri::command]
+pub async fn assistant_on_it_text_set(
+    state: State<'_, AppState>,
+    text: String,
+) -> Result<Colleagues, IpcError> {
+    Ok(state.orchestrator.set_on_it_text(&text)?)
+}
+
 /// Stop trusting this colleague; jobs that run go on.
 #[tauri::command]
 pub async fn assistant_colleague_remove(

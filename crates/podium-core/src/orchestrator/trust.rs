@@ -25,7 +25,8 @@ impl Orchestrator {
 
     /// Who is trusted, and who wrote and is not.
     pub fn colleagues(&self) -> Colleagues {
-        let trusted = self.agent_settings.get().assistant.colleagues;
+        let assistant = self.agent_settings.get().assistant;
+        let trusted = assistant.colleagues;
         let mut seen = Vec::new();
         let mut known = Vec::new();
         for (job, intake) in self.jobs.intake_jobs() {
@@ -54,7 +55,11 @@ impl Orchestrator {
                 title: job.title,
             });
         }
-        Colleagues { trusted, known }
+        Colleagues {
+            trusted,
+            known,
+            on_it_text: assistant.on_it_text,
+        }
     }
 
     /// Trust the colleague who asked for this job, in the conversation they

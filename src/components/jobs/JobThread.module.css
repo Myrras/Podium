@@ -164,6 +164,38 @@
   border-color: var(--border);
 }
 
+/* On the user's side: it goes out in their name. */
+.entry[data-from="outgoing"] {
+  align-self: flex-end;
+  background: none;
+  border-color: var(--border-strong);
+}
+
+.entry[data-from="outgoing"][data-state="draft"],
+.entry[data-from="outgoing"][data-state="failed"],
+.entry[data-from="outgoing"][data-state="unknown"] {
+  border-color: var(--accent);
+}
+
+.edit {
+  width: 100%;
+  min-width: min(420px, 60vw);
+  max-height: 320px;
+  resize: none;
+}
+
+.small,
+.why {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.why {
+  font-size: var(--fs-sm);
+  color: var(--text);
+}
+
 /* Typed by a person: line breaks are meant. */
 .entry[data-from="you"] p,
 .entry[data-from="colleague"] p {

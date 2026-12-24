@@ -121,6 +121,7 @@ const sampleColleagues = {
   known: [
     { job: "job-7", source: "Teams", name: "Grace", title: "Sample export" },
   ],
+  onItText: "On it.",
 };
 
 const invoke = vi.fn((cmd: string, args?: unknown) => {
@@ -173,7 +174,12 @@ const invoke = vi.fn((cmd: string, args?: unknown) => {
       });
     case "assistant_colleague_trust":
     case "assistant_colleague_remove":
-      return Promise.resolve({ trusted: [], known: [] });
+      return Promise.resolve({ trusted: [], known: [], onItText: "" });
+    case "assistant_on_it_text_set":
+      return Promise.resolve({
+        ...sampleColleagues,
+        onItText: (args as { text: string }).text,
+      });
     case "assistant_polling_set":
       return Promise.resolve(args);
     case "backend_settings_get":
@@ -549,6 +555,24 @@ describe("SettingsModal — Assistant tab", () => {
       source: "slack",
       id: "U01",
     });
+  });
+
+  it("stores what colleagues read when an agent starts, once it changed", async () => {
+    render(<SettingsModal open onClose={() => undefined} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
+    const field = await screen.findByLabelText(
+      "When an agent starts, they get",
+    );
+    expect(field).toHaveValue("On it.");
+    const sets = () =>
+      invoke.mock.calls.filter(([cmd]) => cmd === "assistant_on_it_text_set");
+    fireEvent.blur(field);
+    expect(sets()).toEqual([]);
+    fireEvent.change(field, { target: { value: "" } });
+    fireEvent.blur(field);
+    await waitFor(() =>
+      expect(sets()).toEqual([["assistant_on_it_text_set", { text: "" }]]),
+    );
   });
 
   it("offers only colleagues who wrote before, with nowhere to type an id", async () => {

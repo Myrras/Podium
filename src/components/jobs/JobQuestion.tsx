@@ -8,6 +8,7 @@
 import { useState } from "react";
 
 import type { JobQuestion as Question, JobSummary } from "../../ipc/jobs";
+import { askerOf, unsent } from "../../lib/jobs";
 import { useJobStore } from "../../state/jobStore";
 import styles from "./JobQuestion.module.css";
 
@@ -54,7 +55,10 @@ export function JobQuestion({
 export function QuestionAnnouncer({ job }: { job: JobSummary }) {
   return (
     <span className="visually-hidden" role="status">
-      {job.question?.to === "you" && `${job.title} asks: ${job.question.text}`}
+      {job.question?.to === "you"
+        ? `${job.title} asks: ${job.question.text}`
+        : unsent(job) &&
+          `${job.title}: a message to ${askerOf(job)} waits for you`}
     </span>
   );
 }

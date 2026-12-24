@@ -162,6 +162,8 @@ impl Orchestrator {
                 || matches!(job.state, JobState::Ready | JobState::Done)
                 // Closed before: the user wanted it done after all.
                 || intake.answered
+                // What Podium wrote there may be what looks like the answer.
+                || job.outgoing.iter().any(|out| out.is_out())
                 || self.dispatcher.is_busy(job.id)
             {
                 continue;

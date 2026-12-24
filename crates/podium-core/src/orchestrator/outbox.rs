@@ -24,7 +24,7 @@ use crate::error::{CoreError, CoreResult};
 use crate::ids::{JobId, OutgoingId};
 use crate::jobs::{outgoing_text, Job, JobOrigin, Outgoing, OutgoingKind, OutgoingState};
 use crate::mcp::{constant_time_eq, generate_token};
-use crate::trust::{self, Case, Way};
+use crate::trust::{self, Case, Colleagues, Way};
 
 /// It has to copy a text exactly, which the smallest model gets wrong.
 const MODEL: &str = "sonnet";
@@ -297,24 +297,20 @@ impl Orchestrator {
         }
     }
 
-    /// What a colleague reads when an agent starts on what they asked; empty
-    /// for nothing.
-    pub fn on_it_text(&self) -> String {
-        self.agent_settings.get().assistant.on_it_text
-    }
-
-    pub fn set_on_it_text(&self, text: &str) -> CoreResult<String> {
+    /// What a trusted colleague reads when an agent starts on what they asked;
+    /// empty for nothing.
+    pub fn set_on_it_text(&self, text: &str) -> CoreResult<Colleagues> {
         let text = match text.trim() {
             "" => String::new(),
             text => outgoing_text(text)?,
         };
-        self.agent_settings.set_on_it_text(text.clone())?;
-        Ok(text)
+        self.agent_settings.set_on_it_text(text)?;
+        Ok(self.colleagues())
     }
 
     /// An agent started on the job: tell the colleague, once per thread a day.
     pub(super) fn say_on_it(&self, id: JobId) {
-        let text = self.on_it_text();
+        let text = self.agent_settings.get().assistant.on_it_text;
         if !text.is_empty() {
             self.say(id, OutgoingKind::OnIt, text);
         }
@@ -485,7 +481,7 @@ impl Orchestrator {
         let config = mcp.config_dir.join(format!("outbox-{outgoing}.json"));
         let gate = json!({ "mcpServers": { GATE_SERVER: {
             "type": "http",
-            "url": format!("{}{}", mcp.url, crate::mcp::OUTBOX_PATH),
+            "url": format!("{}{}", mcp.url.trim_end_matches('/'), crate::mcp::OUTBOX_PATH),
             "headers": { "Authorization": format!("Bearer {key}") },
         } } });
         if let Err(e) = crate::agent::write_private(&config, &gate.to_string()) {
@@ -564,7 +560,7 @@ impl Orchestrator {
         }
         let attempt = self.outbox.attempt.lock().expect(LOCK_POISONED);
         let Some(call) = attempt.as_ref().and_then(|a| a.call.clone()) else {
-            return End::Refused(match last {
+            return End::Broken(match last {
                 Value::Null => CLI_ERROR,
                 _ if last["is_error"] == true => CLI_ERROR,
                 _ if !can_send && source == "Slack" => {
@@ -730,4 +726,783 @@ pub(crate) fn gate(orchestrator: &Orchestrator, key: &str, message: &Value) -> O
         }
     };
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CHAT: &str = "19:aaaa_bbbb-cccc@unq.gbl.spaces";
+
+    fn to(source: &str, conversation: &str, thread: &str) -> Option<Address> {
+        Address::of(&JobOrigin::Colleague {
+            name: "Ada".to_string(),
+            source: source.to_string(),
+            conversation: conversation.to_string(),
+            thread: thread.to_string(),
+            trusted: true,
+        })
+    }
+
+    #[test]
+    fn only_a_real_id_is_a_place_to_send_to() {
+        let ts = "1700000000.000100";
+        for (source, conversation, thread) in [
+            ("Slack", "C012ABCDEF", ts),
+            ("Slack", "D012ABCDEF", "D012ABCDEF"),
+            ("Teams", CHAT, CHAT),
+            ("Teams", "19:ab12@thread.v2", "19:ab12@thread.v2"),
+        ] {
+            assert!(to(source, conversation, thread).is_some(), "{conversation}");
+        }
+        for (source, conversation, thread) in [
+            ("Slack", "", ""),
+            ("Slack", "#general", ts),
+            ("Slack", "Ada", "Ada"),
+            ("Slack", "U012ABCDEF", "U012ABCDEF"),
+            ("Slack", "C012ABCDEF\n", ts),
+            ("Slack", "C012ABCDEF, C099999999", ts),
+            ("Slack", "C012ABCDEF", "1700000000.0001"),
+            ("Slack", "C012ABCDEF", "the first one"),
+            ("Slack", CHAT, CHAT),
+            ("Teams", "C012ABCDEF", "C012ABCDEF"),
+            ("Teams", CHAT, "1700000000000"),
+            // A channel: nobody knows its team.
+            ("Teams", "19:ab12@thread.tacv2", "19:ab12@thread.tacv2"),
+            ("Teams", "19:a/../b@thread.v2", "19:a/../b@thread.v2"),
+            ("Mail", "C012ABCDEF", ts),
+        ] {
+            assert!(to(source, conversation, thread).is_none(), "{conversation}");
+        }
+    }
+
+    #[test]
+    fn a_call_posts_the_text_there_and_nothing_else() {
+        let ts = "1700000000.000100";
+        let slack = to("Slack", "C012ABCDEF", ts).unwrap();
+        let direct = to("Slack", "D012ABCDEF", "D012ABCDEF").unwrap();
+        let teams = to("Teams", CHAT, CHAT).unwrap();
+        let send = "mcp__claude_ai_Slack__slack_send_message";
+        let chat = "mcp__claude_ai_Microsoft_365__teams_send_chat_message";
+        let graph = "mcp__my-teams__mcp_graph_chat_postMessage";
+        let good = json!({ "channel_id": "C012ABCDEF", "thread_ts": ts, "message": "Hi" });
+        for (to, tool, input) in [
+            (&slack, send, good.clone()),
+            (
+                &direct,
+                send,
+                json!({ "channel_id": "D012ABCDEF", "message": "Hi" }),
+            ),
+            (
+                &teams,
+                chat,
+                json!({ "chatId": CHAT, "content": "Hi", "contentType": "text" }),
+            ),
+            (
+                &teams,
+                graph,
+                json!({ "chat-id": CHAT, "body": { "content": "Hi" } }),
+            ),
+        ] {
+            assert_eq!(to.fits(tool, &input, "Hi"), Ok(()), "{input}");
+        }
+
+        let with = |name: &str, value: Value| {
+            let mut input = good.clone();
+            input[name] = value;
+            input
+        };
+        let mut no_thread = good.clone();
+        no_thread.as_object_mut().unwrap().remove("thread_ts");
+        for (tool, input) in [
+            (send, with("message", json!("Hi "))),
+            (send, with("message", json!("Hi<!channel>"))),
+            (send, with("channel_id", json!("C099999999"))),
+            (send, with("thread_ts", json!("1700000000.000200"))),
+            (send, with("reply_broadcast", json!(true))),
+            (send, with("reply_broadcast", json!(false))),
+            (send, with("other", json!("Hi"))),
+            (send, with("other", json!(["Hi"]))),
+            (send, with("other", json!(null))),
+            (send, with("contentType", json!("html"))),
+            (send, no_thread),
+            (
+                send,
+                json!({ "channel_id": "C012ABCDEF", "message": ts, "thread_ts": "Hi" }),
+            ),
+            (send, json!([])),
+            (send, json!({})),
+            ("mcp__slack__slack_send_message_draft", good.clone()),
+            ("mcp__slack__slack_schedule_message", good.clone()),
+            ("mcp__slack_send_message", good.clone()),
+            ("slack_send_message", good.clone()),
+            (chat, good.clone()),
+            ("Bash", good.clone()),
+        ] {
+            assert!(slack.fits(tool, &input, "Hi").is_err(), "{tool} {input}");
+        }
+        // Where there is no thread, none may come in.
+        let input = json!({ "channel_id": "D012ABCDEF", "message": "Hi", "thread_ts": ts });
+        assert!(direct.fits(send, &input, "Hi").is_err());
+    }
+}
+
+/// The whole way, with a fake `claude` for which the test makes the calls.
+#[cfg(all(test, unix))]
+mod session_tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::assistant::AssistantConfig;
+    use crate::ids::QuestionId;
+    use crate::jobs::{Intake, JobState, JobStore, QuestionTo, ThreadFrom};
+    use crate::mcp::McpServer;
+    use crate::orchestrator::office::tests::{after, script, until};
+
+    const SEND: &str = "mcp__claude_ai_Slack__slack_send_message";
+    const TS: &str = "1700000000.000100";
+
+    struct Rig {
+        orch: Arc<Orchestrator>,
+        server: McpServer,
+        dir: PathBuf,
+    }
+
+    /// A `claude` that waits for what the test lets it answer.
+    struct Session {
+        argv: Vec<String>,
+        input: Value,
+        url: String,
+        key: String,
+    }
+
+    async fn open(dir: &Path) -> Rig {
+        let orch = Arc::new(Orchestrator::new());
+        orch.set_agent_settings_path(dir.join("agents.json"));
+        orch.set_jobs_path(dir.join("jobs.json"));
+        let command = script(
+            dir,
+            "fake-claude",
+            format!(
+                "cd '{}'\ncat > input\nprintf '%s\\0' \"$@\" > argv.tmp\nmv argv.tmp argv\n\
+                 while [ ! -e reply ]; do sleep 0.02; done\nmv reply replied\ncat replied",
+                dir.display()
+            ),
+        );
+        orch.configure_assistant(AssistantConfig {
+            command,
+            cwd: Some(dir.to_path_buf()),
+            data_dir: Some(dir.to_path_buf()),
+        });
+        let server = crate::mcp::start(Arc::clone(&orch), dir.join("mcp"))
+            .await
+            .unwrap();
+        orch.start_dispatcher();
+        Rig {
+            orch,
+            server,
+            dir: dir.to_path_buf(),
+        }
+    }
+
+    impl Rig {
+        /// A job Ada asked for in this thread.
+        fn job(&self, thread: &str) -> JobId {
+            let origin = JobOrigin::Colleague {
+                name: "Ada".to_string(),
+                source: "Slack".to_string(),
+                conversation: "C012ABCDEF".to_string(),
+                thread: thread.to_string(),
+                trusted: false,
+            };
+            let intake = Intake {
+                asker: "U012ABCDEF".to_string(),
+                ..Intake::default()
+            };
+            let jobs = &self.orch.jobs;
+            jobs.create_from_message("Check the export", "Sample export", origin, intake)
+                .unwrap()
+        }
+
+        fn trust(&self, job: JobId, answers: bool) {
+            self.orch.trust_colleague(job).unwrap();
+            self.orch
+                .set_colleague_auto_answer("slack", "U012ABCDEF", answers)
+                .unwrap();
+        }
+
+        fn out(&self, id: JobId) -> Vec<Outgoing> {
+            self.orch.job_get(id).unwrap().summary.outgoing
+        }
+
+        fn states(&self, id: JobId) -> Vec<(OutgoingKind, OutgoingState)> {
+            self.out(id).iter().map(|o| (o.kind, o.state)).collect()
+        }
+
+        /// The last message, once it is in this state, and so on disk.
+        async fn last(&self, id: JobId, state: OutgoingState) -> Outgoing {
+            let out = until(&format!("{state:?}"), || {
+                self.out(id).pop().filter(|o| o.state == state)
+            })
+            .await;
+            assert_eq!(self.on_disk(id).pop().unwrap(), out);
+            out
+        }
+
+        fn on_disk(&self, id: JobId) -> Vec<Outgoing> {
+            let file = std::fs::read_to_string(self.dir.join("jobs.json")).unwrap();
+            let file: Value = serde_json::from_str(&file).unwrap();
+            let jobs = file.as_array().or_else(|| file["jobs"].as_array()).unwrap();
+            let id = json!(id);
+            let job = jobs.iter().find(|job| job["id"] == id).unwrap();
+            serde_json::from_value(job["outgoing"].clone()).unwrap_or_default()
+        }
+
+        /// The next `claude` that was started.
+        async fn session(&self) -> Session {
+            let argv = until("a session", || {
+                std::fs::read_to_string(self.dir.join("argv")).ok()
+            })
+            .await;
+            std::fs::remove_file(self.dir.join("argv")).unwrap();
+            let argv: Vec<String> = argv.split_terminator('\0').map(str::to_string).collect();
+            let input = std::fs::read_to_string(self.dir.join("input")).unwrap();
+            assert!(!input.contains('@') && !input.contains('\n'), "{input}");
+            let gate = std::fs::read_to_string(after(&argv, "--mcp-config")).unwrap();
+            let gate: Value = serde_json::from_str(&gate).unwrap();
+            let server = &gate["mcpServers"][GATE_SERVER];
+            let key = server["headers"]["Authorization"].as_str().unwrap();
+            Session {
+                input: serde_json::from_str(&input).unwrap(),
+                url: server["url"].as_str().unwrap().to_string(),
+                key: key.to_string(),
+                argv,
+            }
+        }
+
+        fn no_session(&self) {
+            assert!(!self.dir.join("argv").exists());
+        }
+
+        /// What the CLI prints before it ends.
+        fn reply(&self, events: &[Value]) {
+            let lines: Vec<String> = events.iter().map(Value::to_string).collect();
+            std::fs::write(self.dir.join("tmp"), lines.join("\n") + "\n").unwrap();
+            std::fs::rename(self.dir.join("tmp"), self.dir.join("reply")).unwrap();
+        }
+
+        /// The next message goes out as it should.
+        async fn posts(&self, id: JobId) -> Session {
+            let session = self.session().await;
+            let input = session.right();
+            assert!(session.allows(SEND, &input, "t1").await);
+            self.reply(&[init(), result("t1", "{\"ok\":true}", false), done()]);
+            self.last(id, OutgoingState::Sent).await;
+            session
+        }
+
+        async fn stop(self) {
+            self.server.stop();
+            self.orch.shutdown().await;
+        }
+    }
+
+    impl Session {
+        /// What the model should make of its input.
+        fn right(&self) -> Value {
+            json!({
+                "channel_id": self.input["conversation"],
+                "thread_ts": self.input["thread"],
+                "message": self.input["text"],
+            })
+        }
+
+        /// The status and the answer.
+        async fn ask(&self, body: &Value) -> (u16, Value) {
+            let http = reqwest::Client::new().post(&self.url);
+            let http = http
+                .header("Authorization", &self.key)
+                .header("Content-Type", "application/json")
+                .body(body.to_string());
+            let answer = http.send().await.unwrap();
+            let status = answer.status().as_u16();
+            let body = answer.text().await.unwrap();
+            (status, serde_json::from_str(&body).unwrap_or_default())
+        }
+
+        async fn allows(&self, tool: &str, input: &Value, call: &str) -> bool {
+            let arguments = json!({ "tool_name": tool, "input": input, "tool_use_id": call });
+            let params = json!({ "name": GATE_TOOL, "arguments": arguments });
+            let body = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                "params": params });
+            let (_, answer) = self.ask(&body).await;
+            let decision = answer["result"]["content"][0]["text"].as_str().unwrap();
+            let decision: Value = serde_json::from_str(decision).unwrap();
+            let allowed = decision["behavior"] == "allow";
+            assert!(!allowed || decision["updatedInput"] == *input);
+            allowed
+        }
+    }
+
+    fn init() -> Value {
+        json!({ "type": "system", "subtype": "init", "tools": [SEND] })
+    }
+
+    fn result(call: &str, text: &str, is_error: bool) -> Value {
+        json!({ "type": "user", "message": { "content": [{
+            "type": "tool_result", "tool_use_id": call, "is_error": is_error,
+            "content": [{ "type": "text", "text": text }],
+        }] } })
+    }
+
+    fn done() -> Value {
+        json!({ "type": "result", "subtype": "success", "is_error": false, "result": "done" })
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_the_one_right_call_is_let_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let rig = open(dir.path()).await;
+        let id = rig.job(TS);
+        let answer = "It is in @/etc/hosts, says \"Zoë\"\n- line <2>";
+        rig.orch.job_finish_with(id, "Done", Some(answer)).unwrap();
+        // Nobody is trusted, so it waits for the user.
+        let draft = rig.last(id, OutgoingState::Draft).await;
+        assert_eq!((draft.kind, draft.auto), (OutgoingKind::Answer, false));
+        rig.no_session();
+
+        rig.orch
+            .job_outgoing_send(id, draft.id, &draft.text)
+            .unwrap();
+        // Twice is once.
+        let again = rig.orch.job_outgoing_send(id, draft.id, &draft.text);
+        assert!(again.is_err());
+        let session = rig.session().await;
+        assert_eq!(session.input["conversation"], "C012ABCDEF");
+        assert_eq!(session.input["text"], format!("{answer}\n\n{SIGNED}"));
+
+        // Everything it relies on in the CLI, whatever the user allowed there.
+        let argv = &session.argv;
+        let settings: Value = serde_json::from_str(after(argv, "--settings")).unwrap();
+        assert_eq!(settings["permissions"]["ask"], json!(["mcp__*"]));
+        assert_eq!(settings["disableAllHooks"], true);
+        assert_eq!(after(argv, "--tools"), "");
+        assert_eq!(
+            after(argv, "--permission-prompt-tool"),
+            "mcp__podium_outbox__may_post"
+        );
+
+        // As the CLI does before it asks.
+        let hello = json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18" } });
+        let (_, hello) = session.ask(&hello).await;
+        assert_eq!(hello["result"]["protocolVersion"], "2025-06-18");
+        let ready = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+        assert_eq!(session.ask(&ready).await.0, 202);
+
+        let right = session.right();
+        let with = |name: &str, value: Value| {
+            let mut input = right.clone();
+            input[name] = value;
+            input
+        };
+        for (tool, input) in [
+            (SEND, with("message", json!("It is somewhere else"))),
+            (SEND, with("channel_id", json!("C099999999"))),
+            (SEND, with("reply_broadcast", json!(true))),
+            ("mcp__slack__slack_read_channel", right.clone()),
+        ] {
+            assert!(!session.allows(tool, &input, "t0").await, "{input}");
+        }
+        let stranger = Session {
+            key: "Bearer guess".to_string(),
+            argv: vec![],
+            url: session.url.clone(),
+            input: session.input.clone(),
+        };
+        assert!(!stranger.allows(SEND, &right, "t1").await);
+        assert_eq!(rig.out(id)[0].state, OutgoingState::Sending);
+
+        assert!(session.allows(SEND, &right, "t1").await);
+        // Known before the message can be out.
+        assert_eq!(rig.on_disk(id)[0].state, OutgoingState::Posting);
+        for call in ["t1", "t2"] {
+            assert!(!session.allows(SEND, &right, call).await, "a second send");
+        }
+        rig.reply(&[init(), result("t1", "{\"ok\":true}", false), done()]);
+        rig.last(id, OutgoingState::Sent).await;
+        assert!(!session.allows(SEND, &right, "t3").await, "it is over");
+        assert!(!Path::new(after(argv, "--mcp-config")).exists());
+        let again = rig.orch.job_outgoing_send(id, draft.id, "Again");
+        assert!(again.is_err());
+        rig.stop().await;
+    }
+
+    const SIGNED: &str = crate::jobs::SIGNATURE;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sent_is_only_what_surely_went_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let rig = open(dir.path()).await;
+        let id = rig.job(TS);
+        rig.orch.job_finish_with(id, "Done", Some("Yes")).unwrap();
+        let out = rig.out(id)[0].id;
+        let mut denied = done();
+        denied["permission_denials"] = json!([{ "tool_name": SEND, "tool_use_id": "t1" }]);
+        let mut no_tool = init();
+        no_tool["tools"] = json!(["mcp__github__get_issue"]);
+        let mut limit = done();
+        limit["is_error"] = json!(true);
+        use OutgoingState::{Failed, Unknown};
+        for (what, posts, events, state, why) in [
+            (
+                "no call",
+                false,
+                vec![init(), done()],
+                Failed,
+                "did not send",
+            ),
+            ("no tool", false, vec![no_tool, done()], Failed, "no tool"),
+            ("no login", false, vec![limit], Failed, "logged in"),
+            ("a crash before", false, vec![], Failed, "claude CLI"),
+            ("a crash after", true, vec![init()], Unknown, ""),
+            (
+                "a connection that broke",
+                true,
+                vec![init(), result("t1", "socket hang up", true), done()],
+                Unknown,
+                "",
+            ),
+            (
+                "another call",
+                true,
+                vec![init(), result("t0", "{\"ok\":true}", false), done()],
+                Unknown,
+                "",
+            ),
+            (
+                "a refusal",
+                true,
+                vec![
+                    init(),
+                    result("t1", "{\"ok\": false, \"error\": \"is_archived\"}", false),
+                    done(),
+                ],
+                Failed,
+                "refused",
+            ),
+            (
+                "a tool that wants the user",
+                true,
+                vec![init(), result("t1", "MCP tool requires", true), denied],
+                Failed,
+                "confirm",
+            ),
+        ] {
+            rig.orch.job_outgoing_send(id, out, "Yes").unwrap();
+            let session = rig.session().await;
+            if posts {
+                assert!(session.allows(SEND, &session.right(), "t1").await);
+            }
+            rig.reply(&events);
+            let out = until(what, || {
+                rig.out(id)
+                    .pop()
+                    .filter(|o| !matches!(o.state, OutgoingState::Sending | OutgoingState::Posting))
+            })
+            .await;
+            assert_eq!(out.state, state, "{what}");
+            assert!(out.why.unwrap_or_default().contains(why), "{what}");
+            rig.no_session();
+        }
+
+        // Too slow, before and after the call.
+        *rig.orch.outbox.timeout.lock().unwrap() = Duration::from_millis(1500);
+        for (posts, state) in [(false, Failed), (true, Unknown)] {
+            rig.orch.job_outgoing_send(id, out, "Yes").unwrap();
+            let session = rig.session().await;
+            if posts {
+                assert!(session.allows(SEND, &session.right(), "t1").await);
+            }
+            rig.last(id, state).await;
+            assert!(!session.allows(SEND, &session.right(), "t2").await);
+        }
+        // The user looked, and there it was.
+        rig.orch.job_outgoing_settle(id, out).await.unwrap();
+        assert_eq!(rig.out(id)[0].state, OutgoingState::Sent);
+        rig.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_restart_sends_nothing_again() {
+        use OutgoingState::*;
+        for (state, after) in [
+            (Draft, Draft),
+            (Sending, Failed),
+            (Posting, Unknown),
+            (Sent, Sent),
+            (Failed, Failed),
+            (Unknown, Unknown),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let rig = open(dir.path()).await;
+            let id = rig.job(TS);
+            rig.trust(id, true);
+            let set = rig.orch.jobs.outgoing(id, |job, _| {
+                let mut out = Outgoing::new(OutgoingKind::Answer, "Yes".to_string());
+                out.auto = true;
+                out.set(state, None);
+                job.summary.outgoing.push(out);
+                Ok(())
+            });
+            set.unwrap();
+            rig.stop().await;
+            let rig = open(dir.path()).await;
+            assert_eq!(rig.out(id)[0].state, after, "{state:?}");
+            rig.orch.say_it_waits();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            rig.no_session();
+            rig.stop().await;
+        }
+
+        // And closing it halfway is no other than that.
+        for posts in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let rig = open(dir.path()).await;
+            let id = rig.job(TS);
+            rig.trust(id, true);
+            rig.orch.job_finish_with(id, "Done", Some("Yes")).unwrap();
+            let session = rig.session().await;
+            if posts {
+                assert!(session.allows(SEND, &session.right(), "t1").await);
+            }
+            let state = if posts { Unknown } else { Failed };
+            rig.orch.outbox.stop();
+            rig.last(id, state).await;
+            assert!(!session.allows(SEND, &session.right(), "t2").await);
+            rig.stop().await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn on_it_goes_out_once_a_day_and_at_most_ten_an_hour_by_themselves() {
+        let dir = tempfile::tempdir().unwrap();
+        let rig = open(dir.path()).await;
+        let id = rig.job(TS);
+        rig.orch.say_on_it(id);
+        assert!(rig.out(id).is_empty(), "nobody is trusted");
+
+        rig.trust(id, true);
+        rig.orch.set_on_it_text("  ").unwrap();
+        rig.orch.say_on_it(id);
+        assert!(rig.out(id).is_empty(), "switched off");
+        rig.orch.set_on_it_text("Looking at it.").unwrap();
+        rig.orch.say_on_it(id);
+        let session = rig.posts(id).await;
+        assert_eq!(session.input["text"], format!("Looking at it.\n\n{SIGNED}"));
+        // Nor for a second job in the same thread.
+        rig.orch.say_on_it(id);
+        let twin = rig.job(TS);
+        rig.orch.say_on_it(twin);
+        assert_eq!((rig.out(id).len(), rig.out(twin).len()), (1, 0));
+
+        let ago = |by: TimeDelta, times: usize| {
+            let set = rig.orch.jobs.outgoing(id, |job, _| {
+                let mut out = job.summary.outgoing[0].clone();
+                out.at = Utc::now() - by;
+                job.summary.outgoing = vec![out; times];
+                Ok(())
+            });
+            set.unwrap();
+        };
+        let other = rig.job("1700000000.000900");
+        ago(TimeDelta::minutes(59), 10);
+        rig.orch.say_on_it(other);
+        assert!(rig.out(other).is_empty(), "ten went out this hour");
+        rig.orch
+            .job_finish_with(other, "Done", Some("Yes"))
+            .unwrap();
+        assert_eq!(rig.out(other)[0].state, OutgoingState::Draft);
+        ago(TimeDelta::hours(25), 10);
+        rig.orch.say_on_it(twin);
+        rig.posts(twin).await;
+
+        rig.orch.set_assistant_enabled(false).await.unwrap();
+        rig.orch.job_finish_with(twin, "Done", Some("Yes")).unwrap();
+        assert_eq!(rig.out(twin)[1].state, OutgoingState::Draft);
+        rig.no_session();
+        rig.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_question_goes_out_and_one_that_is_over_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let rig = open(dir.path()).await;
+        let id = rig.job(TS);
+        let ask = |text: &str| -> QuestionId {
+            let options = ["Blue".to_string(), "Red".to_string()];
+            let to = QuestionTo::Colleague;
+            rig.orch.job_ask(id, text, &options, None, to).unwrap()
+        };
+        ask("Which one?");
+        let out = rig.out(id).pop().unwrap();
+        assert_eq!(out.text, "Which one?\n- Blue\n- Red");
+        assert_eq!(out.state, OutgoingState::Draft);
+        // The agent asks another one instead.
+        let second = ask("Which colour?");
+        assert_eq!(rig.out(id).len(), 1);
+        let out = rig.out(id).pop().unwrap();
+        assert_eq!(out.question, Some(second));
+        let entry = rig.orch.job_get(id).unwrap().thread.pop().unwrap();
+        assert_eq!(out.entry, Some(entry.id));
+        // The user would rather not ask it: the agent has to know.
+        rig.orch.job_outgoing_settle(id, out.id).await.unwrap();
+        let job = rig.orch.job_get(id).unwrap();
+        assert!(job.summary.question.is_none() && job.summary.outgoing.is_empty());
+        let entry = job.thread.last().unwrap();
+        assert_eq!(entry.from, ThreadFrom::Podium);
+        assert!(entry.text.contains("did not send your question"));
+
+        rig.trust(id, false);
+        ask("Which size?");
+        rig.posts(id).await;
+        // The answer is for the user to look at first, in their own words.
+        rig.orch.job_finish_with(id, "Done", Some("Red.")).unwrap();
+        rig.orch.job_finish_with(id, "Done", Some("Blue.")).unwrap();
+        assert_eq!(rig.orch.job_get(id).unwrap().summary.state, JobState::Ready);
+        assert_eq!(rig.out(id).len(), 2, "the first answer was replaced");
+        let out = rig.out(id).pop().unwrap();
+        assert!(rig.orch.job_outgoing_send(id, out.id, " \n").is_err());
+        let mine = "Blue, <@U099999999>.";
+        rig.orch.job_outgoing_send(id, out.id, mine).unwrap();
+        let session = rig.posts(id).await;
+        assert_eq!(session.input["text"], format!("{mine}\n\n{SIGNED}"));
+        rig.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_colleague_hears_once_that_it_waits_for_the_user() {
+        let dir = tempfile::tempdir().unwrap();
+        let rig = open(dir.path()).await;
+        let id = rig.job(TS);
+        rig.trust(id, false);
+        for round in 0..2 {
+            let to = QuestionTo::You;
+            rig.orch.job_ask(id, "Which one?", &[], None, to).unwrap();
+            rig.orch.say_it_waits();
+            assert_eq!(rig.out(id).len(), round, "not at once");
+            let set = rig.orch.jobs.edit(id, |job| {
+                job.summary.question.as_mut().unwrap().at -= TimeDelta::minutes(16);
+            });
+            set.unwrap();
+            rig.orch.say_it_waits();
+            if round == 0 {
+                rig.posts(id).await;
+            }
+            rig.orch.say_it_waits();
+            let waits = (OutgoingKind::Waits, OutgoingState::Sent);
+            assert_eq!(rig.states(id), [waits]);
+        }
+        rig.no_session();
+        rig.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_change_of_mind_stops_what_was_on_its_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let rig = open(dir.path()).await;
+        let id = rig.job(TS);
+        rig.trust(id, true);
+        rig.orch.job_finish_with(id, "Done", Some("Yes")).unwrap();
+        let session = rig.session().await;
+        rig.orch.remove_colleague("slack", "U012ABCDEF").unwrap();
+        assert!(!session.allows(SEND, &session.right(), "t1").await);
+        rig.reply(&[init(), done()]);
+        // Now it is the user's to send.
+        let out = rig.last(id, OutgoingState::Draft).await;
+        assert!(!out.auto);
+        // A write that fails lets nothing through.
+        rig.orch.job_outgoing_send(id, out.id, "Yes").unwrap();
+        let session = rig.session().await;
+        std::fs::remove_file(rig.dir.join("jobs.json")).unwrap();
+        std::fs::create_dir(rig.dir.join("jobs.json")).unwrap();
+        assert!(!session.allows(SEND, &session.right(), "t1").await);
+        rig.stop().await;
+    }
+
+    #[test]
+    fn the_check_does_not_take_podiums_own_message_for_a_new_one() {
+        let store = JobStore::new(crate::events::EventBus::new());
+        let origin = JobOrigin::Colleague {
+            name: "Ada".to_string(),
+            source: "Slack".to_string(),
+            conversation: "C012ABCDEF".to_string(),
+            thread: TS.to_string(),
+            trusted: false,
+        };
+        let id = store
+            .create_from_message("Check it", "Sample", origin, Intake::default())
+            .unwrap();
+        store
+            .finish(id, "Done", Some("It's *done*,\nsee <b>"))
+            .unwrap();
+        let read = format!("It’s done, see &lt;b&gt; {SIGNED}");
+        let read = read.replace("&lt;", "<").replace("&gt;", ">");
+        assert!(!store.get(id).unwrap().summary.sent(&read), "still a draft");
+        store
+            .outgoing(id, |job, _| {
+                job.summary.outgoing[0].set(OutgoingState::Unknown, None);
+                Ok(())
+            })
+            .unwrap();
+        let job = store.get(id).unwrap().summary;
+        assert!(job.sent(&read));
+        assert!(!job.sent("It is done"));
+    }
+
+    /// Sends one real message, so it only runs when asked to:
+    ///
+    /// ```text
+    /// PODIUM_OUTBOX_SOURCE=Slack PODIUM_OUTBOX_CONVERSATION=<your own D… id> \
+    ///   cargo test -p podium-core --lib one_real_message -- --ignored --nocapture
+    /// ```
+    ///
+    /// `PODIUM_OUTBOX_THREAD` is the thread, when it should go in one.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "sends a real message to the conversation in PODIUM_OUTBOX_CONVERSATION"]
+    async fn one_real_message() {
+        let conversation = std::env::var("PODIUM_OUTBOX_CONVERSATION").expect("a conversation");
+        let source = std::env::var("PODIUM_OUTBOX_SOURCE").unwrap_or("Slack".to_string());
+        let thread = std::env::var("PODIUM_OUTBOX_THREAD").unwrap_or(conversation.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let rig = open(dir.path()).await;
+        rig.orch.configure_assistant(AssistantConfig {
+            command: "claude".to_string(),
+            cwd: Some(dir.path().to_path_buf()),
+            data_dir: Some(dir.path().to_path_buf()),
+        });
+        let origin = JobOrigin::Colleague {
+            name: "Sample".to_string(),
+            source,
+            conversation,
+            thread,
+            trusted: false,
+        };
+        let jobs = &rig.orch.jobs;
+        let id = jobs
+            .create_from_message("Test", "Test", origin, Intake::default())
+            .unwrap();
+        let text = "Test of Podium: @here < !channel> \"quotes\" & ünïcode\n- a line";
+        rig.orch.job_finish_with(id, "Done", Some(text)).unwrap();
+        let out = rig.out(id).pop().unwrap();
+        rig.orch.job_outgoing_send(id, out.id, &out.text).unwrap();
+        let mut end = rig.out(id).pop().unwrap();
+        while matches!(end.state, OutgoingState::Sending | OutgoingState::Posting) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            end = rig.out(id).pop().unwrap();
+        }
+        assert_eq!(end.state, OutgoingState::Sent, "{:?}", end.why);
+        rig.stop().await;
+    }
 }

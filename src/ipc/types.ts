@@ -834,6 +834,8 @@ export interface KnownColleague {
 export interface Colleagues {
   trusted: Colleague[];
   known: KnownColleague[];
+  /** What they read when an agent starts; empty for nothing. */
+  onItText: string;
 }
 
 /** Structured error every IPC command can reject with (`IpcError`). */

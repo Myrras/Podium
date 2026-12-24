@@ -1,0 +1,131 @@
+/**
+ * Something for the colleague who asked: a draft that waits for the user's
+ * Send, or how far a message got. The text is shown as it goes out, not as
+ * Markdown.
+ */
+
+import { useRef, useState } from "react";
+
+import type { JobSummary, Outgoing } from "../../ipc/jobs";
+import { askerOf } from "../../lib/jobs";
+import { useJobStore } from "../../state/jobStore";
+import { toastError } from "../../state/toastStore";
+import question from "./JobQuestion.module.css";
+import styles from "./JobThread.module.css";
+import { useAutoGrow } from "./useAutoGrow";
+
+export function JobOutgoing({ job, out }: { job: JobSummary; out: Outgoing }) {
+  const send = useJobStore((s) => s.sendOutgoing);
+  const settle = useJobStore((s) => s.settleOutgoing);
+  const [edited, setEdited] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const text = edited ?? out.text;
+  useAutoGrow(ref, text);
+
+  const name = askerOf(job);
+  const source = job.origin.type === "colleague" ? job.origin.source : "";
+  const editable = out.state === "draft" || out.state === "failed";
+  const editing = editable && edited !== null;
+
+  async function run(call: Promise<boolean>) {
+    setBusy(true);
+    if (await call) setEdited(null);
+    setBusy(false);
+  }
+
+  const heading = {
+    draft: `Draft for ${name}`,
+    sending: `Sending to ${name}…`,
+    posting: `Sending to ${name}…`,
+    sent: `Sent to ${name}`,
+    failed: `Not sent to ${name}`,
+    unknown: `Maybe sent to ${name}`,
+  }[out.state];
+  const sendLabel = {
+    failed: "Try again",
+    unknown: "Send again",
+  }[out.state as string];
+
+  return (
+    <div
+      className={styles.entry}
+      data-from="outgoing"
+      data-state={out.state}
+      role="group"
+      aria-label={heading}
+    >
+      <span className={styles.from}>{heading}</span>
+      <div className={question.question}>
+        {editing ? (
+          <textarea
+            ref={ref}
+            className={styles.edit}
+            value={text}
+            readOnly={busy}
+            autoFocus
+            aria-label={`Message to ${name}`}
+            onChange={(e) => setEdited(e.target.value)}
+          />
+        ) : (
+          <p className={question.text}>{out.text}</p>
+        )}
+        {editable && (
+          <p className={styles.small}>
+            It ends with a line that your AI assistant wrote it.
+          </p>
+        )}
+        {out.why && <p className={styles.why}>{out.why}</p>}
+        {out.state === "unknown" && (
+          <p className={styles.why}>
+            It may have gone out. Check it in {source} before you send it again.
+          </p>
+        )}
+        {(editable || out.state === "unknown") && (
+          <div className={question.options}>
+            <button
+              type="button"
+              className={
+                editable
+                  ? `${question.option} primary`
+                  : question.option
+              }
+              disabled={busy || !text.trim()}
+              onClick={() => void run(send(job.id, out.id, text))}
+            >
+              {sendLabel ?? `Send to ${name}`}
+            </button>
+            {editable && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setEdited(editing ? null : out.text)}
+              >
+                {editing ? "Undo changes" : "Edit"}
+              </button>
+            )}
+            {out.state === "failed" && (
+              <button
+                type="button"
+                onClick={() =>
+                  void navigator.clipboard
+                    .writeText(text)
+                    .catch(() => toastError("Could not copy the text"))
+                }
+              >
+                Copy
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void run(settle(job.id, out.id))}
+            >
+              {editable ? "Don't send" : "It was sent"}
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

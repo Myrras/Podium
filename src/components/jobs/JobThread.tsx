@@ -12,8 +12,8 @@ import {
   type KeyboardEvent,
 } from "react";
 
-import type { JobSummary, ThreadEntry } from "../../ipc/jobs";
-import { askerOf } from "../../lib/jobs";
+import type { JobSummary, Outgoing, ThreadEntry } from "../../ipc/jobs";
+import { askerOf, unsent } from "../../lib/jobs";
 import { subagentProcess } from "../../lib/subagents";
 import { watchInThread } from "../../state/agentActivityStore";
 import { useAssistantStore } from "../../state/assistantStore";
@@ -23,6 +23,7 @@ import { CloseIcon, SendIcon } from "../icons";
 import { Markdown } from "../Markdown";
 import { RuleOffer } from "../RulesSection";
 import { TerminalPane } from "../TerminalPane";
+import { JobOutgoing } from "./JobOutgoing";
 import { JobQuestion, QuestionAnnouncer } from "./JobQuestion";
 import { JobStatePill } from "./JobStatePill";
 import { useAutoGrow } from "./useAutoGrow";
@@ -105,12 +106,13 @@ function Thread({
     return () => document.removeEventListener("visibilitychange", mark);
   }, [id, exists, unseen, seen]);
 
+  const waits = job && unsent(job)?.id;
   const logRef = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
   useLayoutEffect(() => {
     const log = logRef.current;
     if (log && atBottom.current) log.scrollTop = log.scrollHeight;
-  }, [thread, job?.question?.id, tab]);
+  }, [thread, job?.question?.id, waits, tab]);
 
   if (!job) {
     return (
@@ -218,7 +220,7 @@ function Thread({
             <p className={styles.note}>Loading…</p>
           )}
           <JobQuestion job={job} onOpenTerminal={() => setTab("terminal")} />
-          {job.question?.to === "colleague" && (
+          {job.question?.to === "colleague" && !asksIn(job) && (
             <p className={styles.note}>{job.question.text}</p>
           )}
         </div>
@@ -265,6 +267,24 @@ function Close({ onClose }: { onClose: () => void }) {
   );
 }
 
+/** The message that asks the colleague the open question. */
+const asksIn = (job: JobSummary) =>
+  job.outgoing?.find((o) => o.question === job.question?.id);
+
+/** What went out has its place in time; the rest waits at the end. */
+function inOrder(job: JobSummary, thread: ThreadEntry[]) {
+  const items: (ThreadEntry | Outgoing)[] = [...thread];
+  for (const out of job.outgoing ?? []) {
+    const at = Date.parse(out.at);
+    const next =
+      out.state === "sent"
+        ? items.findIndex((item) => Date.parse(item.at) > at)
+        : -1;
+    items.splice(next < 0 ? items.length : next, 0, out);
+  }
+  return items;
+}
+
 function Entries({ job, thread }: { job: JobSummary; thread: ThreadEntry[] }) {
   // Asking also records the question in the thread; it is shown once, with its
   // buttons, at the end.
@@ -274,9 +294,13 @@ function Entries({ job, thread }: { job: JobSummary; thread: ThreadEntry[] }) {
       .reverse()
       .find((e) => e.from !== "you" && e.text === job.question?.text);
   const names = senderNames(job);
-  return thread
-    .filter((e) => e !== asked)
-    .map((e) => (
+  // A question to the colleague is shown as the message it is.
+  const said = new Set(job.outgoing?.map((out) => out.entry));
+  const shown = thread.filter((e) => e !== asked && !said.has(e.id));
+  return inOrder(job, shown).map((e) =>
+    "kind" in e ? (
+      <JobOutgoing key={e.id} job={job} out={e} />
+    ) : (
       <Fragment key={e.id}>
         <div className={styles.entry} data-from={e.from}>
           <span className={styles.from}>{names[e.from]}</span>
@@ -284,7 +308,8 @@ function Entries({ job, thread }: { job: JobSummary; thread: ThreadEntry[] }) {
         </div>
         <RuleOffer entry={e} project={job.project} />
       </Fragment>
-    ));
+    ),
+  );
 }
 
 function MessageInput({ id }: { id: string }) {

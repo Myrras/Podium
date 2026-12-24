@@ -909,6 +909,12 @@ fn agent_prompt(
          job_ask tool: nobody is reading this terminal. If you worked in a git worktree, name its \
          branch in your result.",
     );
+    if job.summary.origin != JobOrigin::You {
+        prompt.push_str(
+            " Give job_done a `reply` too: the answer for the colleague, in their language, that \
+             stands on its own and holds only what they asked about.",
+        );
+    }
     if successor && !job.dispatch.has_work() {
         prompt.push_str(
             "\n\nThere is nothing to do now: this was handled before, and the user opened it again. \

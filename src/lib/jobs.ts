@@ -1,4 +1,4 @@
-import type { JobId, JobSummary } from "../ipc/jobs";
+import type { JobId, JobSummary, Outgoing } from "../ipc/jobs";
 import type { ProcessId } from "../ipc/types";
 
 type Jobs = Record<JobId, JobSummary>;
@@ -47,17 +47,29 @@ export function jobAgentKeys(jobs: Jobs): Set<string> {
   );
 }
 
+/** The question or answer for the colleague that waits for the user, if any. */
+export function unsent(job: JobSummary): Outgoing | undefined {
+  return job.outgoing?.find(
+    (o) =>
+      (o.kind === "question" || o.kind === "answer") &&
+      (o.state === "draft" || o.state === "failed" || o.state === "unknown"),
+  );
+}
+
 /** Jobs by what they ask of the user. `order` is newest update first. */
 export function groupJobs(jobs: Jobs, order: JobId[]) {
   const all = order.flatMap((id) => jobs[id] ?? []);
-  const oldestFirst = (state: JobSummary["state"]) =>
-    all.filter((j) => j.state === state).reverse();
+  const needsUser = (j: JobSummary) =>
+    j.state === "needsYou" || (j.state !== "ready" && !!unsent(j));
   return {
     /** Waits for the user: questions, then results; the longest waiting first. */
-    forYou: [...oldestFirst("needsYou"), ...oldestFirst("ready")],
+    forYou: [
+      ...all.filter(needsUser).reverse(),
+      ...all.filter((j) => j.state === "ready").reverse(),
+    ],
     underway: all.filter(
-      (j) => j.state === "starting" || j.state === "working",
+      (j) => (j.state === "starting" || j.state === "working") && !needsUser(j),
     ),
-    done: all.filter((j) => j.state === "done"),
+    done: all.filter((j) => j.state === "done" && !needsUser(j)),
   };
 }

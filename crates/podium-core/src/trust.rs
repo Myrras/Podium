@@ -46,6 +46,8 @@ pub struct KnownColleague {
 pub struct Colleagues {
     pub trusted: Vec<Colleague>,
     pub known: Vec<KnownColleague>,
+    /// What they read when an agent starts; empty for nothing.
+    pub on_it_text: String,
 }
 
 pub(crate) fn find<'a>(list: &'a [Colleague], source: &str, id: &str) -> Option<&'a Colleague> {
