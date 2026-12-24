@@ -1,9 +1,16 @@
 /** The line that starts a job: type, paste or drop files, press Enter. */
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type { Attachment, ProjectId } from "../../ipc/types";
+import {
+  contextAttachment,
+  useAssistantContext,
+} from "../../lib/assistantContext";
+import { setSelectedProject, useSelectionStore } from "../../lib/selection";
+import { useAssistantStore } from "../../state/assistantStore";
 import { useJobStore } from "../../state/jobStore";
+import { useProjectStore } from "../../state/projectStore";
 import { toastError } from "../../state/toastStore";
 import { CloseIcon } from "../icons";
 import { useAutoGrow } from "./useAutoGrow";
@@ -56,10 +63,13 @@ export function JobComposer({
   projectId,
   onCreated,
   autoFocus,
+  takesRequests,
 }: {
   projectId?: ProjectId;
   onCreated?: (id: string) => void;
   autoFocus?: boolean;
+  /** Takes the assistant's focus requests and handed-over text. One host only. */
+  takesRequests?: boolean;
 }) {
   const create = useJobStore((s) => s.create);
   const [text, setText] = useState("");
@@ -69,6 +79,43 @@ export function JobComposer({
   const inFlight = useRef(false);
   const ref = useRef<HTMLTextAreaElement>(null);
   useAutoGrow(ref, text);
+
+  const context = useAssistantContext();
+  const [dismissed, setDismissed] = useState<string[]>([]);
+  // The last project picked is where the job goes; an explicit one wins.
+  const picked = [...context]
+    .reverse()
+    .find((c) => c.key.startsWith("project:"));
+  const projects = useProjectStore((s) => s.projects);
+  const target = projectId
+    ? undefined
+    : projects.find((p) => `project:${p.id}` === picked?.key);
+  const chips = context.filter(
+    (c) =>
+      !dismissed.includes(c.key) &&
+      !(c.key.startsWith("project:") && (projectId || c === picked)),
+  );
+
+  const incoming = useAssistantStore((s) => s.draft);
+  const focusRequest = useAssistantStore((s) => s.focusRequest);
+  const [focusTick, setFocusTick] = useState(0);
+  useEffect(() => {
+    // Read fresh, so a repeated effect run cannot append it twice.
+    const { draft, setDraft } = useAssistantStore.getState();
+    if (!takesRequests || draft === null) return;
+    setDraft(null);
+    setText((current) => (current ? `${current}\n${draft}` : draft));
+    setFocusTick((n) => n + 1);
+  }, [incoming, takesRequests]);
+  useEffect(() => {
+    if (takesRequests && focusRequest > 0) setFocusTick((n) => n + 1);
+  }, [focusRequest, takesRequests]);
+  useEffect(() => {
+    const el = ref.current;
+    if (focusTick === 0 || !el) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, [focusTick]);
 
   async function add(dropped: File[]) {
     for (const file of dropped) {
@@ -93,15 +140,20 @@ export function JobComposer({
     inFlight.current = true;
     setBusy(true);
     const sent = files;
-    const id = await create(
-      request,
-      projectId,
-      sent.map(({ id: _, ...attachment }) => attachment),
-    );
+    // Files first: past the backend's cap they outrank the ambient context.
+    const id = await create(request, projectId ?? target?.id, [
+      ...sent.map(({ id: _, ...attachment }) => attachment),
+      ...chips.map(contextAttachment),
+    ]);
     inFlight.current = false;
     setBusy(false);
     if (id === null) return;
     setText("");
+    // An attached project is for one job.
+    const stillAttached = useSelectionStore
+      .getState()
+      .items.some((i) => i.kind === "project" && i.id === target?.id);
+    if (stillAttached) setSelectedProject(null);
     // Files added while it was being created stay for the next job.
     setFiles((current) => current.filter((f) => !sent.includes(f)));
     onCreated?.(id);
@@ -110,6 +162,8 @@ export function JobComposer({
   return (
     <form
       className={styles.composer}
+      // Typing here must not drop the text selected elsewhere.
+      data-assistant-pane="true"
       data-dragover={dragOver || undefined}
       onSubmit={(e) => {
         e.preventDefault();
@@ -130,6 +184,40 @@ export function JobComposer({
         void add(Array.from(e.dataTransfer.files));
       }}
     >
+      {(target || chips.length > 0) && (
+        <ul className={styles.files} aria-label="Context">
+          {target && (
+            <li>
+              <span>In {target.name}</span>
+              <button
+                type="button"
+                className="ghost"
+                aria-label={`Detach ${target.name}`}
+                onClick={() => setSelectedProject(null)}
+              >
+                <CloseIcon />
+              </button>
+            </li>
+          )}
+          {chips.map((c) => (
+            <li key={c.key}>
+              <span title={c.text}>{c.label}</span>
+              <button
+                type="button"
+                className="ghost"
+                aria-label={`Remove ${c.label} from context`}
+                onClick={() => {
+                  // Detached for good, so + can attach it anew.
+                  if (c.key.startsWith("project:")) setSelectedProject(null);
+                  else setDismissed((d) => [...d, c.key]);
+                }}
+              >
+                <CloseIcon />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       {files.length > 0 && (
         <ul className={styles.files} aria-label="Attachments">
           {files.map((f) => (

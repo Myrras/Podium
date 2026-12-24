@@ -70,3 +70,41 @@
   background: var(--surface-hover);
   color: var(--text);
 }
+
+.switch {
+  padding: 2px var(--sp-2);
+  font-size: var(--fs-xs);
+}
+
+.switch[aria-pressed="true"] {
+  border-color: var(--accent);
+}
+
+.composer {
+  flex-shrink: 0;
+  padding: var(--sp-3);
+  border-bottom: 1px solid var(--border);
+}
+
+.list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.list[hidden] {
+  display: none;
+}
+
+.thread {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.back {
+  align-self: flex-start;
+  margin: var(--sp-1) var(--sp-2) 0;
+  font-size: var(--fs-sm);
+}

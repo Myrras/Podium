@@ -26,7 +26,7 @@ import { useSelectionStore } from "../lib/selection";
 import { useLayoutStore } from "../state/layoutStore";
 import { useProcessStore } from "../state/processStore";
 import { useTodoStore } from "../state/todoStore";
-import { AssistantPane } from "./AssistantPane";
+import { AssistantPane, usePaneView } from "./AssistantPane";
 
 const PROJECT = "11111111-1111-4111-8111-111111111111";
 const TODO = "22222222-2222-4222-8222-222222222222";
@@ -77,6 +77,7 @@ describe("AssistantPane selection context", () => {
           return Promise.resolve(null);
       }
     });
+    usePaneView.setState({ chat: true });
     useAssistantStore.setState({ messages: [], pending: [], hydrated: false });
     useProcessStore.setState({ processes: [], activeProcessId: null });
     // Opening a to-do is deliberately *not* context — only the selection is.

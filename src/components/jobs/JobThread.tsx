@@ -39,6 +39,8 @@ interface Props {
   id: string;
   onClose?: () => void;
   defaultTab?: JobTab;
+  /** The host shows this agent's terminal elsewhere; this moves it here. */
+  onShowHere?: () => void;
 }
 
 export function JobThread(props: Props) {
@@ -46,7 +48,7 @@ export function JobThread(props: Props) {
   return <Thread key={props.id} {...props} />;
 }
 
-function Thread({ id, onClose, defaultTab = "thread" }: Props) {
+function Thread({ id, onClose, defaultTab = "thread", onShowHere }: Props) {
   const job = useJobStore((s) => s.jobs[id]);
   const thread = useJobStore((s) => s.threads[id]);
   const loadThread = useJobStore((s) => s.loadThread);
@@ -189,7 +191,7 @@ function Thread({ id, onClose, defaultTab = "thread" }: Props) {
         <MessageInput id={id} />
       </div>
       <div {...panel("terminal")} hidden={tab !== "terminal"}>
-        {tab === "terminal" && <Terminal job={job} />}
+        {tab === "terminal" && <Terminal job={job} onShowHere={onShowHere} />}
       </div>
       <QuestionAnnouncer job={job} />
     </div>
@@ -292,13 +294,29 @@ function MessageInput({ id }: { id: string }) {
   );
 }
 
-function Terminal({ job }: { job: JobSummary }) {
+function Terminal({
+  job,
+  onShowHere,
+}: {
+  job: JobSummary;
+  onShowHere?: () => void;
+}) {
   const process = useProcessStore((s) =>
     s.processes.find((p) => p.id === job.agent?.processId),
   );
-  return process ? (
-    <TerminalPane process={process} hideActions />
-  ) : (
-    <p className={styles.note}>The agent is not running.</p>
-  );
+  if (!process) {
+    return <p className={styles.note}>The agent is not running.</p>;
+  }
+  // One xterm per process: two hosts would pull it back and forth.
+  if (onShowHere) {
+    return (
+      <div className={styles.note}>
+        <p>This terminal is open in the work area.</p>
+        <button type="button" onClick={onShowHere}>
+          Show it here
+        </button>
+      </div>
+    );
+  }
+  return <TerminalPane process={process} hideActions />;
 }

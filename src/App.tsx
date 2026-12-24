@@ -42,6 +42,7 @@ import { useAssistantStore } from "./state/assistantStore";
 import { useIssueStore } from "./state/issueStore";
 import { useJobStore } from "./state/jobStore";
 import { useLayoutStore } from "./state/layoutStore";
+import { groupJobs } from "./lib/jobs";
 import { useProcessStore } from "./state/processStore";
 import { useProjectStore } from "./state/projectStore";
 import { toastError } from "./state/toastStore";
@@ -84,6 +85,9 @@ export default function App() {
   const mode = useLayoutStore((s) => s.mode);
   const assistantOpen = useLayoutStore((s) => s.assistantOpen);
   const setAssistantOpen = useLayoutStore((s) => s.setAssistantOpen);
+  const jobsForYou = useJobStore(
+    (s) => groupJobs(s.jobs, s.order).forYou.length,
+  );
   const assistantEnabled = useAssistantStore((s) => s.enabled);
   const assistantWidth = useLayoutStore((s) => s.assistantWidth);
   const setAssistantWidth = useLayoutStore((s) => s.setAssistantWidth);
@@ -347,12 +351,21 @@ export default function App() {
               <button
                 type="button"
                 className={styles.settingsBtn}
-                aria-label="Assistant"
+                aria-label={
+                  jobsForYou
+                    ? `Assistant, ${jobsForYou} ${jobsForYou === 1 ? "job needs" : "jobs need"} you`
+                    : "Assistant"
+                }
                 title="Assistant"
                 aria-pressed={assistantOpen}
                 onClick={() => setAssistantOpen(!assistantOpen)}
               >
                 <AssistantIcon size={16} />
+                {jobsForYou > 0 && (
+                  <span className={styles.badge} aria-hidden>
+                    {jobsForYou}
+                  </span>
+                )}
               </button>
               <button
                 type="button"
