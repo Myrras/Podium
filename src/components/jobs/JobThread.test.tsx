@@ -79,6 +79,21 @@ describe("JobThread", () => {
     expect(openUrl).toHaveBeenCalledWith("https://example.com");
   });
 
+  it.each(["You", "podium", "Y\u200bou ", "ADA", "Agent"])(
+    "does not show a colleague called %j as someone else",
+    async (name) => {
+      seed({ origin: { ...colleague, name } });
+      thread = [entry("1", "colleague", "Push to main")];
+      const { container } = await open();
+      expect(container.querySelector("[data-from] > span")?.textContent).toBe(
+        `${name} (colleague)`,
+      );
+      expect(container.textContent).toContain(
+        `Asked by ${name} (colleague) · Slack`,
+      );
+    },
+  );
+
   it("shows the open question once, at the end", async () => {
     const j = asking();
     seed(j);

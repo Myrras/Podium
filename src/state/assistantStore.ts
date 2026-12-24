@@ -386,7 +386,7 @@ export const useAssistantStore = create<AssistantState>((set, get) => ({
   proactive: true,
   enabled: true,
   polling: {
-    intervalMinutes: 10,
+    intervalMinutes: 5,
     scope: {
       slackChannels: [],
       slackPeople: [],
