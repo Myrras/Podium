@@ -47,6 +47,7 @@ impl AgentAdapter for FakeCli {
             bin: self.command.clone(),
             prompt: None,
             tail: String::new(),
+            tail_on_job: None,
             new_flag: "--session-id",
             resume_flag: "--resume",
         };

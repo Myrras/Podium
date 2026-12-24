@@ -16,7 +16,7 @@ use tokio::sync::OwnedMutexGuard;
 use tokio::time::MissedTickBehavior;
 
 use super::dispatch::TRY_AGAIN;
-use super::office::{OnJob, WAITING_IN_LINE};
+use super::office::WAITING_IN_LINE;
 use super::{request_stop, session_memory, AgentSpawn, Orchestrator, LOCK_POISONED};
 use crate::activity::ReportedState;
 use crate::error::{CoreError, CoreResult};
@@ -24,7 +24,7 @@ use crate::events::PodiumEvent;
 use crate::ids::{JobId, ProcessId, ProjectId};
 use crate::jobs::{
     at_work, one_line, Asked, DispatchNotes, Job, JobAgent, JobProject, JobState, JobSummary, Owes,
-    QuestionTo, ThreadEntry, ThreadFrom, GO_ON,
+    Place, QuestionTo, ThreadEntry, ThreadFrom, GO_ON,
 };
 use crate::proactivity::{waiting_agents, Asking};
 use crate::process::scrollback::OutputActivity;
@@ -162,24 +162,7 @@ impl Orchestrator {
             }
             // The least it may do when nobody wrote down what it was.
             let kind = job.dispatch.office.unwrap_or(SubagentKind::Lookup);
-            let prompt = self.job_prompt(&job, &self.open_projects(), crate::platform::wsl());
-            let on = OnJob {
-                job: id,
-                session: None,
-                color: agent.color,
-            };
-            let spawned = self
-                .start_subagent(kind, &prompt, Some(agent.name), None, true, Some(on))
-                .await?;
-            let process = spawned.process_id;
-            self.link_agent(id, process, &job.thread);
-            if spawned.state == SubagentPhase::Queued {
-                self.job_set_status_line(id, WAITING_IN_LINE)?;
-                // It may have started before its job said that it waits.
-                self.hub().left_line(process);
-            }
-            self.replaced(id, row)?;
-            return Ok(process);
+            return self.replace_agent(&job, &Place::Office(kind), row).await;
         };
         // The PTY would quietly start in the home folder instead.
         if !Path::new(&project.root).is_dir() {
@@ -208,49 +191,57 @@ impl Orchestrator {
             .and_then(|open| open.id)
             .ok_or(CoreError::ProjectNotFound)?;
         let (_, wsl) = self.project_root_and_backend(project_id)?;
-        let spawn = |prompt, resume: Option<(String, String)>| {
-            let (adapter_id, resume_session_id) = resume.unzip();
-            AgentSpawn {
-                project_id,
-                adapter_id,
-                name: Some(agent.name.clone()),
-                prompt,
-                todo_ids: Vec::new(),
-                scratchpad_ids: Vec::new(),
-                worktree: false,
-                worktree_name: None,
-                args_override: None,
-                resume_session_id,
-                suggest_worktree: false,
-                subagent: None,
-                subagent_lean: false,
-                job: None,
-                color: agent.color.clone(),
-            }
-        };
         // One that is still listed was tried above.
         let session = agent.session_id.filter(|_| row.is_none());
         if let Some(session) = session.filter(|s| session_memory::is_valid_session_id(s)) {
             if let Some(adapter) = self.adapter_with(&session, wsl).await {
-                let spawn = spawn(None, Some((adapter, session)));
-                let process = self.spawn_agent_inner(spawn).await?;
+                let process = self
+                    .spawn_agent_inner(AgentSpawn {
+                        project_id,
+                        adapter_id: Some(adapter),
+                        name: Some(agent.name),
+                        prompt: None,
+                        todo_ids: Vec::new(),
+                        scratchpad_ids: Vec::new(),
+                        // It was told when it started.
+                        worktree: false,
+                        worktree_name: None,
+                        args_override: None,
+                        resume_session_id: Some(session),
+                        suggest_worktree: false,
+                        subagent: None,
+                        subagent_lean: false,
+                        job: None,
+                        color: agent.color,
+                    })
+                    .await?;
                 self.link_agent(id, process, &[]);
                 return Ok(process);
             }
         }
-        let prompt = self.job_prompt(&job, &open, wsl);
-        let process = self.spawn_agent_inner(spawn(Some(prompt), None)).await?;
-        self.link_agent(id, process, &job.thread);
-        self.replaced(id, row)?;
-        Ok(process)
+        self.replace_agent(&job, &Place::Project(project.clone()), row)
+            .await
     }
 
-    /// A new agent took over from the one in `old`.
-    fn replaced(&self, id: JobId, old: Option<ProcessInfo>) -> CoreResult<()> {
+    /// A new agent takes over from the one in `old`, started as any other on a
+    /// job.
+    async fn replace_agent(
+        &self,
+        job: &Job,
+        place: &Place,
+        old: Option<ProcessInfo>,
+    ) -> CoreResult<ProcessId> {
+        let id = job.summary.id;
+        self.spawn_job_agent(job, place, &self.open_projects())
+            .await?;
         if let Some(old) = old {
             let _ = self.remove_process_row(old.id);
         }
-        self.job_add_entry(id, ThreadFrom::Podium, NEW_AGENT)
+        self.job_add_entry(id, ThreadFrom::Podium, NEW_AGENT)?;
+        let agent = self.jobs.get(id)?.summary.agent;
+        agent
+            .and_then(|a| a.process_id)
+            .ok_or(CoreError::ProcessNotFound)
     }
 
     /// Which adapter has this session stored.
@@ -751,9 +742,14 @@ mod tests {
             let mut prompts = self.prompts.lock().unwrap();
             prompts.push(ctx.prompt.unwrap_or_default().to_string());
             let restart = RestartCommands {
-                bin: "f() { stty raw -echo; printf '\\033[?2004h'; exec cat -v; }; f".to_string(),
+                bin: "f() { stty raw -echo; printf '\\033[?2004h<%s>' \"$*\"; exec cat -v; }; f"
+                    .to_string(),
                 prompt: None,
-                tail: String::new(),
+                tail: match ctx.worktree || ctx.suggest_worktree {
+                    true => "worktree".to_string(),
+                    false => String::new(),
+                },
+                tail_on_job: Some(String::new()),
                 new_flag: "--session-id",
                 resume_flag: "--resume",
             };
@@ -1081,6 +1077,41 @@ mod tests {
         assert_eq!(question.text, "Waits for your answer in its terminal");
         rig.orch.write_stdin(process, b"1").await.unwrap();
         rig.until(id, |job| job.summary.question.is_none()).await;
+        rig.orch.shutdown().await;
+    }
+
+    #[tokio::test]
+    #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
+    async fn only_a_new_agent_is_told_about_a_worktree() {
+        let mut rig = Rig::new().await;
+        assert!(rig.orch.agent_settings().suggest_worktree);
+        let (id, process) = rig.working().await;
+        let session = process.to_string();
+        rig.told(process, &format!("<--session-id {session} worktree>"))
+            .await;
+        let resumed = format!("<--resume {session}>");
+
+        // From its own row, without it, and in the next run.
+        rig.stop(id, process).await;
+        rig.orch.job_send(id, "alpha").await.unwrap();
+        rig.told(process, &resumed).await;
+        rig.running(id).await;
+        rig.orch.remove_process(process).await.unwrap();
+        rig.orch.job_send(id, "beta").await.unwrap();
+        let (process, _) = rig.running(id).await;
+        rig.told(process, &resumed).await;
+        rig.told(process, "beta^M").await;
+        rig.restart().await;
+        let (process, _) = rig.running(id).await;
+        rig.told(process, &resumed).await;
+
+        // Its session is gone: the next one goes by the rule for a new one.
+        rig.stop(id, process).await;
+        rig.cli.stored.store(false, Ordering::SeqCst);
+        rig.orch.job_send(id, "gamma").await.unwrap();
+        let (process, _) = rig.running(id).await;
+        rig.told(process, &format!("<--session-id {process} worktree>"))
+            .await;
         rig.orch.shutdown().await;
     }
 }

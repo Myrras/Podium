@@ -2003,7 +2003,8 @@ impl Orchestrator {
         // A worktree the agent already made under the requested name is not
         // asked for again — nor offered by the "suggest worktree" setting —
         // since that would make a `-2` copy. An unnamed request cannot be
-        // matched, so it is passed on as it was.
+        // matched, so it is passed on as it was. An agent on a job is told
+        // about neither: it was when it started.
         let made = entry.worktree
             && entry
                 .worktree_name
@@ -2022,9 +2023,9 @@ impl Orchestrator {
                 prompt: None,
                 todo_ids: Vec::new(),
                 scratchpad_ids: Vec::new(),
-                worktree: entry.worktree && !made,
+                worktree: entry.worktree && !made && job.is_none(),
                 worktree_name: entry.worktree_name.clone(),
-                suggest_worktree: !made,
+                suggest_worktree: !made && job.is_none(),
                 subagent: None,
                 subagent_lean: false,
                 job: None,
@@ -3246,7 +3247,7 @@ impl Orchestrator {
         let relaunch = match (resume_session_id, session.as_mut()) {
             (Some(id), Some(session)) => {
                 session.id = id;
-                let relaunch = restart_launch(session, true);
+                let relaunch = restart_launch(session, true, false);
                 if subagent.is_some() {
                     // It may have to wait for a slot, and `Hub::fill_slots`
                     // then starts what its spec says.
@@ -3911,7 +3912,11 @@ impl Orchestrator {
         let relaunch = match restart {
             Some((adapter, session, wsl)) => {
                 let stored = self.session_stored(&adapter, &session.id, wsl).await;
-                Some(restart_launch(&session, stored))
+                Some(restart_launch(
+                    &session,
+                    stored,
+                    self.jobs.by_process(id).is_some(),
+                ))
             }
             None => None,
         };
@@ -5498,10 +5503,13 @@ fn do_start(
 /// the agent resumable from then on.
 /// A resume that already failed right away is not tried again
 /// ([`AgentSession::resume_failed`]), so the agent never crash-loops on it.
-fn restart_launch(session: &AgentSession, stored: bool) -> Relaunch {
+fn restart_launch(session: &AgentSession, stored: bool, on_job: bool) -> Relaunch {
     if stored && !session.resume_failed {
         Relaunch {
-            command: session.commands.resume(&session.id),
+            command: match on_job {
+                true => session.commands.resume_on_job(&session.id),
+                false => session.commands.resume(&session.id),
+            },
             session_id: session.id.clone(),
             resumed: true,
         }
@@ -5878,6 +5886,7 @@ mod tests {
                 bin: "claude".to_string(),
                 prompt: Some("'fix the login bug'".to_string()),
                 tail: String::new(),
+                tail_on_job: None,
                 new_flag: "--session-id",
                 resume_flag: "--resume",
             },
@@ -5886,13 +5895,13 @@ mod tests {
             resumed: false,
             resume_failed: false,
         };
-        let resume = restart_launch(&session, true);
+        let resume = restart_launch(&session, true, false);
         assert_eq!(resume.command, "claude --resume 0f0e0d0c");
         assert_eq!(resume.session_id, "0f0e0d0c");
         assert!(resume.resumed);
 
         // Not found: a new id, never the current one the CLI may still know.
-        let fresh = restart_launch(&session, false);
+        let fresh = restart_launch(&session, false, false);
         assert_ne!(fresh.session_id, session.id);
         assert!(!fresh.resumed);
         assert_eq!(
@@ -5908,7 +5917,7 @@ mod tests {
             resume_failed: true,
             ..session
         };
-        let next = restart_launch(&failed, true);
+        let next = restart_launch(&failed, true, false);
         assert!(!next.resumed);
         assert_ne!(next.session_id, failed.id);
     }
@@ -5920,6 +5929,7 @@ mod tests {
                 bin: "claude".to_string(),
                 prompt: None,
                 tail: String::new(),
+                tail_on_job: None,
                 new_flag: "--session-id",
                 resume_flag: "--resume",
             },
@@ -6904,6 +6914,7 @@ mod tests {
                 bin: bin.to_string(),
                 prompt: None,
                 tail: tail.to_string(),
+                tail_on_job: None,
                 new_flag: "--session-id",
                 resume_flag: "--resume",
             };

@@ -15,7 +15,7 @@ use tokio::sync::{watch, Semaphore};
 use uuid::Uuid;
 
 use super::office::{OnJob, WAITING_IN_LINE};
-use super::{Orchestrator, LOCK_POISONED};
+use super::{AgentSpawn, Orchestrator, LOCK_POISONED};
 use crate::assistant::{
     attachment_problem, requires_proposal_for, Attachment, AttachmentInfo, MAX_ATTACHMENTS,
 };
@@ -360,14 +360,20 @@ impl Orchestrator {
         }
     }
 
-    async fn spawn_job_agent(
+    /// Start a new agent on `job` in `place`, with the thread so far. One that
+    /// takes over from another keeps its name and colour.
+    pub(super) async fn spawn_job_agent(
         &self,
         job: &Job,
         place: &Place,
         open: &[OpenProject],
     ) -> CoreResult<()> {
         let id = job.summary.id;
-        let name = Some(job.summary.title.clone());
+        let (name, color) = match &job.summary.agent {
+            Some(before) => (before.name.clone(), before.color.clone()),
+            None => (job.summary.title.clone(), None),
+        };
+        let name = Some(name);
         let (process, project, status) = match place {
             Place::Project(wanted) => {
                 let project = open
@@ -387,17 +393,23 @@ impl Orchestrator {
                 let (_, wsl) = self.project_root_and_backend(project_id)?;
                 let prompt = self.job_prompt(job, open, wsl);
                 let process = self
-                    .spawn_agent(
+                    .spawn_agent_inner(AgentSpawn {
                         project_id,
-                        None,
+                        adapter_id: None,
                         name,
-                        Some(prompt),
-                        Vec::new(),
-                        Vec::new(),
-                        false,
-                        None,
-                        None,
-                    )
+                        prompt: Some(prompt),
+                        todo_ids: Vec::new(),
+                        scratchpad_ids: Vec::new(),
+                        worktree: false,
+                        worktree_name: None,
+                        args_override: None,
+                        resume_session_id: None,
+                        suggest_worktree: true,
+                        subagent: None,
+                        subagent_lean: false,
+                        job: None,
+                        color,
+                    })
                     .await?;
                 (process, Some(project.clone()), "")
             }
@@ -406,7 +418,7 @@ impl Orchestrator {
                 let on = OnJob {
                     job: id,
                     session: None,
-                    color: None,
+                    color,
                 };
                 let spawned = self
                     .start_subagent(*kind, &prompt, name, None, true, Some(on))
@@ -433,7 +445,10 @@ impl Orchestrator {
                 job.summary.status_line = status.to_string();
                 job.dispatch.unheard.retain(|entry| !known(entry));
                 job.dispatch.owes = Owes::Result;
-                job.dispatch.asked = None;
+                job.dispatch.go_on = false;
+                if job.summary.question.is_none() {
+                    job.dispatch.asked = None;
+                }
                 job.dispatch.office = match place {
                     Place::Office(kind) => Some(*kind),
                     Place::Project(_) => None,

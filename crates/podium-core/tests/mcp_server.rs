@@ -3306,6 +3306,7 @@ impl AgentAdapter for ResumableAdapter {
             bin: "printf '<%s>'".to_string(),
             prompt: Some("launch".to_string()),
             tail: "; sleep 30".to_string(),
+            tail_on_job: None,
             new_flag: "--session-id",
             resume_flag: "--resume",
         };
