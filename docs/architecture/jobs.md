@@ -83,6 +83,34 @@ never both and never neither:
 `resume_job_agent`; without an agent nothing, since the dispatcher starts one
 from the thread.
 
+## Agent tools
+
+`mcp/job_tools.rs`, on the agents' route only (not the assistant's, lookup or
+external one). Podium's allow rules for a spawned Claude Code agent include all
+three, so none asks for permission; with the user's own `--settings`, or on
+Auggie, the CLI's own rules decide.
+
+| Tool | Effect |
+| ---- | ------ |
+| `job_update { status }` | `job_set_status_line` |
+| `job_ask { question, options?, recommended?, to? }` | `job_ask`, then `job_wait_answer` for 90 s. `to` is `user` (default) or `colleague`, the latter only on a colleague's job. More than 6 options is refused |
+| `job_done { result }` | `job_finish`; again after a follow-up is fine |
+
+None takes a process or job id: the job is `job_by_process` of the caller, known
+by the key in its MCP config (see
+[Caller identity](mcp-server.md#caller-identity)). Without a key or a job the
+call fails and points at `report_to_assistant`.
+
+- `job_ask` returns the answer, or says to stop waiting: the answer then
+  arrives as a message. 90 s stays under the 2 minutes after which Claude Code
+  moves a call to the background. A call the client cancels stops waiting, so
+  the answer is not lost on it. Tests shorten the wait with
+  `mcp::start_with_answer_wait`.
+- `report_to_assistant` from an agent on a job, about itself, is also that
+  job's result, whether or not the assistant is on. Sub-agents are on no job.
+- The launch prompt (`JOBS_NOTE` in `agent/mod.rs`) tells a project agent about
+  the tools.
+
 ## Store
 
 `jobs.json` in the app data dir, newest update first, written atomically on

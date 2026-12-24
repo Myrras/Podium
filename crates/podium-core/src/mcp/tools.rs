@@ -1,10 +1,11 @@
-//! The 40 MCP tools Podium exposes — all thin calls into [`Orchestrator`],
-//! returning JSON (or plain text for output tails). Agents get 34 of them:
+//! The 43 MCP tools Podium exposes — all thin calls into [`Orchestrator`],
+//! returning JSON (or plain text for output tails). The job tools are in
+//! [`super::job_tools`]. Agents get 37 of them:
 //! `add_response` and the sub-agent tools are the assistant's, and
 //! `message_assistant` and `read_assistant` are only on the external apps'
-//! route ([`crate::mcp::EXTERNAL_PATH`], 36). A lookup sub-agent's route
-//! ([`crate::mcp::LOOKUP_PATH`]) gets 11: the read-only ones,
-//! `report_to_assistant` and `ask_assistant`.
+//! route ([`crate::mcp::EXTERNAL_PATH`], 36, without the job tools). A lookup
+//! sub-agent's route ([`crate::mcp::LOOKUP_PATH`]) gets 11: the read-only
+//! ones, `report_to_assistant` and `ask_assistant`.
 //!
 //! The same surface serves the personal assistant, on its own endpoint
 //! ([`crate::mcp::ASSISTANT_PATH`], built via [`PodiumTools::new_assistant`]).
@@ -23,9 +24,10 @@ use rmcp::{tool, tool_handler, tool_router, ErrorData as McpError, RoleServer, S
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use super::job_tools::{ANSWER_WAIT, JOB_TOOLS};
 use crate::assistant::{requires_proposal_for, ProposalAction};
 use crate::error::CoreError;
-use crate::ids::{ProcessId, ProjectId, ScratchpadId, TodoId};
+use crate::ids::{JobId, ProcessId, ProjectId, ScratchpadId, TodoId};
 use crate::orchestrator::{Orchestrator, PeerSender};
 use crate::responses::ResponseKind;
 use crate::subagent::SubagentKind;
@@ -434,6 +436,13 @@ enum Route {
     External,
 }
 
+/// The secret a call names its session by ([`crate::mcp::CALLER_HEADER`]).
+/// Never logged or echoed.
+fn caller_key(context: &RequestContext<RoleServer>) -> Option<&str> {
+    let parts = context.extensions.get::<axum::http::request::Parts>()?;
+    parts.headers.get(crate::mcp::CALLER_HEADER)?.to_str().ok()
+}
+
 /// The MCP tool surface. One instance is created per HTTP session; all state
 /// lives in the shared [`Orchestrator`].
 #[derive(Clone)]
@@ -441,6 +450,8 @@ pub struct PodiumTools {
     pub(super) orchestrator: Arc<Orchestrator>,
     tool_router: ToolRouter<Self>,
     route: Route,
+    /// How long `job_ask` waits; shortened by tests.
+    pub(super) answer_wait: std::time::Duration,
 }
 
 #[tool_router]
@@ -466,6 +477,7 @@ impl PodiumTools {
                 .with_disabled("message_assistant")
                 .with_disabled("read_assistant"),
             route: Route::Agent,
+            answer_wait: ANSWER_WAIT,
         }
     }
 
@@ -476,6 +488,10 @@ impl PodiumTools {
         let mut tools = Self::new(orchestrator);
         tools.tool_router.enable_route("message_assistant");
         tools.tool_router.enable_route("read_assistant");
+        // No Podium agent is behind an external app, so it is on no job.
+        for tool in JOB_TOOLS {
+            tools.tool_router.disable_route(tool);
+        }
         tools.route = Route::External;
         tools
     }
@@ -483,13 +499,18 @@ impl PodiumTools {
     /// The same tools for the personal assistant, gated by its autonomy mode.
     /// `ask_assistant` is a sub-agent's question *to* it, so not its own.
     pub fn new_assistant(orchestrator: Arc<Orchestrator>) -> Self {
+        let mut tool_router = Self::router()
+            .with_disabled("ask_assistant")
+            .with_disabled("message_assistant")
+            .with_disabled("read_assistant");
+        for tool in JOB_TOOLS {
+            tool_router.disable_route(tool);
+        }
         Self {
             orchestrator,
-            tool_router: Self::router()
-                .with_disabled("ask_assistant")
-                .with_disabled("message_assistant")
-                .with_disabled("read_assistant"),
+            tool_router,
             route: Route::Assistant,
+            answer_wait: ANSWER_WAIT,
         }
     }
 
@@ -510,19 +531,22 @@ impl PodiumTools {
             orchestrator,
             tool_router,
             route: Route::Lookup,
+            answer_wait: ANSWER_WAIT,
         }
     }
 
     /// The sub-agent a call comes from, by the caller key its MCP config
     /// sends ([`crate::mcp::CALLER_HEADER`]); `None` for anyone else.
     fn caller(&self, context: &RequestContext<RoleServer>) -> Option<ProcessId> {
-        let parts = context.extensions.get::<axum::http::request::Parts>()?;
-        let key = parts
-            .headers
-            .get(crate::mcp::CALLER_HEADER)?
-            .to_str()
-            .ok()?;
-        self.orchestrator.subagent_for_caller(key)
+        self.orchestrator.subagent_for_caller(caller_key(context)?)
+    }
+
+    /// The agent a call comes from, sub-agent or not.
+    pub(super) fn calling_process(
+        &self,
+        context: &RequestContext<RoleServer>,
+    ) -> Option<ProcessId> {
+        self.orchestrator.process_for_caller(caller_key(context)?)
     }
 
     /// What this route refuses before anything runs (or is proposed):
@@ -1129,40 +1153,28 @@ impl PodiumTools {
     }
 
     #[tool(
-        description = "Report back to the personal assistant when you finish your work, or when you are blocked and need the user. Pass your own process_id (the PODIUM_PROCESS_ID environment variable) and a short summary of what you did and what is left — no code or diffs. Files a \"ready to review\" item in the user's overview; nothing is written to the chat."
+        name = "report_to_assistant",
+        description = "Report back to the personal assistant when you finish your work, or when you are blocked and need the user. Pass your own process_id (the PODIUM_PROCESS_ID environment variable) and a short summary of what you did and what is left — no code or diffs. Files a \"ready to review\" item in the user's overview; nothing is written to the chat. If you are on a job, the summary also becomes the job's result."
     )]
+    async fn report_tool(
+        &self,
+        Parameters(p): Parameters<ReportToAssistantParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, McpError> {
+        // Only the caller's own report reaches a job, and only its own job.
+        let own = self
+            .calling_process(&context)
+            .filter(|id| parse_process_id(&p.process_id).is_ok_and(|target| target == *id));
+        let job = own.and_then(|id| self.orchestrator.job_by_process(id));
+        self.report(p, job).await
+    }
+
+    /// `report_to_assistant` from a caller on no job.
     pub async fn report_to_assistant(
         &self,
         Parameters(p): Parameters<ReportToAssistantParams>,
     ) -> Result<CallToolResult, McpError> {
-        let process_id = parse_process_id(&p.process_id)?;
-        let summary = p.summary.trim();
-        if summary.is_empty() {
-            return Err(McpError::invalid_params(
-                "summary must not be blank".to_string(),
-                None,
-            ));
-        }
-        if !self.orchestrator.assistant_enabled() {
-            return Ok(text_result(ASSISTANT_OFF.to_string()));
-        }
-        // One of the assistant's sub-agents handing back its result: that
-        // ends it (see `Orchestrator::report_subagent_result`).
-        if self.orchestrator.is_subagent(process_id) {
-            self.orchestrator
-                .report_subagent_result(process_id, summary)
-                .await
-                .map_err(core_error)?;
-            return Ok(text_result(
-                "Reported to the assistant. Your task is done; Podium ends this session in a moment."
-                    .to_string(),
-            ));
-        }
-        let process = self.find_process(process_id)?;
-        self.orchestrator
-            .file_review_response(&process, summary.to_string())
-            .map_err(core_error)?;
-        Ok(text_result("Reported to the assistant.".to_string()))
+        self.report(p, None).await
     }
 
     #[tool(
@@ -1372,6 +1384,58 @@ impl PodiumTools {
         self.orchestrator
             .process_info(id)
             .ok_or_else(|| core_error(CoreError::ProcessNotFound))
+    }
+}
+
+impl PodiumTools {
+    /// `report_to_assistant`: also the result of `job`, when the caller is on
+    /// one, which it is told whether or not the assistant is there to hear it.
+    async fn report(
+        &self,
+        p: ReportToAssistantParams,
+        job: Option<JobId>,
+    ) -> Result<CallToolResult, McpError> {
+        let process_id = parse_process_id(&p.process_id)?;
+        let summary = p.summary.trim();
+        if summary.is_empty() {
+            return Err(McpError::invalid_params(
+                "summary must not be blank".to_string(),
+                None,
+            ));
+        }
+        if let Some(job) = job {
+            self.orchestrator
+                .job_finish(job, summary)
+                .map_err(core_error)?;
+        }
+        if !self.orchestrator.assistant_enabled() {
+            return Ok(text_result(match job {
+                Some(_) => "Saved as the result of your job. The assistant is turned off, so it \
+                            was not told."
+                    .to_string(),
+                None => ASSISTANT_OFF.to_string(),
+            }));
+        }
+        // One of the assistant's sub-agents handing back its result: that
+        // ends it (see `Orchestrator::report_subagent_result`).
+        if self.orchestrator.is_subagent(process_id) {
+            self.orchestrator
+                .report_subagent_result(process_id, summary)
+                .await
+                .map_err(core_error)?;
+            return Ok(text_result(
+                "Reported to the assistant. Your task is done; Podium ends this session in a moment."
+                    .to_string(),
+            ));
+        }
+        let process = self.find_process(process_id)?;
+        self.orchestrator
+            .file_review_response(&process, summary.to_string())
+            .map_err(core_error)?;
+        Ok(text_result(match job {
+            Some(_) => "Reported to the assistant and saved as the result of your job.".to_string(),
+            None => "Reported to the assistant.".to_string(),
+        }))
     }
 }
 
