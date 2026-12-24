@@ -12,7 +12,7 @@ import type { ProcessInfo } from "../../ipc/types";
 import { isActive, pillState } from "../../lib/processStatus";
 import { subagentProcess } from "../../lib/subagents";
 import { focusTerminal } from "../../lib/terminalRegistry";
-import { useKeepFocus } from "../../lib/useKeepFocus";
+import { useKeepFocus, useReturnFocus } from "../../lib/useKeepFocus";
 import {
   UNTRACKED_ACTIVITY,
   useAgentActivityStore,
@@ -78,6 +78,7 @@ export function FloorTerminalModal() {
   }, [terminalId, process, closeTerminal]);
 
   const shown = subagent ? subagentProcess(subagent) : process;
+  useReturnFocus(!!shown, "[data-floor-map]");
   if (!shown) return null;
   // Blur first: the rename field's onBlur commit runs before it unmounts.
   const close = () => {
@@ -103,7 +104,10 @@ export function FloorTerminalModal() {
       className={styles.overlay}
       role="presentation"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) close();
+        if (e.target !== e.currentTarget) return;
+        // The press would move focus to <body> after the opener got it back.
+        e.preventDefault();
+        close();
       }}
     >
       <div

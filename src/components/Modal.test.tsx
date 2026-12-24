@@ -73,4 +73,32 @@ describe("Modal", () => {
     expect(blur).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("focuses its card when it opens, and leaves a field alone after that", () => {
+    const view = (open: boolean, onClose = () => {}) => (
+      <Modal open={open} title="Hello" onClose={onClose}>
+        <input aria-label="field" />
+      </Modal>
+    );
+    const { rerender } = render(view(false));
+    rerender(view(true));
+    expect(screen.getByRole("dialog")).toHaveFocus();
+    screen.getByLabelText("field").focus();
+    rerender(view(true, () => {}));
+    expect(screen.getByLabelText("field")).toHaveFocus();
+  });
+
+  it("leaves an autoFocus child focused and still remembers the opener", () => {
+    const opener = document.createElement("button");
+    document.body.append(opener);
+    opener.focus();
+    const { unmount } = render(
+      <Modal open title="Hello" onClose={() => {}}>
+        <input aria-label="field" autoFocus />
+      </Modal>,
+    );
+    expect(screen.getByLabelText("field")).toHaveFocus();
+    unmount();
+    expect(opener).toHaveFocus();
+  });
 });

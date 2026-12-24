@@ -351,6 +351,21 @@ describe("useFloorData", () => {
     ]);
   });
 
+  it("saves the places again after Reset layout, though no room moves", () => {
+    useProjectStore.setState({ projects: [project("p1"), project("p2")] });
+    useTodoStore.setState({ refresh: vi.fn() });
+    useScratchpadStore.setState({ refresh: vi.fn() });
+    useWorktreeStore.setState({ refresh: vi.fn() });
+    renderHook(() => useFloorData());
+    const saved = useLayoutStore.getState().floorPositions;
+    const rooms = getRooms();
+
+    act(() => useLayoutStore.getState().resetFloorPositions());
+
+    expect(getRooms()).toBe(rooms);
+    expect(useLayoutStore.getState().floorPositions).toEqual(saved);
+  });
+
   it("refreshes only an added project, and only the lists it shows", () => {
     const todo = vi.fn().mockResolvedValue(undefined);
     const pad = vi.fn().mockResolvedValue(undefined);

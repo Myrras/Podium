@@ -7,7 +7,7 @@ import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 
 import type { ProjectId } from "../../ipc/types";
-import { useKeepFocus } from "../../lib/useKeepFocus";
+import { useKeepFocus, useReturnFocus } from "../../lib/useKeepFocus";
 import { useSavedSize } from "../../lib/useSavedSize";
 import { useIssueStore } from "../../state/issueStore";
 import { useLayoutStore } from "../../state/layoutStore";
@@ -32,6 +32,7 @@ export function FloorBoardModal() {
   const sized = useSavedSize("board");
   const [cardRef, release] = useKeepFocus(sized);
   const projectId = openBoard?.projectId;
+  useReturnFocus(!!openBoard, "[data-floor-map]");
   // Esc needs focus inside the card: take it when the board opens.
   useEffect(() => {
     const card = overlay.current?.firstElementChild as HTMLElement | null;
@@ -52,7 +53,10 @@ export function FloorBoardModal() {
       className={styles.overlay}
       role="presentation"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) close();
+        if (e.target !== e.currentTarget) return;
+        // The press would move focus to <body> after the opener got it back.
+        e.preventDefault();
+        close();
       }}
     >
       <div

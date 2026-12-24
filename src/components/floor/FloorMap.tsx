@@ -3,13 +3,14 @@
  * The camera lives in floorStore and only touches the layer's style, never React state.
  */
 
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import type { KeyboardEvent, PointerEvent } from "react";
 
 import { jumpTo } from "../../lib/floor/camera";
 import { FAR_Z, GRID, zoomAt } from "../../lib/floor/geometry";
 import { useFloorData, useRooms } from "../../lib/floor/rooms";
 import type { Camera } from "../../lib/floor/types";
+import { useKeepFocus } from "../../lib/useKeepFocus";
 import { useFloorStore } from "../../state/floorStore";
 import { useLayoutStore } from "../../state/layoutStore";
 import { Room } from "./Room";
@@ -22,7 +23,12 @@ const PAN_THRESHOLD = 4;
 export function FloorMap() {
   useFloorData();
   const rooms = useRooms();
-  const viewportRef = useRef<HTMLDivElement>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const setViewportEl = useCallback((el: HTMLDivElement | null) => {
+    viewportRef.current = el;
+  }, []);
+  // A removed desk would drop the focus on <body>, where the map's Esc is dead.
+  const [surfaceRef] = useKeepFocus(setViewportEl);
   const layerRef = useRef<HTMLDivElement>(null);
   const pan = useRef<{
     id: number;
@@ -165,7 +171,8 @@ export function FloorMap() {
 
   return (
     <div
-      ref={viewportRef}
+      ref={surfaceRef}
+      data-floor-map
       className={styles.viewport}
       role="region"
       aria-label="Floor map"

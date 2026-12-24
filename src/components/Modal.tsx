@@ -1,6 +1,6 @@
 /** A small, accessible modal dialog (overlay + centered card). */
 
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 
@@ -45,17 +45,29 @@ export function Modal({
     return () => document.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
-  // Focus the card only when the dialog *opens* — keyed on `open` alone so an
-  // unstable `onClose` (a fresh closure each render of the parent) can't re-fire
-  // this and steal focus from an input mid-typing.
+  // Read in render too: an autoFocus child of a dialog mounted open takes the
+  // focus before any effect runs.
+  const atRender = useMemo(
+    () => (open ? document.activeElement : null),
+    [open],
+  );
+  // Keyed on the dialog opening, never on `onClose` (a fresh closure each render
+  // of the parent), so it can't steal focus from an input mid-typing.
   useEffect(() => {
     if (!open) return;
-    const opener = document.activeElement;
-    cardRef.current?.focus({ preventScroll: true });
+    const at = document.activeElement;
+    const opener = cardRef.current?.contains(at) ? atRender : at;
     // Read at close: a dialog that opens later has no card yet here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     return () => returnFocus(opener, cardRef.current);
-  }, [open]);
+  }, [open, atRender]);
+
+  // The card mounts a render after `open` turns true (see `usePresence`).
+  useEffect(() => {
+    const card = cardRef.current;
+    if (open && mounted && card && !card.contains(document.activeElement))
+      card.focus({ preventScroll: true });
+  }, [open, mounted]);
 
   if (!mounted) return null;
 

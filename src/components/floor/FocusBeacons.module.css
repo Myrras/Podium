@@ -10,6 +10,7 @@
   position: absolute;
   left: 0;
   top: 0;
+  translate: -50% -50%;
   pointer-events: auto;
 }
 
@@ -25,7 +26,6 @@
   gap: 4px;
   height: 40px;
   padding: 0 8px 0 4px;
-  translate: -50% -50%;
   border: 2px solid var(--text);
   border-radius: var(--radius-sm);
   background: var(--surface);
@@ -100,24 +100,24 @@
 .card {
   position: absolute;
   width: 260px;
-  padding: 24px 0;
+  padding: 4px 0;
 }
 
 .beacon[data-x="l"] .card {
-  left: -40px;
+  left: calc(50% - 40px);
 }
 
 .beacon[data-x="r"] .card {
-  right: -40px;
+  right: calc(50% - 40px);
 }
 
 .beacon[data-y="t"] .card {
-  top: 0;
+  top: 100%;
   padding-bottom: 0;
 }
 
 .beacon[data-y="b"] .card {
-  bottom: 0;
+  bottom: 100%;
   padding-top: 0;
 }
 

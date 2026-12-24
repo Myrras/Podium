@@ -338,4 +338,13 @@ describe("FloorMap", () => {
       expect(jumpTo).not.toHaveBeenCalled();
     });
   });
+
+  it("takes the focus back when a focused desk is removed", async () => {
+    const { rerender } = render(<FloorMap />);
+    expect(map()).toHaveAttribute("data-floor-map");
+    screen.getAllByRole("button", { name: "Desk" })[0].focus();
+    rooms = [allRooms[1]];
+    await act(async () => rerender(<FloorMap />));
+    expect(map()).toHaveFocus();
+  });
 });

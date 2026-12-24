@@ -90,6 +90,24 @@ describe("CommandsFixturePopover", () => {
     expect(screen.getByRole("dialog")).toBeTruthy();
   });
 
+  it("leaves the keyboard in Edit commands when the first command appears", async () => {
+    recipes.mockResolvedValue([]);
+    useTerminalCommandsStore.setState({ customByRoot: {} });
+    renderPopover();
+    fireEvent.click(screen.getByLabelText("Edit commands"));
+    const inModal = screen.getByRole("button", { name: "Run in root" });
+    inModal.focus();
+    act(() =>
+      useTerminalCommandsStore.setState({
+        customByRoot: {
+          [project.root]: [{ command: "pnpm dev", name: "Dev" }],
+        },
+      }),
+    );
+    expect(screen.getByLabelText("Search commands")).toBeTruthy();
+    expect(document.activeElement).toBe(inModal);
+  });
+
   it("runs from Edit commands in the shown worktree", async () => {
     const anchor = document.createElement("button");
     document.body.append(anchor);

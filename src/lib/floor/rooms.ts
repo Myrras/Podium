@@ -300,14 +300,16 @@ export function useFloorData(): void {
   }, [keys]);
 
   const rooms = useRooms();
+  // Reset layout can leave `rooms` the same: the cleared positions rerun this.
+  const saved = useLayoutStore((s) => s.floorPositions);
   useEffect(() => {
-    const { floorPositions, setFloorPositions } = useLayoutStore.getState();
     const moved: Record<string, [number, number]> = {};
     for (const { project, rect } of rooms) {
-      const at = floorPositions[project.root];
+      const at = saved[project.root];
       if (!at || at[0] !== rect.x || at[1] !== rect.y)
         moved[project.root] = [rect.x, rect.y];
     }
-    if (Object.keys(moved).length > 0) setFloorPositions(moved);
-  }, [rooms]);
+    if (Object.keys(moved).length > 0)
+      useLayoutStore.getState().setFloorPositions(moved);
+  }, [rooms, saved]);
 }
