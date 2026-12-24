@@ -124,6 +124,16 @@ export function acquireTerminal(
   return terminal;
 }
 
+export function hasTerminal(processId: ProcessId): boolean {
+  return entries.has(processId);
+}
+
+/** Give a mounted terminal the keyboard; no-op without one. */
+export function focusTerminal(processId: ProcessId): void {
+  const terminal = entries.get(processId)?.terminal;
+  if (terminal?.element?.isConnected) terminal.focus();
+}
+
 /**
  * The plain text currently on screen (the visible viewport, trailing
  * whitespace trimmed) for a process, or `null` when it has no live terminal.

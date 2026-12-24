@@ -95,17 +95,23 @@ export function Desk({
   const toggle = () => useFloorStore.getState().toggleFocus(process.id);
   const focusLabel = `${focused ? "Stop keeping" : "Keep"} ${process.name} in view`;
 
-  // F toggles while the desk is hovered or has keyboard focus, never while typing.
+  // F toggles the hovered agent desk, else the focused one, never while typing.
   useEffect(() => {
     if (terminal) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key.toLowerCase() !== "f" || e.metaKey || e.ctrlKey || e.altKey)
         return;
+      if (e.repeat) return;
       const t = e.target as HTMLElement | null;
       if (t?.closest?.("input, textarea, select, [contenteditable], .xterm"))
         return;
       const el = wrap.current;
-      if (!el || !(el.matches(":hover") || el.contains(document.activeElement)))
+      // Each desk listens: a hovered one wins, so two never toggle at once.
+      const hovered = document.querySelector("[data-agent-desk]:hover");
+      if (
+        !el ||
+        !(hovered ? hovered === el : el.contains(document.activeElement))
+      )
         return;
       e.preventDefault();
       useFloorStore.getState().toggleFocus(process.id);
@@ -122,7 +128,12 @@ export function Desk({
     });
 
   return (
-    <div className={styles.wrap} ref={wrap} data-focused={focused || undefined}>
+    <div
+      className={styles.wrap}
+      ref={wrap}
+      data-agent-desk={!terminal || undefined}
+      data-focused={focused || undefined}
+    >
       <button
         type="button"
         className={styles.desk}

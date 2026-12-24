@@ -18,10 +18,16 @@
   display: none;
 }
 
+.configError,
 .needs,
 .crashed,
 .btn {
   flex-shrink: 0;
+}
+
+.configError {
+  display: flex;
+  color: var(--warning);
 }
 
 .grip {

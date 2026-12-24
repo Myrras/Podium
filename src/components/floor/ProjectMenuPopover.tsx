@@ -131,6 +131,11 @@ export function ProjectMenuPopover({
             Git board
           </button>
         )}
+        {project.configError && (
+          <p className={styles.error} role="alert">
+            {project.configError}
+          </p>
+        )}
         <button
           type="button"
           className="ghost"

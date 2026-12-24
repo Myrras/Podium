@@ -69,17 +69,20 @@ export function CommandsFixturePopover({
 
   if (!project) return null;
 
-  const run = (i: number) => {
-    const c = shown[i];
-    if (!c) return;
+  const launch = (command: string, name: string) => {
     if (worktree)
       void runCommand(
         project,
-        c.command,
-        `${c.name} (${worktree.name})`,
+        command,
+        `${name} (${worktree.name})`,
         `.podium/worktrees/${worktree.name}`,
       );
-    else void runCommand(project, c.command, c.name);
+    else void runCommand(project, command, name);
+  };
+  const run = (i: number) => {
+    const c = shown[i];
+    if (!c) return;
+    launch(c.command, c.name);
     closePopover();
   };
   const move = (i: number) => {
@@ -182,10 +185,9 @@ export function CommandsFixturePopover({
         open={editing}
         projectId={projectId}
         root={project.root}
+        worktree={worktree}
         onClose={() => setEditing(false)}
-        onRun={(command, name, cwd) =>
-          void runCommand(project, command, name, cwd)
-        }
+        onRun={launch}
       />
     </>
   );

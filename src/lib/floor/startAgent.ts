@@ -2,7 +2,7 @@ import type { ProjectInfo } from "../../ipc/types";
 import { useAssistantStore } from "../../state/assistantStore";
 import { useFloorStore } from "../../state/floorStore";
 import { useProjectStore } from "../../state/projectStore";
-import { addSelectedItems } from "../selection";
+import { setSelectedProject } from "../selection";
 
 /**
  * The + on a nameplate: adds the project as assistant context and opens the
@@ -17,9 +17,7 @@ export function startAgentIn(
   const draft =
     !e.metaKey && !e.ctrlKey && useAssistantStore.getState().enabled;
   if (draft) {
-    addSelectedItems([
-      { kind: "project", projectId: project.id, id: project.id },
-    ]);
+    setSelectedProject(project.id);
     useAssistantStore.getState().requestFocus();
     useFloorStore.getState().openDesk("chat");
   } else {

@@ -1,26 +1,20 @@
 /**
  * The nameplate's worktrees popover: one row per worktree with its actions as
- * icons (open its agent, terminal, run a command, remove). The command icon
- * opens the room's commands scoped to that worktree (`itemId` = its name).
+ * icons (terminal, run a command, remove). The command icon opens the
+ * room's commands scoped to that worktree (`itemId` = its name).
  */
 import { useEffect, useRef, useState } from "react";
 
-import type { ProjectId, WorktreeInfo } from "../../ipc/types";
+import type { ProjectId } from "../../ipc/types";
 import { followCamera } from "../../lib/floor/follow";
-import { openProcess } from "../../lib/floor/menus";
+import { isActive } from "../../lib/processStatus";
 import { newTerminal } from "../../lib/terminals";
 import { dirtyWorktreeQuestion, removeWorktree } from "../../lib/worktrees";
 import { useFloorStore } from "../../state/floorStore";
 import { useProcessStore } from "../../state/processStore";
 import { useProjectStore } from "../../state/projectStore";
 import { useWorktreeStore } from "../../state/worktreeStore";
-import {
-  AgentIcon,
-  DeleteIcon,
-  RestartIcon,
-  RunIcon,
-  TerminalIcon,
-} from "../icons";
+import { DeleteIcon, RestartIcon, RunIcon, TerminalIcon } from "../icons";
 import { Popover, PopoverSlot } from "../Popover";
 import { CommandsFixturePopover } from "./CommandsFixturePopover";
 import menuStyles from "./ProjectMenuPopover.module.css";
@@ -77,13 +71,6 @@ export function WorktreesPopover({
       />
     );
 
-  const agentOf = (w: WorktreeInfo) =>
-    processes.find(
-      (p) =>
-        p.projectId === projectId &&
-        p.kind.kind === "agent" &&
-        p.worktree === w.name,
-    );
   // Asks inline; the buttons resolve it.
   const confirmForce = (name: string) =>
     new Promise<boolean>((resolve) => {
@@ -150,55 +137,49 @@ export function WorktreesPopover({
       ) : (
         <ul className={styles.list}>
           {worktrees.map((w) => {
-            const agent = agentOf(w);
+            // Live, as in the sidebar: the cached `w.inUse` goes stale.
+            const busy = processes.some(
+              (p) =>
+                p.projectId === projectId &&
+                p.worktree === w.name &&
+                isActive(p.status),
+            );
             return (
               <li key={w.name}>
                 <div className={styles.row}>
                   <span className={styles.name} title={w.name}>
                     {w.name}
                   </span>
-                  <span className={menuStyles.sub}>
-                    {agent?.name ?? "Free"}
-                  </span>
-                  {agent && (
-                    <button
-                      type="button"
-                      className="ghost"
-                      aria-label={`Open the agent in ${w.name}`}
-                      title="Open the agent"
-                      onClick={() => openProcess(agent.id)}
-                    >
-                      <AgentIcon />
-                    </button>
-                  )}
-                  {/* With terminals off the terminal would get no desk and never show. */}
+                  {/* With terminals off a new process would get no desk and never show. */}
                   {project.sections.terminals && (
-                    <button
-                      type="button"
-                      className="ghost"
-                      aria-label={`Open a terminal in ${w.name}`}
-                      title="Open a terminal here"
-                      onClick={() => {
-                        void newTerminal(project, w).then(
-                          (id) =>
-                            id && useFloorStore.getState().openTerminal(id),
-                        );
-                        closePopover();
-                      }}
-                    >
-                      <TerminalIcon />
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="ghost"
+                        aria-label={`Open a terminal in ${w.name}`}
+                        title="Open a terminal here"
+                        onClick={() => {
+                          void newTerminal(project, w).then(
+                            (id) =>
+                              id && useFloorStore.getState().openTerminal(id),
+                          );
+                          closePopover();
+                        }}
+                      >
+                        <TerminalIcon />
+                      </button>
+                      <button
+                        type="button"
+                        className="ghost"
+                        aria-label={`Run a command in ${w.name}`}
+                        title="Run a command here"
+                        onClick={() => setPopoverItem(w.name)}
+                      >
+                        <RunIcon />
+                      </button>
+                    </>
                   )}
-                  <button
-                    type="button"
-                    className="ghost"
-                    aria-label={`Run a command in ${w.name}`}
-                    title="Run a command here"
-                    onClick={() => setPopoverItem(w.name)}
-                  >
-                    <RunIcon />
-                  </button>
-                  {!w.inUse && (
+                  {!busy && (
                     <button
                       type="button"
                       className={`ghost ${menuStyles.danger}`}

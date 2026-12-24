@@ -35,6 +35,7 @@
     inset 0 1px 0 var(--glass-hi),
     var(--shadow-lg);
   position: relative;
+  outline: none;
   container-type: inline-size;
   animation: rise var(--dur-3) var(--ease-out);
 }

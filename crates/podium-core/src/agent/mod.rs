@@ -462,9 +462,8 @@ fn has_flag(args: &[String], flag: &str) -> bool {
 /// Claude Code's config dir on the native backend: `$CLAUDE_CONFIG_DIR`, else
 /// `~/.claude`.
 // ponytail: reads Podium's own environment, so a CLAUDE_CONFIG_DIR set only in
-// the login shell profile is missed: a restart then runs
-// `RestartCommands::fresh` (a new conversation, the old one not resumed)
-// rather than failing. (The WSL check runs in the login shell, so it sees it.)
+// the login shell profile is missed: the activity poll then looks for Claude
+// Code's status in the wrong dir until a hook event names the right one.
 pub(crate) fn claude_config_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR") {
         return Some(dir.into());
@@ -476,9 +475,9 @@ pub(crate) fn claude_config_dir() -> Option<PathBuf> {
 
 /// Every config dir a Claude agent may have used, in lookup order:
 /// `$CLAUDE_CONFIG_DIR`, `~/.claude`, then each `~/.claude-*` with a
-/// `projects/` dir. Podium's GUI process lacks the shell's `CLAUDE_CONFIG_DIR`
-/// (e.g. a `claude()` function pointing at `~/.claude-personal`), so all are
-/// searched.
+/// `projects/` dir and a `.claude.json` file. Podium's GUI process lacks the
+/// shell's `CLAUDE_CONFIG_DIR` (e.g. a `claude()` function pointing at
+/// `~/.claude-personal`), so all are searched.
 fn claude_config_dirs() -> Vec<PathBuf> {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
     let env = std::env::var_os("CLAUDE_CONFIG_DIR");
@@ -495,7 +494,8 @@ fn claude_config_dirs_in(home: Option<&Path>, env: Option<&std::ffi::OsStr>) -> 
             .flatten()
             .filter(|e| e.file_name().to_string_lossy().starts_with(".claude-"))
             .map(|e| e.path())
-            .filter(|p| p.join("projects").is_dir())
+            // Without its own `.claude.json` it is a copy `--resume` never reads.
+            .filter(|p| p.join("projects").is_dir() && p.join(".claude.json").is_file())
             .collect();
         extra.sort();
         dirs.extend(extra);
@@ -1522,7 +1522,11 @@ mod tests {
         let home = tempfile::tempdir().expect("tempdir");
         let h = home.path();
         fs::create_dir_all(h.join(".claude-personal/projects")).expect("mkdir");
+        fs::write(h.join(".claude-personal/.claude.json"), "{}").expect("write");
         fs::create_dir_all(h.join(".claude-x")).expect("mkdir");
+        fs::write(h.join(".claude-x/.claude.json"), "{}").expect("write");
+        // A backup copy of `~/.claude`: transcripts, but no config file.
+        fs::create_dir_all(h.join(".claude-backup/projects")).expect("mkdir");
         let env = h.join("custom");
         let dirs = claude_config_dirs_in(Some(h), Some(env.as_os_str()));
         assert_eq!(
@@ -1542,6 +1546,7 @@ mod tests {
         let project = home.path().join(".claude-personal/projects/-tmp-p");
         fs::create_dir_all(&project).expect("mkdir");
         fs::write(project.join(format!("{id}.jsonl")), "{}\n").expect("write");
+        fs::write(home.path().join(".claude-personal/.claude.json"), "{}").expect("write");
         let dirs = claude_config_dirs_in(Some(home.path()), None);
         assert!(!claude_session_in(&dirs[0], &id));
         assert!(dirs.iter().any(|d| claude_session_in(d, &id)));

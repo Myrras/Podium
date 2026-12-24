@@ -7,7 +7,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: vi.fn(() => Promise.resolve(null)),
 }));
 
-import { useSelectionStore } from "../lib/selection";
+import { setSelectedProject, useSelectionStore } from "../lib/selection";
 import { useProjectStore } from "../state/projectStore";
 import { useAssistantStore } from "../state/assistantStore";
 import { AssistantChat } from "./AssistantChat";
@@ -107,24 +107,25 @@ describe("AssistantChat", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it("shows a dismissed project chip again and focuses on a focus request", async () => {
+  it("detaches a project chip on ×, so only attaching it again brings it back", async () => {
     useProjectStore.setState({
       projects: [{ id: "p1", name: "Webshop", root: "/fake/webshop" }],
     } as never);
-    useSelectionStore.setState({
-      text: "",
-      items: [{ kind: "project", projectId: "p1", id: "p1" }],
-    });
+    useSelectionStore.setState({ text: "", items: [] });
+    setSelectedProject("p1");
     const user = userEvent.setup();
     renderChat();
     await user.click(
       screen.getByLabelText("Remove Project: Webshop from context"),
     );
-    expect(screen.queryByText("Project: Webshop")).toBeNull();
+    expect(useSelectionStore.getState().items).toEqual([]);
 
     act(() => useAssistantStore.getState().requestFocus());
-    expect(screen.getByText("Project: Webshop")).toBeInTheDocument();
+    expect(screen.queryByText("Project: Webshop")).toBeNull();
     expect(screen.getByLabelText("Message the assistant")).toHaveFocus();
+
+    act(() => setSelectedProject("p1"));
+    expect(screen.getByText("Project: Webshop")).toBeInTheDocument();
     useSelectionStore.setState({ items: [] });
   });
 
