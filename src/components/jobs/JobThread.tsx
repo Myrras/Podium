@@ -353,7 +353,7 @@ function Terminal({
 }) {
   const id = job.agent?.processId;
   const own = useProcessStore((s) => s.processes.find((p) => p.id === id));
-  // An assistant sub-agent is never in the process store.
+  // A helper is never in the process store.
   const subagent = useAssistantStore((s) =>
     s.subagents.find((a) => a.id === id),
   );

@@ -1,6 +1,6 @@
 /**
- * What the user currently has selected in Podium, offered to the assistant
- * chat as context — so a prompt can say "these to-dos" instead of pasting ids.
+ * What the user currently has selected in Podium, offered to a new
+ * job as context — so a prompt can say "these to-dos" instead of pasting ids.
  *
  * Two kinds of selection feed it, both from `lib/selection`:
  * - **Sidebar items** picked with Cmd/Ctrl+click (to-dos, scratchpads,
@@ -26,7 +26,7 @@ export interface ContextItem {
   key: string;
   /** Chip text, and the attachment's label in the turn. */
   label: string;
-  /** What the assistant is actually handed. */
+  /** What the agent is actually handed. */
   text: string;
 }
 

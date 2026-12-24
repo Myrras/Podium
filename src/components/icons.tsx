@@ -20,7 +20,6 @@ import {
   Bold,
   Bot,
   CircleDot,
-  Brain,
   Code,
   Code2,
   Crosshair,
@@ -39,7 +38,6 @@ import {
   Minimize2,
   NotebookPen,
   Quote,
-  Reply,
   SquareTerminal,
   Strikethrough,
   Table2,
@@ -71,7 +69,6 @@ import {
   SlidersHorizontal,
   Tag,
   Trash2,
-  Undo2,
   SkipForward,
   ExternalLink,
   GitBranch,
@@ -79,9 +76,6 @@ import {
   SquareKanban,
   GripVertical,
   UserMinus,
-  Paperclip,
-  Image as ImageGlyph,
-  File as FileGlyph,
   Scan,
   ZoomIn,
   ZoomOut,
@@ -109,15 +103,7 @@ function icon(Glyph: LucideIcon, defaults?: Partial<LucideProps>) {
 // The personal assistant: panel toggle + its send button.
 export const AssistantIcon = icon(Sparkles);
 export const PowerIcon = icon(Power);
-export const MemoryIcon = icon(Brain);
 export const SendIcon = icon(ArrowUp, { size: 15 });
-export const AttachIcon = icon(Paperclip, { size: 15 });
-export const ImageAttachmentIcon = icon(ImageGlyph, { size: 14 });
-export const FileAttachmentIcon = icon(FileGlyph, { size: 14 });
-export const ReplyIcon = icon(Reply);
-// Overview rows: park until it changes, and bring a parked item back.
-export const ParkIcon = icon(Moon);
-export const BringBackIcon = icon(Undo2);
 
 // Sidebar entities: agents, spawned processes, terminals, to-dos, projects.
 export const AgentIcon = icon(Bot);

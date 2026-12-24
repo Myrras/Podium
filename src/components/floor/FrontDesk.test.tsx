@@ -6,7 +6,6 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(() => Promise.resolve(() => undefined)),
 }));
-vi.mock("../../lib/floor/camera", () => ({ showAgent: vi.fn() }));
 // The avatars only read a bot variant from the rooms.
 vi.mock("../../lib/floor/rooms", () => ({
   useRooms: () => [],
@@ -14,63 +13,17 @@ vi.mock("../../lib/floor/rooms", () => ({
 }));
 
 import type { JobSummary } from "../../ipc/jobs";
-import type { ResponseItem } from "../../ipc/types";
-import { showAgent } from "../../lib/floor/camera";
 import { useAssistantStore } from "../../state/assistantStore";
 import { useFloorStore } from "../../state/floorStore";
 import { useJobStore } from "../../state/jobStore";
 import { asking, colleague, job } from "../jobs/testJobs";
-import { Popover } from "../Popover";
 import { FrontDesk } from "./FrontDesk";
 
 const initialAssistant = useAssistantStore.getState();
 
-function item(n: number, overrides: Partial<ResponseItem> = {}): ResponseItem {
-  return {
-    id: `r-${n}`,
-    kind: "needsYou",
-    text: `Question ${n} about the retry fix`,
-    project: "Harbor",
-    agent: `Agent ${n}`,
-    agentColor: "#3e63dd",
-    todo: null,
-    source: null,
-    processId: `proc-${n}`,
-    todoId: null,
-    // Higher n = newer.
-    createdAt: new Date(Date.UTC(2026, 0, 1, 10, n)).toISOString(),
-    key: `agent:proc-${n}`,
-    fingerprint: "",
-    state: "open",
-    reason: "question",
-    sender: null,
-    label: `Agent ${n} · Harbor`,
-    ...overrides,
-  };
+function seed() {
+  useAssistantStore.setState({ ...initialAssistant, enabled: true }, true);
 }
-
-const parkResponse = vi.fn(() => Promise.resolve());
-const dismissResponse = vi.fn(() => Promise.resolve());
-const replyResponse = vi.fn(() => Promise.resolve(true));
-
-function seed(responses: ResponseItem[]) {
-  useAssistantStore.setState(
-    {
-      ...initialAssistant,
-      enabled: true,
-      responses,
-      parkResponse,
-      dismissResponse,
-      replyResponse,
-    },
-    true,
-  );
-}
-
-const figures = () =>
-  Array.from(document.querySelectorAll("button[aria-label^='Agent']")).map(
-    (b) => b.getAttribute("aria-label"),
-  );
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -80,7 +33,7 @@ beforeEach(() => {
 describe("FrontDesk", () => {
   it("shows the assistant power state and toggles it", async () => {
     const setEnabled = vi.fn(() => Promise.resolve());
-    seed([]);
+    seed();
     useAssistantStore.setState({ setEnabled });
     render(<FrontDesk />);
     const power = screen.getByRole("button", { name: "Assistant power" });
@@ -96,36 +49,8 @@ describe("FrontDesk", () => {
     expect(setEnabled).toHaveBeenCalledWith(true);
   });
 
-  it("queues open items newest first, at most six, then +N", () => {
-    seed([1, 2, 3, 4, 5, 6, 7, 8].map((n) => item(n)));
-    render(<FrontDesk />);
-    expect(figures()).toEqual([
-      "Agent 8",
-      "Agent 7",
-      "Agent 6",
-      "Agent 5",
-      "Agent 4",
-      "Agent 3",
-    ]);
-    expect(screen.getByText("+2")).toBeInTheDocument();
-  });
-
-  it("leaves parked items out of the queue", () => {
-    seed([item(1), item(2, { state: "parked" })]);
-    render(<FrontDesk />);
-    expect(figures()).toEqual(["Agent 1"]);
-  });
-
-  it("has no count button, only the desk line", () => {
-    seed([item(1, { state: "parked" })]);
-    render(<FrontDesk />);
-    expect(figures()).toEqual([]);
-    expect(screen.queryByText(/need(s)? you/i)).toBeNull();
-    expect(screen.getByText("Idle")).toBeInTheDocument();
-  });
-
   it("shows the bot reading letters only while the Slack/Teams check runs", () => {
-    seed([]);
+    seed();
     useAssistantStore.setState({ sweeping: true });
     const { container, unmount } = render(<FrontDesk />);
     expect(screen.getByText("Checking Slack & Teams")).toBeInTheDocument();
@@ -139,137 +64,12 @@ describe("FrontDesk", () => {
     expect(container.querySelector('[data-state="working"]')).not.toBeNull();
     unmount();
 
-    seed([]);
+    seed();
     const idle = render(<FrontDesk />);
     expect(screen.getByText("Idle")).toBeInTheDocument();
     expect(
       idle.container.querySelector('[title="Checking Slack and Teams"]'),
     ).toBeNull();
-  });
-
-  it("answering wins over the Slack/Teams check", () => {
-    seed([]);
-    useAssistantStore.setState({ sweeping: true, busy: true });
-    render(<FrontDesk />);
-    expect(screen.getByText("Answering")).toBeInTheDocument();
-    expect(screen.queryByText("Checking Slack & Teams")).toBeNull();
-  });
-
-  it("rings the agent's desk while a figure is hovered or focused", () => {
-    seed([item(1)]);
-    render(<FrontDesk />);
-    const fig = screen.getByRole("button", { name: "Agent 1" });
-    fireEvent.mouseEnter(fig.parentElement!);
-    expect(useFloorStore.getState().hoverDesk).toBe("proc-1");
-    fireEvent.mouseLeave(fig.parentElement!);
-    expect(useFloorStore.getState().hoverDesk).toBeNull();
-
-    fireEvent.focus(fig);
-    expect(useFloorStore.getState().hoverDesk).toBe("proc-1");
-    fireEvent.blur(fig);
-    expect(useFloorStore.getState().hoverDesk).toBeNull();
-  });
-
-  it("drops the ring when the hovered figure leaves the queue", () => {
-    seed([item(1)]);
-    render(<FrontDesk />);
-    fireEvent.mouseEnter(
-      screen.getByRole("button", { name: "Agent 1" }).parentElement!,
-    );
-    act(() => seed([]));
-    expect(useFloorStore.getState().hoverDesk).toBeNull();
-  });
-
-  it("goes to the agent on a figure click and dismisses its item", async () => {
-    seed([item(1)]);
-    render(<FrontDesk />);
-    await userEvent.click(screen.getByRole("button", { name: "Agent 1" }));
-    expect(showAgent).toHaveBeenCalledWith("proc-1");
-    expect(dismissResponse).toHaveBeenCalledWith("agent:proc-1");
-  });
-
-  it("keeps the assistant's own item about an agent on a figure click", async () => {
-    seed([item(1, { key: "process:proc-1", reason: "other" })]);
-    render(<FrontDesk />);
-    await userEvent.click(screen.getByRole("button", { name: "Agent 1" }));
-    expect(showAgent).toHaveBeenCalledWith("proc-1");
-    expect(dismissResponse).not.toHaveBeenCalled();
-  });
-
-  it("parks, dismisses and replies from the card with the item", async () => {
-    const user = userEvent.setup();
-    seed([item(1)]);
-    render(<FrontDesk />);
-    const card = within(
-      screen.getByRole("button", { name: "Agent 1" }).parentElement!,
-    );
-    expect(card.getByText("Asks")).toBeInTheDocument();
-    expect(
-      card.getByText("Question 1 about the retry fix"),
-    ).toBeInTheDocument();
-
-    await user.click(
-      card.getByRole("button", { name: "Park until it changes" }),
-    );
-    expect(parkResponse).toHaveBeenCalledWith("agent:proc-1");
-    await user.click(card.getByRole("button", { name: "Dismiss" }));
-    expect(dismissResponse).toHaveBeenCalledWith("agent:proc-1");
-
-    await user.click(card.getByRole("button", { name: "Reply" }));
-    await user.type(card.getByLabelText("Reply text"), "Rebase it{Enter}");
-    expect(replyResponse).toHaveBeenCalledWith("r-1", "Rebase it");
-  });
-
-  it("Esc in the reply field closes it, not the enclosing popover", async () => {
-    const user = userEvent.setup();
-    seed([item(1)]);
-    const anchor = document.createElement("button");
-    document.body.append(anchor);
-    const onClose = vi.fn();
-    render(
-      <Popover anchor={anchor} title="Desk" onClose={onClose}>
-        <FrontDesk />
-      </Popover>,
-    );
-    await user.click(screen.getByRole("button", { name: "Reply" }));
-    await user.type(screen.getByLabelText("Reply text"), "{Escape}");
-    expect(screen.queryByLabelText("Reply text")).toBeNull();
-    expect(onClose).not.toHaveBeenCalled();
-  });
-
-  it("gives a message only Reply and Done", async () => {
-    const user = userEvent.setup();
-    seed([
-      item(1, {
-        reason: "message",
-        processId: null,
-        sender: "Dana",
-        source: "Slack",
-        key: "msg:slack:c1:t1",
-      }),
-    ]);
-    render(<FrontDesk />);
-    const card = within(
-      screen.getByRole("button", { name: "Dana" }).parentElement!,
-    );
-    expect(card.getByRole("button", { name: "Reply" })).toBeInTheDocument();
-    expect(
-      card.queryByRole("button", { name: "Park until it changes" }),
-    ).toBeNull();
-    expect(card.queryByRole("button", { name: "Dismiss" })).toBeNull();
-    await user.click(card.getByRole("button", { name: "Done: mark as read" }));
-    expect(dismissResponse).toHaveBeenCalledWith("msg:slack:c1:t1");
-  });
-
-  it("opens chat from the bot and the list from +N", async () => {
-    const onOpenChat = vi.fn();
-    const onOpenList = vi.fn();
-    seed([1, 2, 3, 4, 5, 6, 7].map((n) => item(n)));
-    render(<FrontDesk onOpenChat={onOpenChat} onOpenList={onOpenList} />);
-    await userEvent.click(screen.getByRole("button", { name: "Open chat" }));
-    expect(onOpenChat).toHaveBeenCalledTimes(1);
-    await userEvent.click(screen.getByRole("button", { name: "Show all 7" }));
-    expect(onOpenList).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -295,14 +95,14 @@ describe("FrontDesk jobs", () => {
   const names = () =>
     within(queue())
       .getAllByRole("button", {
-        name: /: (asks you|has a result)|^Agent |^Show all/,
+        name: /: (asks you|has a result)|^Show all/,
       })
       .map((b) => b.getAttribute("aria-label"));
 
   beforeEach(() => seedJobs([]));
 
   it("keeps the job line on the desk", () => {
-    seed([]);
+    seed();
     render(<FrontDesk />);
     expect(
       screen.getByRole("textbox", { name: "Give a job" }),
@@ -311,7 +111,7 @@ describe("FrontDesk jobs", () => {
   });
 
   it("starts a job from the line with Enter", async () => {
-    seed([]);
+    seed();
     const create = vi.fn(() => Promise.resolve("job-9"));
     useJobStore.setState({ create });
     render(<FrontDesk />);
@@ -321,8 +121,8 @@ describe("FrontDesk jobs", () => {
     expect(line).toHaveValue("");
   });
 
-  it("queues questions, then results, longest waiting first, then responses", () => {
-    seed([item(1)]);
+  it("queues questions, then results, longest waiting first", () => {
+    seed();
     seedJobs([
       ready({ id: "r2", title: "New result" }),
       asking({ id: "q2", title: "New question" }),
@@ -336,32 +136,27 @@ describe("FrontDesk jobs", () => {
       "New question: asks you",
       "Old result: has a result",
       "New result: has a result",
-      "Agent 1",
     ]);
   });
 
-  it("shows six figures and counts the rest", () => {
-    seed([item(1)]);
+  it("shows six figures and opens the list from the rest", async () => {
+    const onOpenList = vi.fn();
+    seed();
     seedJobs(
       [1, 2, 3, 4, 5, 6, 7, 8].map((n) =>
         ready({ id: `j${n}`, title: `Job ${n}` }),
       ),
     );
-    render(<FrontDesk />);
+    render(<FrontDesk onOpenList={onOpenList} />);
     expect(names()).toHaveLength(7);
-    expect(names()[6]).toBe("Show all 9");
-    expect(within(queue()).getByText("+3")).toBeInTheDocument();
-  });
-
-  it("leaves out the response about an agent that has a job", () => {
-    seed([item(1), item(2), item(3, { key: "process:proc-1" })]);
-    seedJobs([job({ agent: { name: "Ada", processId: "proc-1" } })]);
-    render(<FrontDesk />);
-    expect(figures()).toEqual(["Agent 3", "Agent 2"]);
+    expect(names()[6]).toBe("Show all 8");
+    expect(within(queue()).getByText("+2")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Show all 8" }));
+    expect(onOpenList).toHaveBeenCalledOnce();
   });
 
   it("answers a question from its card", async () => {
-    seed([]);
+    seed();
     seedJobs([asking()]);
     render(<FrontDesk />);
     const card = within(
@@ -374,7 +169,7 @@ describe("FrontDesk jobs", () => {
   });
 
   it("shows a result's status line with Open, and opens from either", async () => {
-    seed([]);
+    seed();
     seedJobs([ready()]);
     render(<FrontDesk />);
     const card = within(
@@ -393,7 +188,7 @@ describe("FrontDesk jobs", () => {
 
   it("opens a figure with the keyboard and tabs into its card", async () => {
     const user = userEvent.setup();
-    seed([]);
+    seed();
     seedJobs([ready()]);
     render(<FrontDesk />);
     const fig = screen.getByRole("button", { name: /has a result/ });
@@ -407,7 +202,7 @@ describe("FrontDesk jobs", () => {
   });
 
   it("keeps the keyboard at the desk when the answered figure leaves", async () => {
-    seed([]);
+    seed();
     seedJobs([asking()]);
     render(<FrontDesk />);
     const fig = screen.getByRole("button", { name: /asks you/ });
@@ -418,7 +213,7 @@ describe("FrontDesk jobs", () => {
   });
 
   it("names a colleague under their figure and in the card", () => {
-    seed([]);
+    seed();
     seedJobs([asking({ origin: colleague })]);
     render(<FrontDesk />);
     const fig = screen.getByRole("button", {
@@ -429,7 +224,7 @@ describe("FrontDesk jobs", () => {
   });
 
   it("rings the agent's desk, if the job has one", () => {
-    seed([]);
+    seed();
     seedJobs([
       ready({ id: "a", title: "A", agent: { name: "Ada", processId: "p-9" } }),
       ready({ id: "b", title: "B" }),
@@ -439,9 +234,15 @@ describe("FrontDesk jobs", () => {
       screen.getByRole("button", { name: /^A:/ }).parentElement!,
     );
     expect(useFloorStore.getState().hoverDesk).toBe("p-9");
-    fireEvent.mouseLeave(
-      screen.getByRole("button", { name: /^A:/ }).parentElement!,
-    );
+    // Gone from under the pointer: no mouse leave comes.
+    act(() => seedJobs([ready({ id: "b", title: "B" })]));
+    expect(useFloorStore.getState().hoverDesk).toBeNull();
+  });
+
+  it("rings no desk for a job without an agent", () => {
+    seed();
+    seedJobs([ready({ id: "b", title: "B" })]);
+    render(<FrontDesk />);
     fireEvent.mouseEnter(
       screen.getByRole("button", { name: /^B:/ }).parentElement!,
     );
@@ -449,7 +250,7 @@ describe("FrontDesk jobs", () => {
   });
 
   it("says how many jobs need you", () => {
-    seed([]);
+    seed();
     seedJobs([asking()]);
     render(<FrontDesk />);
     expect(screen.getByText("1 job needs you")).toBeInTheDocument();
@@ -460,7 +261,7 @@ describe("FrontDesk jobs", () => {
   });
 
   it("announces a new question once, and keeps the announcer mounted before it", () => {
-    seed([]);
+    seed();
     seedJobs([job()]);
     render(<FrontDesk />);
     const said = () =>

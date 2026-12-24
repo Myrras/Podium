@@ -71,15 +71,6 @@
   color: var(--text);
 }
 
-.switch {
-  padding: 2px var(--sp-2);
-  font-size: var(--fs-xs);
-}
-
-.switch[aria-pressed="true"] {
-  border-color: var(--accent);
-}
-
 .composer {
   flex-shrink: 0;
   padding: var(--sp-3);

@@ -1,6 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
-import { useAssistantStore } from "./assistantStore";
 import { useFloorStore } from "./floorStore";
 
 const popover = { projectId: "proj-1", kind: "todos", itemId: null } as const;
@@ -11,14 +10,6 @@ beforeEach(() => {
 });
 
 describe("floorStore", () => {
-  it("openTerminal tells the assistant the agent was opened", () => {
-    const spy = vi.fn();
-    useAssistantStore.setState({ handleAgentOpened: spy });
-    useFloorStore.getState().openTerminal("proc-1");
-    expect(spy).toHaveBeenCalledWith("proc-1");
-    expect(useFloorStore.getState().terminalId).toBe("proc-1");
-  });
-
   it("starts at the defaults", () => {
     const s = useFloorStore.getState();
     expect(s.camera).toEqual({ x: 0, y: 0, z: 1 });
@@ -75,31 +66,23 @@ describe("floorStore", () => {
   it("keeps one popover across the fixtures and the front desk", () => {
     const s = useFloorStore.getState();
     s.openPopover(popover);
-    s.openDesk("chat");
+    s.toggleDesk("list");
     expect(useFloorStore.getState()).toMatchObject({
       popover: null,
-      deskPopover: "chat",
+      deskPopover: "list",
     });
-    s.openDesk("list");
-    expect(useFloorStore.getState().deskPopover).toBe("list");
     s.openPopover(popover);
     expect(useFloorStore.getState().deskPopover).toBeNull();
-    s.openDesk("chat");
+    s.toggleDesk("list");
     s.openTerminal("proc-1");
     expect(useFloorStore.getState().deskPopover).toBeNull();
-    s.openDesk("list");
+    s.toggleDesk("list");
     s.closeDesk();
     expect(useFloorStore.getState().deskPopover).toBeNull();
   });
 
   it("toggles a desk popover", () => {
     const s = useFloorStore.getState();
-    s.openPopover(popover);
-    s.toggleDesk("chat");
-    expect(useFloorStore.getState()).toMatchObject({
-      popover: null,
-      deskPopover: "chat",
-    });
     s.toggleDesk("list");
     expect(useFloorStore.getState().deskPopover).toBe("list");
     s.toggleDesk("list");
@@ -181,7 +164,7 @@ describe("jobs on the floor", () => {
 describe("floorStore tray", () => {
   it("shares the one-popover rule", () => {
     useFloorStore.getState().reset();
-    useFloorStore.getState().toggleDesk("chat");
+    useFloorStore.getState().toggleDesk("list");
     useFloorStore.getState().toggleDesk("tray");
     expect(useFloorStore.getState().deskPopover).toBe("tray");
     useFloorStore.getState().openJob("job-1");

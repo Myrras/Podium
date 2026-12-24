@@ -98,15 +98,10 @@ export function notifyAgentWaiting(name: string, isAgent = true): void {
   });
 }
 
-/** Keep a notification body short — chat content can run arbitrarily long. */
+/** Keep a notification body short — what an agent says can run long. */
 const MAX_ASSISTANT_NOTIFICATION_BODY = 200;
 
-/**
- * Alert the user that the personal assistant filed something on the
- * Responses list — the only thing that reaches the desktop. Callers are
- * responsible for only firing this while the user isn't already looking at
- * the assistant pane (see `notifyNewResponses` in `assistantStore`).
- */
+/** Alert the user to news of a job, an agent or the assistant. */
 export function notifyAssistant(title: string, body: string): void {
   const truncated =
     body.length > MAX_ASSISTANT_NOTIFICATION_BODY

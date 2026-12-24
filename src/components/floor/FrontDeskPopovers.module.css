@@ -15,19 +15,9 @@
   border-bottom: 1px solid var(--border);
 }
 
-/* A fixed height, so the log scrolls inside and the composer stays in view. */
-.chat {
-  height: min(560px, calc(100vh - 200px));
-}
-
-/* The house bot's state line, muted after the title. */
-.line {
-  margin-left: var(--sp-2);
-  font-size: var(--fs-xs);
-  font-weight: 400;
+.empty {
+  margin: 0;
+  padding: var(--sp-3);
+  font-size: var(--fs-sm);
   color: var(--text-muted);
-}
-
-.line[data-state="waiting"] {
-  color: var(--warning);
 }

@@ -2,8 +2,8 @@
  * Warns before Podium quits while agents or terminals are still running.
  *
  * Raised by the backend's close/exit guard (via the `window:close-requested`
- * event): it lists every running agent/terminal — and the assistant's queued
- * or running sub-agents, which the guard counts too — so you can see what a
+ * event): it lists every running agent/terminal — and the queued
+ * or running helpers, which the guard counts too — so you can see what a
  * quit would interrupt, then "Close anyway" confirms via `windowConfirmClose`
  * (which arms the backend force-close flag and exits).
  */
@@ -119,13 +119,9 @@ export function CloseWarningModal({
               <span className={styles.itemText}>
                 <span className={styles.name}>{a.name}</span>
                 <span className={styles.meta}>
-                  {a.job ? "On a job" : "Assistant"} ·{" "}
+                  On a job ·{" "}
                   {a.kind === "lookup" ? "read-only helper" : "helper"}
-                  {a.phase === "queued"
-                    ? " · queued"
-                    : a.phase === "waiting"
-                      ? " · needs input"
-                      : ""}
+                  {a.phase === "queued" && " · queued"}
                 </span>
               </span>
             </li>

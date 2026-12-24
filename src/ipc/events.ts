@@ -76,7 +76,7 @@ export function onScratchpadsChanged(
   );
 }
 
-/** One item from the personal assistant's output stream (chat panel). */
+/** Helpers, the Slack/Teams sweep and finished agents (`AssistantEvent`). */
 export function onAssistantEvent(
   handler: (event: AssistantEvent) => void,
 ): Promise<UnlistenFn> {
