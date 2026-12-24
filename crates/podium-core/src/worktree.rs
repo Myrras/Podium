@@ -100,7 +100,7 @@ pub(crate) struct Checkout {
     /// The repository's own directory, the same for all its worktrees.
     pub repo: PathBuf,
     /// A worktree made next to the main checkout.
-    linked: bool,
+    pub linked: bool,
 }
 
 /// The checkout `folder` is in, `None` outside a git repository.

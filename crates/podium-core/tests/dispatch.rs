@@ -18,6 +18,8 @@ use podium_core::{
 struct FakeAgent {
     /// Prompt and, for a sub-agent, its kind.
     launches: Mutex<Vec<(String, Option<SubagentKind>)>>,
+    /// Whether each was told to make a worktree, and to ask about one.
+    worktrees: Mutex<Vec<(bool, bool)>>,
 }
 
 impl AgentAdapter for FakeAgent {
@@ -36,6 +38,10 @@ impl AgentAdapter for FakeAgent {
     fn build_launch(&self, ctx: &AgentLaunchCtx) -> CoreResult<LaunchPlan> {
         let prompt = ctx.prompt.unwrap_or_default().to_string();
         self.launches.lock().unwrap().push((prompt, ctx.subagent));
+        self.worktrees
+            .lock()
+            .unwrap()
+            .push((ctx.worktree, ctx.suggest_worktree));
         Ok(LaunchPlan {
             command: "sleep 30".to_string(),
             env: Vec::new(),
@@ -254,6 +260,93 @@ async fn a_known_project_gets_its_agent_without_the_model() {
     // Sent to an agent that is there: no second one.
     s.orch.job_send(id, "And add a test").await.unwrap();
     assert_eq!(s.launches().len(), 1);
+    s.stop().await;
+}
+
+const OWN_WORKTREE: (bool, bool) = (true, false);
+const IN_PLACE: (bool, bool) = (false, false);
+const ASKS: (bool, bool) = (false, true);
+
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "the fake CLIs are POSIX shell")]
+async fn an_agent_on_a_job_gets_its_own_worktree_without_a_question() {
+    let s = setup(4).await;
+    let git = |name: &str| {
+        let done = std::process::Command::new("git")
+            .arg("init")
+            .arg(s.path(name))
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
+    };
+    let last = || *s.agent.worktrees.lock().unwrap().last().unwrap();
+    let by_user = || async {
+        let (none, no_todos, no_pads) = (None, vec![], vec![]);
+        s.orch
+            .spawn_agent(
+                s.webshop, none, None, None, no_todos, no_pads, false, None, None,
+            )
+            .await
+            .unwrap()
+    };
+
+    // On is the default. Not a repository yet, also with company.
+    for _ in 0..2 {
+        let id = s.create("Fix the footer", Some(s.webshop)).await;
+        s.started(id).await;
+        assert_eq!(last(), IN_PLACE);
+    }
+    git("webshop");
+    let id = s.create("Fix the footer", Some(s.webshop)).await;
+    let job = s.started(id).await;
+    assert_eq!(last(), OWN_WORKTREE);
+    let prompt = s.launches().pop().unwrap().0;
+    assert!(prompt.contains("name its branch in your result"));
+    let id = s
+        .create_from("Look at it", Some(s.webshop), colleague(true), vec![])
+        .await;
+    s.started(id).await;
+    assert_eq!(last(), IN_PLACE, "a colleague's");
+    by_user().await;
+    assert_eq!(last(), ASKS, "the user's own agent");
+
+    // Off: only beside another agent, whoever started it.
+    s.orch.set_agent_suggest_worktree(false).unwrap();
+    let id = s.create("Fix the header", Some(s.webshop)).await;
+    s.started(id).await;
+    assert_eq!(last(), OWN_WORKTREE);
+    for process in s.orch.list_processes(Some(s.webshop)) {
+        s.orch.stop_process(process.id).await.unwrap();
+    }
+    s.until(job.summary.id, "still running", |_| {
+        !s.orch.has_active_agents_or_terminals()
+    })
+    .await;
+    let id = s.create("Fix the menu", Some(s.webshop)).await;
+    s.started(id).await;
+    assert_eq!(last(), IN_PLACE, "alone");
+    s.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "the fake CLIs are POSIX shell")]
+async fn of_two_jobs_at_once_one_gets_a_worktree() {
+    let s = setup(4).await;
+    let root = s.path("webshop");
+    let done = std::process::Command::new("git")
+        .arg("init")
+        .arg(root)
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{done:?}");
+    s.orch.set_agent_suggest_worktree(false).unwrap();
+    let (a, b) = tokio::join!(
+        s.create("Fix the footer", Some(s.webshop)),
+        s.create("Fix the header", Some(s.webshop))
+    );
+    s.started(a).await;
+    s.started(b).await;
+    assert_eq!(*s.agent.worktrees.lock().unwrap(), [IN_PLACE, OWN_WORKTREE]);
     s.stop().await;
 }
 

@@ -27,6 +27,8 @@ use crate::OutputActivity;
 const TICK: Duration = Duration::from_secs(2);
 /// Shortest time between two checks of one repository.
 const RECHECK: Duration = Duration::from_secs(30);
+/// Longest, while there are jobs in it to compare: a turn can take an hour.
+const CHECK_EVERY: Duration = Duration::from_secs(60);
 /// An agent that reports no state is at work until it is quiet this long.
 const QUIET_MS: u64 = 3000;
 
@@ -46,13 +48,16 @@ const COLLEAGUES_JOB: &str = "A colleague's request";
 pub(super) struct Neighbours {
     /// The worktree each agent last made for itself.
     worktrees: HashMap<ProcessId, PathBuf>,
+    /// Where the agent on each job worked, for when it has ended.
+    places: HashMap<JobId, (PathBuf, Option<&'static WslBackend>)>,
     /// When each job gave its notes of the last hour.
     notes: HashMap<JobId, Vec<Instant>>,
 }
 
-/// Two jobs in the same files; the same pair whichever comes first.
+/// Two jobs in the same files.
 type Pair = (JobId, JobId);
 
+/// The same pair whichever comes first.
 fn pair(a: JobId, b: JobId) -> Pair {
     if a.to_string() < b.to_string() {
         (a, b)
@@ -75,13 +80,16 @@ struct Watch {
     checked: HashMap<PathBuf, Instant>,
     /// With the repository each is in.
     links: HashMap<Pair, PathBuf>,
-    /// The files each pair was told about, also after the overlap is gone.
+    /// The files the agent on the first job was told it shares with the
+    /// second, also after the overlap is gone.
     told: HashMap<Pair, BTreeSet<String>>,
 }
 
-/// A running agent and the folder it works in.
+/// An agent and the folder it works in: a running one, or one that ended with
+/// its result still waiting for the user.
 struct Seat {
-    process: ProcessId,
+    /// `None` once it has ended.
+    process: Option<ProcessId>,
     folder: PathBuf,
     /// That it works there, and is not just started there.
     sure: bool,
@@ -100,6 +108,11 @@ impl Seat {
 
 fn at_work(job: &JobSummary) -> bool {
     matches!(job.state, JobState::Working | JobState::NeedsYou)
+}
+
+/// Whether its changes can still clash with those of others.
+fn unmerged(job: &JobSummary) -> bool {
+    at_work(job) || job.state == JobState::Ready
 }
 
 fn root(job: &JobSummary) -> Option<&str> {
@@ -138,6 +151,9 @@ fn changes<'a>(
     let placed: Vec<(&Seat, Checkout)> = seats
         .iter()
         .filter_map(|seat| Some((seat, seat.checkout(known)?)))
+        // What an agent that ended left in the main checkout is no longer
+        // known to be its own.
+        .filter(|(seat, checkout)| seat.process.is_some() || checkout.linked)
         .collect();
     placed
         .iter()
@@ -169,10 +185,12 @@ fn message(to: &JobSummary, other: &JobSummary, files: &BTreeSet<String>) -> Str
     } else {
         "The agent on another job".to_string()
     };
-    let how = if sees && root(to) == root(other) {
-        " job_list shows where that job stands and job_handover gives its agent a note."
-    } else {
-        ""
+    let how = match sees && root(to) == root(other) {
+        true if at_work(other) => {
+            " job_list shows where that job stands and job_handover gives its agent a note."
+        }
+        true => " job_list shows where that job stands.",
+        false => "",
     };
     format!(
         "{who} has changed the same files of this repository as you:\n{}\nThis is information, \
@@ -302,9 +320,9 @@ impl Orchestrator {
         }
         // Not to one that has ended: a note would start it again.
         let process = other.agent.as_ref().and_then(|agent| agent.process_id);
-        let Some(process) = process
-            .filter(|p| at_work(&other) && self.seats().iter().any(|seat| seat.process == *p))
-        else {
+        let Some(process) = process.filter(|p| {
+            at_work(&other) && self.seats().iter().any(|seat| seat.process == Some(*p))
+        }) else {
             return refused("no agent is at work on that job now");
         };
         {
@@ -329,8 +347,7 @@ impl Orchestrator {
             .map(|_| ())
     }
 
-    /// The running agents, each with the folder it works in as far as Podium
-    /// can tell.
+    /// The agents, each with the folder it works in as far as Podium can tell.
     fn seats(&self) -> Vec<Seat> {
         let jobs = self.jobs.list();
         let (running, hooks) = {
@@ -349,8 +366,8 @@ impl Orchestrator {
                 .collect();
             (running, Arc::clone(&inner.hooks))
         };
-        let neighbours = self.neighbours.lock().expect(LOCK_POISONED);
-        running
+        let mut neighbours = self.neighbours.lock().expect(LOCK_POISONED);
+        let mut seats: Vec<Seat> = running
             .into_iter()
             .map(|(process, start, asked, wsl)| {
                 // The worktree it made, else where it went by its hooks. One
@@ -360,7 +377,7 @@ impl Orchestrator {
                     .cloned()
                     .or_else(|| hooks.cwd(process).filter(|cwd| *cwd != start));
                 Seat {
-                    process,
+                    process: Some(process),
                     sure: found.is_some() || !asked,
                     folder: found.unwrap_or(start),
                     wsl,
@@ -370,36 +387,68 @@ impl Orchestrator {
                         .cloned(),
                 }
             })
-            .collect()
+            .collect();
+        for seat in seats.iter().filter(|seat| seat.sure) {
+            if let Some(job) = &seat.job {
+                let place = (seat.folder.clone(), seat.wsl);
+                neighbours.places.insert(job.id, place);
+            }
+        }
+        neighbours
+            .places
+            .retain(|id, _| jobs.iter().any(|job| job.id == *id && unmerged(job)));
+        for job in jobs.into_iter().filter(|j| j.state == JobState::Ready) {
+            if seats
+                .iter()
+                .any(|s| s.job.as_ref().is_some_and(|j| j.id == job.id))
+            {
+                continue;
+            }
+            if let Some((folder, wsl)) = neighbours.places.get(&job.id) {
+                if folder.is_dir() {
+                    seats.push(Seat {
+                        process: None,
+                        folder: folder.clone(),
+                        sure: true,
+                        wsl: *wsl,
+                        job: Some(job),
+                    });
+                }
+            }
+        }
+        seats
     }
 
-    /// One look: check the repositories where a turn ended, link the jobs that
-    /// overlap and return what to tell which agent. Runs git.
+    /// One look: check the repositories where a turn ended or the last check is
+    /// a while ago, link the jobs that overlap and return what to tell which
+    /// agent. Runs git.
     fn look(&self, watch: &mut Watch, now: Instant) -> Vec<(ProcessId, String)> {
         let seats = self.seats();
-        let working: HashSet<JobId> = seats
+        let jobs: HashMap<JobId, &Seat> = seats
             .iter()
-            .filter_map(|s| s.job.as_ref())
-            .filter(|job| at_work(job))
-            .map(|job| job.id)
+            .filter_map(|s| Some((s.job.as_ref().filter(|job| unmerged(job))?.id, s)))
             .collect();
         watch
             .links
-            .retain(|(a, b), _| working.contains(a) && working.contains(b));
+            .retain(|(a, b), _| jobs.contains_key(a) && jobs.contains_key(b));
+        let working = |seat: &Seat| seat.job.as_ref().is_some_and(at_work);
         let mut messages = Vec::new();
-        if working.len() < 2 {
+        if jobs.len() < 2 || !jobs.values().any(|seat| working(seat)) {
             watch.busy.clear();
         } else {
             let activity = self.output_activity();
             let busy = seats
                 .iter()
-                .map(|seat| seat.process)
+                .filter_map(|seat| seat.process)
                 .filter(|process| activity.get(process).is_some_and(is_busy))
                 .collect();
             let before = std::mem::replace(&mut watch.busy, busy);
             let ended: Vec<&Seat> = seats
                 .iter()
-                .filter(|s| before.contains(&s.process) && !watch.busy.contains(&s.process))
+                .filter(|s| {
+                    s.process
+                        .is_some_and(|p| before.contains(&p) && !watch.busy.contains(&p))
+                })
                 .collect();
             if !ended.is_empty() {
                 // A folder that was no repository may have become one.
@@ -408,6 +457,22 @@ impl Orchestrator {
             for seat in ended {
                 if let Some(checkout) = seat.checkout(&mut watch.checkouts) {
                     watch.due.insert(checkout.repo);
+                }
+            }
+            // How many jobs each repository has, and whether one is at work.
+            let mut repos: HashMap<PathBuf, (usize, bool)> = HashMap::new();
+            for seat in jobs.values() {
+                if let Some(checkout) = seat.checkout(&mut watch.checkouts) {
+                    let (count, any) = repos.entry(checkout.repo).or_default();
+                    *count += 1;
+                    *any |= working(seat);
+                }
+            }
+            for (repo, (count, any)) in repos {
+                let last = watch.checked.get(&repo);
+                if count >= 2 && any && last.is_none_or(|at| now.duration_since(*at) >= CHECK_EVERY)
+                {
+                    watch.due.insert(repo);
                 }
             }
             let ready: Vec<PathBuf> = watch
@@ -435,10 +500,11 @@ impl Orchestrator {
     }
 }
 
-/// Compare the jobs in `repo` two by two.
+/// Compare the jobs in `repo` two by two. Only an agent at work is told: a
+/// message would set one that has finished to work again.
 fn check(watch: &mut Watch, repo: &Path, seats: &[Seat]) -> Vec<(ProcessId, String)> {
     let changed = changes(seats, &mut watch.checkouts, |job, at| {
-        at == repo && at_work(job)
+        at == repo && unmerged(job)
     });
     watch.links.retain(|_, at| at != repo);
     let mut messages = Vec::new();
@@ -448,13 +514,18 @@ fn check(watch: &mut Watch, repo: &Path, seats: &[Seat]) -> Vec<(ProcessId, Stri
             if shared.is_empty() {
                 continue;
             }
-            let key = pair(job.id, other.id);
-            watch.links.insert(key, repo.to_path_buf());
-            let told = watch.told.entry(key).or_default();
-            if !shared.is_subset(told) {
-                messages.push((seat.process, message(job, other, &shared)));
-                messages.push((other_seat.process, message(other, job, &shared)));
-                told.extend(shared);
+            watch
+                .links
+                .insert(pair(job.id, other.id), repo.to_path_buf());
+            for (seat, to, about) in [(seat, job, other), (other_seat, other, job)] {
+                let Some(process) = seat.process.filter(|_| at_work(to)) else {
+                    continue;
+                };
+                let told = watch.told.entry((to.id, about.id)).or_default();
+                if !shared.is_subset(told) {
+                    messages.push((process, message(to, about, &shared)));
+                    told.extend(shared.iter().cloned());
+                }
             }
         }
     }
@@ -587,6 +658,10 @@ mod tests {
         /// The turn of `agent` ends, `after` seconds later.
         fn turn_ends(&mut self, agent: Agent, after: u64) -> Vec<(ProcessId, String)> {
             self.watch.busy.insert(agent.0);
+            self.look(after)
+        }
+
+        fn look(&mut self, after: u64) -> Vec<(ProcessId, String)> {
             self.now += Duration::from_secs(after);
             self.orch.look(&mut self.watch, self.now)
         }
@@ -651,10 +726,67 @@ mod tests {
         assert!(rig.turn_ends(a, 30).is_empty());
         assert_eq!(rig.linked(a), [b.1]);
 
-        // A finished job lets go at once, without a turn that ends.
+        // A finished job lets go once the user saw it, without a turn's end.
         rig.orch.job_finish(b.1, "Rounded").unwrap();
-        rig.orch.look(&mut rig.watch, rig.now);
+        rig.look(0);
+        assert_eq!(rig.linked(a), [b.1]);
+        rig.orch.job_seen(b.1).unwrap();
+        rig.look(0);
         assert!(rig.linked(a).is_empty() && rig.linked(b).is_empty());
+    }
+
+    #[test]
+    fn jobs_at_work_are_compared_every_minute_without_a_turn_that_ends() {
+        let mut rig = Rig::new();
+        let (left, right) = (rig.worktree("left"), rig.worktree("right"));
+        let (a, b) = (rig.agent("Left", &left), rig.agent("Right", &right));
+        assert!(rig.look(0).is_empty());
+        write(&left, "src/cart.txt", "a\n");
+        write(&right, "src/cart.txt", "b\n");
+        assert!(rig.look(59).is_empty());
+        assert!(rig.linked(a).is_empty());
+        assert_eq!(rig.look(1).len(), 2);
+        assert_eq!(rig.linked(a), [b.1]);
+    }
+
+    #[test]
+    fn a_result_that_waits_still_counts_and_its_agent_is_left_alone() {
+        let mut rig = Rig::new();
+        let (left, right) = (rig.worktree("left"), rig.worktree("right"));
+        let (a, b) = (rig.agent("Left", &left), rig.agent("Right", &right));
+        write(&right, "src/cart.txt", "b\n");
+        rig.look(0);
+        rig.orch.job_finish(b.1, "Done").unwrap();
+        write(&left, "src/cart.txt", "a\n");
+        let told = rig.turn_ends(a, 30);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].0, a.0);
+        assert!(!told[0].1.contains("job_handover"), "{told:?}");
+        assert_eq!((rig.linked(a), rig.linked(b)), (vec![b.1], vec![a.1]));
+
+        // Also once its agent is gone, for as long as the worktree is there.
+        rig.orch.inner.lock().unwrap().processes.remove(&b.0);
+        assert!(rig.turn_ends(a, 30).is_empty());
+        assert_eq!(rig.linked(a), [b.1]);
+        assert_eq!(rig.listed(a, b).unwrap(), ["src/cart.txt"]);
+        crate::worktree::remove(None, &rig.shop(), "right", true).unwrap();
+        rig.look(0);
+        assert!(rig.linked(a).is_empty());
+    }
+
+    #[test]
+    fn an_agent_that_ended_in_the_main_checkout_claims_nothing_there() {
+        let mut rig = Rig::new();
+        let (shop, tree) = (rig.shop(), rig.worktree("tree"));
+        let (a, b) = (rig.agent("Tree", &tree), rig.agent("Root", &shop));
+        write(&tree, "src/cart.txt", "a\n");
+        write(&shop, "src/cart.txt", "b\n");
+        assert_eq!(rig.look(0).len(), 2);
+        rig.orch.job_finish(b.1, "Done").unwrap();
+        rig.orch.inner.lock().unwrap().processes.remove(&b.0);
+        rig.turn_ends(a, 30);
+        assert!(rig.linked(a).is_empty());
+        assert_eq!(rig.listed(a, b), None);
     }
 
     #[test]

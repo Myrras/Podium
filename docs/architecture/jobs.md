@@ -197,10 +197,13 @@ message typed in normal mode is read as commands.
 `orchestrator/overlap.rs`: agents on jobs that changed the same file of one
 repository are told so once, and their jobs are linked. `watch_overlaps` looks
 every 2 s whether an agent's turn ended and then checks that repository, at most
-once per 30 s; an end in between is checked when the time is up. Git runs on a
-blocking thread and only reads.
+once per 30 s; an end in between is checked when the time is up. A repository with
+two or more jobs to compare, one of them at work, is checked every 60 s anyway:
+a job is often one long turn. Git runs on a blocking thread and only reads.
 
-- **Which jobs**: `working` or `needsYou`, with a running agent. Worktrees of one
+- **Which jobs**: `working` or `needsYou` with a running agent, and `ready`. A
+  `ready` one still counts after its agent ended when it worked in a linked
+  worktree that is still there (its place is in memory only). Worktrees of one
   repository count as one (`--git-common-dir`), and a file is its path in there.
 - **Which folder**: the worktree the agent made with `create_worktree`, else the
   folder its last `Stop` hook named, else where it started. One told to make a
@@ -211,12 +214,12 @@ blocking thread and only reads.
   other branch has.
 - **Same folder**: git cannot tell two agents in one checkout apart, on a job or
   not, and the hooks do not report edited files. So nothing is said about either.
-- **Told**: one message to both through `deliver`, again only when a file is
-  added. What was told is kept in memory, so once more after a restart. An agent
+- **Told**: one message to each agent at work through `deliver`, again only when a
+  file is added. One whose job is `ready` gets none: it would start working again. What was told is kept in memory, so once more after a restart. An agent
   on a colleague's job reads "another job", without the title or the tools; the
   title of a colleague's job is "A colleague's request", as in `job_list`.
-- **Gone**: the links are set anew on every check and drop at once when a job
-  finishes or its agent stops. They keep a job's place in the list
+- **Gone**: the links are set anew on every check and drop at once when a
+  job is `done` or the agent of one at work stops. They keep a job's place in the list
   (`JobStore::set_links`) and are cleared on load.
 
 `job_list` runs the same git commands when it is called. `job_handover` adds the
@@ -274,7 +277,11 @@ In this order, each step from the job as stored:
 3. **Autonomy**: where `spawn_agent` / `spawn_subagent` needs a proposal, ask
    `Start` or `Cancel`. Picking a project in a question is a yes in itself.
 4. **Start**: `spawn_agent` with the project's own settings, or `spawn_subagent`
-   for `office`. Then `job_set_agent`.
+   for `office`. Then `job_set_agent`. In a git repository the agent is told to
+   make its own worktree before its first code change when the setting *suggest
+   worktree* is on or another agent runs in that project; otherwise it works in
+   place. It never asks the user about one, unlike an agent they start. An agent
+   on a colleague's job gets no worktree instruction.
 
 An answer is a button's text or the name of an open project. That name comes from
 the repository's own `podium.yml`, so one like a button or like the router's own
