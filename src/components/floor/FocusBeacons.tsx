@@ -11,6 +11,7 @@ import { waypoints } from "../../lib/floor/waypoints";
 import { formatSince } from "../../lib/processStatus";
 import { readViewportText } from "../../lib/terminalRegistry";
 import { useProcessActivity } from "../../lib/useAgentActivity";
+import { focusFloorMap } from "../../lib/useKeepFocus";
 import { useNow } from "../../lib/useNow";
 import { type FloorState, useFloorStore } from "../../state/floorStore";
 import { useTodoStore } from "../../state/todoStore";
@@ -96,9 +97,11 @@ function BeaconMarker({
         type="button"
         className={styles.marker}
         aria-label={`${process.name}, ${WORD[state]}, off screen. Jump to desk`}
-        onClick={(e) =>
-          e.shiftKey ? openProcess(process.id) : jumpTo(project.id)
-        }
+        onClick={(e) => {
+          if (e.shiftKey) return openProcess(process.id);
+          focusFloorMap();
+          jumpTo(project.id);
+        }}
       >
         <span className={styles.arrow} aria-hidden />
         <Bot

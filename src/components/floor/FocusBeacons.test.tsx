@@ -95,6 +95,19 @@ describe("FocusBeacons", () => {
     expect(jumpTo).toHaveBeenCalledTimes(1);
   });
 
+  it("focuses the map on a jump, not on shift-click", () => {
+    render(
+      <>
+        <div data-floor-map tabIndex={-1} />
+        <FocusBeacons />
+      </>,
+    );
+    fireEvent.click(beacon(), { shiftKey: true });
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.click(beacon());
+    expect(document.activeElement).toHaveAttribute("data-floor-map");
+  });
+
   it("shows a card with details and the last output lines; x unfocuses", () => {
     readViewportText.mockReturnValue(
       "one\ntwo\n╭──╮\nRunning tests\nAll 12 passed\n╰──╯\n",

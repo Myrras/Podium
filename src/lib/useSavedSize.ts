@@ -49,12 +49,16 @@ export function useSavedSize(key: string | undefined) {
         el.style.height = `${saved.h}px`;
         el.dataset.sized = "";
       }
+      const inlineSize = () => `${el.style.width},${el.style.height}`;
+      let inline = inlineSize();
       // jsdom has no ResizeObserver.
       const ro =
         typeof ResizeObserver === "undefined"
           ? null
           : new ResizeObserver(() => {
-              // Content and window changes leave the inline size alone; a drag sets it.
+              // Only a drag changes the inline size; a CSS max-* clamp must not overwrite it.
+              if (inline === inlineSize()) return;
+              inline = inlineSize();
               if (!el.style.width && !el.style.height) return;
               el.dataset.sized = "";
               saveSize(key, { w: el.offsetWidth, h: el.offsetHeight });

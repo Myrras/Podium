@@ -145,7 +145,8 @@ buttons, so `FloorMap` never starts a pan on them.
   `scratchpad`), not for the lists; the terminal modal's card uses `terminal`
   and the Git board `board`. Leaving the key clears the inline size. CSS `resize: both`, and `useSavedSize`
   (`lib/useSavedSize.ts`) restores the size saved in localStorage
-  (`podium.size.<key>`) when it fits the window and saves each dragged size.
+  (`podium.size.<key>`) when it fits the window and saves each dragged size
+  (only when the inline size changed, so a CSS max-size clamp is not saved).
   An inline width or height marks a user size, so `Popover` sets its default
   width through `--popover-w`. No fullscreen in a popover: the scratchpad pane
   offers it only outside one. The Commands popover (`CommandsFixturePopover`) lists commands
@@ -182,7 +183,11 @@ covered.
 
 - No `keydown` listener on `window` or `document`. Esc "show all" is an
   `onKeyDown` on the map viewport and one on the header root; both do nothing
-  while a popover or the terminal modal is open.
+  while a popover or the terminal modal is open. So that Esc works after a
+  click, the header root is `tabIndex={-1}` (WebKit focuses that instead of the
+  clicked button), and a jump from an edge marker or beacon, which then
+  unmounts, focuses the map viewport (`focusFloorMap`; not in `jumpTo`, which
+  automatic refits also use).
 - A popover closes on Esc only while focus is inside it (it takes focus on open
   and gives it back to the anchor on Esc and ×, unless `onClose` focused
   something else; an outside mousedown leaves focus to the click). A `Modal`'s

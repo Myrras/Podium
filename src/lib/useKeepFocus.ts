@@ -67,6 +67,15 @@ export function returnFocus(
     (opener as HTMLElement | null)?.focus?.({ preventScroll: true });
 }
 
+function focusSelector(selector: string): void {
+  document.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
+}
+
+/** For a click whose own button goes away: the map's Esc handler keeps working. */
+export function focusFloorMap(): void {
+  focusSelector("[data-floor-map]");
+}
+
 /**
  * While `open`, remembers what had the focus and gives it back on close, or to
  * `fallback` (a selector) when that is gone. Declare it before an effect that
@@ -78,10 +87,7 @@ export function useReturnFocus(open: boolean, fallback: string): void {
     const opener = document.activeElement;
     return () => {
       returnFocus(opener, null);
-      if (document.activeElement === document.body)
-        document
-          .querySelector<HTMLElement>(fallback)
-          ?.focus({ preventScroll: true });
+      if (document.activeElement === document.body) focusSelector(fallback);
     };
   }, [open, fallback]);
 }

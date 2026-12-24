@@ -48,6 +48,17 @@ describe("FloorWaypoints", () => {
     expect(jumpTo).toHaveBeenCalledWith("p1");
   });
 
+  it("focuses the map on a jump, as the marker goes away", () => {
+    render(
+      <>
+        <div data-floor-map tabIndex={-1} />
+        <FloorWaypoints />
+      </>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Go to Alpha/ }));
+    expect(document.activeElement).toHaveAttribute("data-floor-map");
+  });
+
   it("moves markers on a pan without re-rendering, animating only jumps", () => {
     const commits = vi.fn();
     render(

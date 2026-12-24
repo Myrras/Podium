@@ -29,7 +29,8 @@ export function FloorHeader() {
   const addProject = () => void openProjectDialog();
 
   return (
-    <header className={styles.header} onKeyDown={onKeyDown}>
+    // Focusable: WebKit gives a clicked button's focus to this, so Esc works.
+    <header className={styles.header} tabIndex={-1} onKeyDown={onKeyDown}>
       <div ref={scrollEdges} className={styles.chips}>
         {rooms.length === 0 ? (
           <span className={styles.empty}>

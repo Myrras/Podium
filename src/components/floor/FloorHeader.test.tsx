@@ -105,6 +105,13 @@ describe("FloorHeader", () => {
     expect(jumpTo).not.toHaveBeenCalled();
   });
 
+  it("can hold the focus, so Esc works after a click in WebKit", () => {
+    render(<FloorHeader />);
+    const header = screen.getByRole("banner");
+    header.focus();
+    expect(document.activeElement).toBe(header);
+  });
+
   it("marks the chip row edges that can scroll", () => {
     const { container } = render(<FloorHeader />);
     const row = container.querySelector("header > div") as HTMLElement;

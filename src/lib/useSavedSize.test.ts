@@ -1,5 +1,5 @@
 import { renderHook } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loadSize, useSavedSize } from "./useSavedSize";
 
@@ -23,6 +23,39 @@ describe("loadSize", () => {
 });
 
 describe("useSavedSize", () => {
+  it("saves a dragged size, not a clamped one", () => {
+    let resize = () => {};
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(cb: () => void) {
+          resize = cb;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    localStorage.setItem("podium.size.k", '{"w":300,"h":200}');
+    const { result } = renderHook(() => useSavedSize("k"));
+    const el = document.createElement("div");
+    let offset = { w: 250, h: 150 };
+    Object.defineProperties(el, {
+      offsetWidth: { get: () => offset.w },
+      offsetHeight: { get: () => offset.h },
+    });
+    result.current(el);
+    resize();
+    expect(loadSize("k")).toEqual({ w: 300, h: 200 });
+    el.style.width = "320px";
+    offset = { w: 320, h: 200 };
+    resize();
+    expect(loadSize("k")).toEqual({ w: 320, h: 200 });
+    offset = { w: 250, h: 150 };
+    resize();
+    expect(loadSize("k")).toEqual({ w: 320, h: 200 });
+    vi.unstubAllGlobals();
+  });
+
   it("cleanup clears the inline size", () => {
     localStorage.setItem("podium.size.k", '{"w":300,"h":200}');
     const { result } = renderHook(() => useSavedSize("k"));
