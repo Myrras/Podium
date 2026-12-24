@@ -177,16 +177,14 @@ describe("CloseWarningModal", () => {
 
     expect(
       screen.getByText(
-        "Closing Podium will stop the assistant's 2 sub-agents. Their work will be interrupted.",
+        "Closing Podium will stop the assistant's 2 helpers. Their work will be interrupted.",
       ),
     ).toBeInTheDocument();
     expect(screen.getByText("Ticket check")).toBeInTheDocument();
     expect(
-      screen.getByText("Assistant · lookup sub-agent"),
+      screen.getByText("Assistant · read-only helper"),
     ).toBeInTheDocument();
-    expect(
-      screen.getByText("Assistant · full sub-agent · queued"),
-    ).toBeInTheDocument();
+    expect(screen.getByText("Assistant · helper · queued")).toBeInTheDocument();
     expect(screen.queryByText("Old lookup")).not.toBeInTheDocument();
   });
 

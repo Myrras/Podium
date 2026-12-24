@@ -153,6 +153,10 @@ desktop app); its `installCommand` is the config Podium adds.
 | `assistant_subagent_stop` | `{ id }` (process id; ungated user stop, queued = cancelled; the assistant is told) | –   |
 | `assistant_memory_get`  | –                                           | `string`          |
 | `assistant_memory_set`  | `{ content }` (blank clears)                | –                 |
+| `rules_list`            | –                                           | `Rules` (`{ rules: Rule[], problem? }`) |
+| `rule_add`              | `{ text, project? }`                        | `Rules`           |
+| `rule_put`              | `{ rule, at }` (change, or bring a removed one back at `at`) | `Rules` |
+| `rule_remove`           | `{ id }`                                    | `Rules`           |
 | `assistant_autonomy_get` | –                                          | `AutonomyMode`    |
 | `assistant_autonomy_set` | `{ mode }`                                 | `AutonomyMode`    |
 | `assistant_enabled_get` | –                                           | `boolean`         |

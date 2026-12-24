@@ -222,7 +222,7 @@ describe("ProcessRow status pill", () => {
     render(<ProcessRow process={running(agent)} />);
     expect(screen.getByText("Working")).toBeInTheDocument();
     expect(screen.getByText("3m")).toBeInTheDocument();
-    expect(screen.getByTitle("2 sub-agents running")).toBeInTheDocument();
+    expect(screen.getByTitle("2 helpers running")).toBeInTheDocument();
   });
 
   it("shows 'Needs you' for a terminal waiting on input", () => {

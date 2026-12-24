@@ -1358,14 +1358,15 @@ impl PodiumTools {
     }
 
     #[tool(
-        description = "Replace the personal assistant's long-term memory (`assistant-memory.md`), which is injected into its system prompt at the start of every conversation. Pass the full new text — it replaces what is stored — and keep it short: preferences, project knowledge and recurring work, not a transcript. Only the assistant may call this."
+        description = "Replace the personal assistant's long-term memory (the user's rules), which is injected into its system prompt at the start of every conversation. Pass the full new text, one note per line — it replaces what is stored, except rules the user added or changed, which stay — and keep it short: preferences, project knowledge and recurring work, not a transcript. Only the assistant may call this."
     )]
     pub async fn update_assistant_memory(
         &self,
         Parameters(p): Parameters<UpdateAssistantMemoryParams>,
     ) -> Result<CallToolResult, McpError> {
         self.orchestrator
-            .set_assistant_memory(&p.content)
+            .rules()
+            .replace_memory(&p.content, false)
             .map_err(core_error)?;
         Ok(text_result(
             "Memory saved. It is in your prompt from the next conversation on.".to_string(),

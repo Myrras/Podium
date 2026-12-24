@@ -146,7 +146,7 @@ describe("App", () => {
   it("shows the add-project affordances while the workspace is empty", () => {
     render(<App />);
 
-    expect(screen.getByText("Add Project…")).toBeInTheDocument();
+    expect(screen.getByText("Open a folder…")).toBeInTheDocument();
     expect(screen.getByText("Add project…")).toBeInTheDocument();
   });
 
@@ -284,7 +284,7 @@ describe("App — assistant sub-agents", () => {
     render(<App />);
 
     expect(
-      await screen.findByText("Assistant sub-agent · full"),
+      await screen.findByText("Assistant helper · full"),
     ).toBeInTheDocument();
     expect(screen.queryByText("Welcome to Podium")).toBeNull();
   });

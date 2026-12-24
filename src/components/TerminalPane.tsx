@@ -191,7 +191,8 @@ export function TerminalPane({
         )}
         {subagent && (
           <span className={styles.subagentKind}>
-            Assistant sub-agent · {subagent.kind}
+            Assistant helper ·{" "}
+            {subagent.kind === "lookup" ? "read-only" : subagent.kind}
           </span>
         )}
         {subagentLive && (
@@ -200,7 +201,7 @@ export function TerminalPane({
               type="button"
               className={styles.headerBtn}
               aria-label={`Stop ${process.name}`}
-              title="Stop this sub-agent"
+              title="Stop this helper"
               onClick={() => void stopSubagent(process.id)}
             >
               <StopIcon />

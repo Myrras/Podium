@@ -3,9 +3,10 @@
 import { useState } from "react";
 
 import type { JobSummary } from "../../ipc/jobs";
-import { groupJobs, jobAgentKeys } from "../../lib/jobs";
+import { EXAMPLE_REQUESTS, groupJobs, jobAgentKeys } from "../../lib/jobs";
 import { useAssistantStore } from "../../state/assistantStore";
 import { useJobStore } from "../../state/jobStore";
+import { useProjectStore } from "../../state/projectStore";
 import { CaretIcon } from "../icons";
 import { ResponsesSection } from "../ResponsesSection";
 import { JobCard } from "./JobCard";
@@ -22,6 +23,7 @@ export function JobList({
   const jobs = useJobStore((s) => s.jobs);
   const order = useJobStore((s) => s.order);
   const responses = useAssistantStore((s) => s.responses);
+  const hasProject = useProjectStore((s) => s.projects.length > 0);
   const [doneOpen, setDoneOpen] = useState<boolean>();
   const [limit, setLimit] = useState(DONE_PAGE);
   // Opening a result moves it to Done: it must still be there on the way back.
@@ -53,10 +55,24 @@ export function JobList({
   );
 
   if (order.length === 0 && !hasResponses) {
+    // Without a project the welcome screen says where to start.
+    if (!hasProject) return <p className={styles.empty}>Nothing on the go.</p>;
     return (
-      <p className={styles.empty}>
-        Nothing on the go. Type what needs doing, like “fix the failing test”.
-      </p>
+      <div className={styles.empty}>
+        <p>Say what needs doing and an agent picks it up. For example:</p>
+        <ul className={styles.examples}>
+          {EXAMPLE_REQUESTS.map((example) => (
+            <li key={example}>
+              <button
+                type="button"
+                onClick={() => useAssistantStore.getState().setDraft(example)}
+              >
+                {example}
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
     );
   }
 

@@ -4,6 +4,7 @@
  */
 
 import {
+  Fragment,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -19,6 +20,7 @@ import { useJobStore } from "../../state/jobStore";
 import { useProcessStore } from "../../state/processStore";
 import { CloseIcon, SendIcon } from "../icons";
 import { Markdown } from "../Markdown";
+import { RuleOffer } from "../RulesSection";
 import { TerminalPane } from "../TerminalPane";
 import { JobQuestion, QuestionAnnouncer } from "./JobQuestion";
 import { JobStatePill } from "./JobStatePill";
@@ -251,10 +253,13 @@ function Entries({ job, thread }: { job: JobSummary; thread: ThreadEntry[] }) {
   return thread
     .filter((e) => e !== asked)
     .map((e) => (
-      <div key={e.id} className={styles.entry} data-from={e.from}>
-        <span className={styles.from}>{names[e.from]}</span>
-        <Markdown>{e.text}</Markdown>
-      </div>
+      <Fragment key={e.id}>
+        <div className={styles.entry} data-from={e.from}>
+          <span className={styles.from}>{names[e.from]}</span>
+          <Markdown>{e.text}</Markdown>
+        </div>
+        <RuleOffer entry={e} project={job.project} />
+      </Fragment>
     ));
 }
 

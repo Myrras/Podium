@@ -319,7 +319,7 @@ fn id(raw: &str) -> Option<String> {
 /// text only: `reason` is one of the `FAIL_*` strings, never CLI output.
 pub fn not_working_text(polling: &AssistantPolling, reason: &str) -> String {
     format!(
-        "[Podium] The routine check of {} is not working: {FAILURES_BEFORE_NOTICE} sweeps in a \
+        "[Podium] The routine check of {} is not working: {FAILURES_BEFORE_NOTICE} checks in a \
          row failed ({reason}), so nothing is being checked. Tell the user once, following \
          your Responses rules; they can check that the claude CLI is installed and logged in \
          and that the Slack/Teams MCP servers work. Podium says nothing more about it until a \

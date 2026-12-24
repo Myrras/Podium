@@ -169,6 +169,9 @@ pub struct ThreadEntry {
     pub at: DateTime<Utc>,
     pub from: ThreadFrom,
     pub text: String,
+    /// An answer the user clicked: the words are the asker's, not theirs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub picked: bool,
 }
 
 /// A job without its thread: what the list and `jobs:changed` carry.
@@ -649,7 +652,7 @@ impl JobStore {
         answer: &str,
         waiting: bool,
     ) -> CoreResult<Updated> {
-        let entry = new_entry(ThreadFrom::You, answer)?;
+        let mut entry = new_entry(ThreadFrom::You, answer)?;
         let mut decided = None;
         let updated = self.update(id, |job| {
             let open = job.summary.question.as_ref();
@@ -658,8 +661,8 @@ impl JobStore {
                     "this question is no longer open".to_string(),
                 ));
             }
-            let button = job.dispatch.asked == Some(Asked::Resume)
-                && open.is_some_and(|q| q.options.iter().any(|o| o == answer));
+            entry.picked = open.is_some_and(|q| q.options.iter().any(|o| o == answer));
+            let button = entry.picked && job.dispatch.asked == Some(Asked::Resume);
             // Without an agent, or with a question of Podium's own, there is
             // no question the agent knows.
             if let (Some(asked), Some(_), None) = (open, &job.summary.agent, &job.dispatch.asked) {
@@ -1539,6 +1542,7 @@ fn new_entry(from: ThreadFrom, text: &str) -> CoreResult<ThreadEntry> {
         at: Utc::now(),
         from,
         text,
+        picked: false,
     })
 }
 

@@ -251,7 +251,7 @@ export function Desk({
         {!terminal && (
           <Row
             n={act.subagents}
-            title={`${act.subagents} ${act.subagents === 1 ? "sub-agent" : "sub-agents"}`}
+            title={`${act.subagents} ${act.subagents === 1 ? "helper" : "helpers"}`}
             className={styles.minis}
             dim={!working}
             item={(i) => (

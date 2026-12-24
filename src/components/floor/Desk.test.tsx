@@ -207,7 +207,7 @@ describe("Desk", () => {
       "title",
       "harbor-api, working 4m",
     );
-    expect(a.getByTitle("3 sub-agents")).toBeTruthy();
+    expect(a.getByTitle("3 helpers")).toBeTruthy();
     expect(a.getByTitle("1 background shell")).toBeTruthy();
     a.unmount();
     const t = render(

@@ -109,7 +109,7 @@ describe("TerminalPane header actions", () => {
     };
     render(<TerminalPane process={proc} />);
 
-    expect(screen.getByText("Assistant sub-agent · full")).toBeVisible();
+    expect(screen.getByText("Assistant helper · full")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Stop Repo sweep" }));
     expect(invoke).toHaveBeenCalledWith("assistant_subagent_stop", {
       id: "sub-1",
@@ -129,7 +129,7 @@ describe("TerminalPane header actions", () => {
     };
     render(<TerminalPane process={proc} />);
 
-    expect(screen.getByText("Assistant sub-agent · lookup")).toBeVisible();
+    expect(screen.getByText("Assistant helper · read-only")).toBeVisible();
     expect(
       screen.queryByRole("button", { name: "Stop Repo sweep" }),
     ).toBeNull();

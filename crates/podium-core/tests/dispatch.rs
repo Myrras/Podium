@@ -9,8 +9,8 @@ use std::time::Duration;
 use podium_core::agent::{AdapterRegistry, AgentAdapter, AgentLaunchCtx, LaunchPlan};
 use podium_core::platform::WslBackend;
 use podium_core::{
-    AssistantConfig, Attachment, AutonomyMode, CoreResult, Job, JobId, JobOrigin, JobState,
-    McpConnectInfo, Orchestrator, ProjectId, SubagentConfig, SubagentKind, ThreadFrom,
+    AssistantConfig, Attachment, AutonomyMode, CoreResult, Job, JobId, JobOrigin, JobProject,
+    JobState, McpConnectInfo, Orchestrator, ProjectId, SubagentConfig, SubagentKind, ThreadFrom,
 };
 
 /// Records what each agent was started with.
@@ -247,8 +247,8 @@ async fn a_known_project_gets_its_agent_without_the_model() {
     let launches = s.launches();
     assert_eq!(launches.len(), 1);
     let rest = launches[0].0.strip_prefix(text).expect("the exact words");
-    // No router picked the lines that apply, so it gets them all.
-    assert!(rest.contains("\n# Work\n- Never  push on Fridays\t \n- Sam prefers"));
+    // No router picked the rules that apply, so it gets them all.
+    assert!(rest.contains("\n- Work: Never  push on Fridays\n- Work: Sam prefers"));
     assert!(s.asked().is_empty());
 
     // Sent to an agent that is there: no second one.
@@ -262,7 +262,7 @@ async fn a_known_project_gets_its_agent_without_the_model() {
 async fn the_router_picks_a_project_a_title_and_the_rules() {
     let s = setup(4).await;
     s.router_answers(
-        r#"{"project":"Planning","kind":"full","title":"Fix drag and drop","rules":[2]}"#,
+        r#"{"project":"Planning","kind":"full","title":"Fix drag and drop","rules":[1]}"#,
     );
     let id = s.create("Shifts jump back when I drag them", None).await;
     let job = s.started(id).await;
@@ -271,13 +271,13 @@ async fn the_router_picks_a_project_a_title_and_the_rules() {
     assert_eq!(job.summary.agent.unwrap().name, "Fix drag and drop");
     let prompt = &s.launches()[0].0;
     assert!(prompt.starts_with("Shifts jump back when I drag them\n"));
-    assert!(prompt.contains("\n- Never  push on Fridays\t \n"));
+    assert!(prompt.contains("\n- Work: Never  push on Fridays\n"));
     assert!(!prompt.contains("Sam prefers"));
     let asked = s.asked();
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0]["request"], "Shifts jump back when I drag them");
     assert_eq!(asked[0]["projects"][0]["name"], "webshop");
-    assert_eq!(asked[0]["memory"][1], "2: - Never  push on Fridays\t ");
+    assert_eq!(asked[0]["memory"][0], "1: Work: Never  push on Fridays");
     s.stop().await;
 }
 
@@ -309,7 +309,10 @@ async fn an_unsure_router_asks_and_the_answer_decides() {
     let id = s.create("The login is broken", None).await;
     assert_eq!(s.question(id).await.1, ["planning", "No project"]);
     s.answer(id, "planning").await;
-    assert_eq!(project(&s.started(id).await), "planning");
+    let job = s.started(id).await;
+    assert_eq!(project(&job), "planning");
+    // A clicked answer is marked: its words are not the user's own.
+    assert!(job.thread.iter().any(|e| e.picked && e.text == "planning"));
     // The router had its say about the rules: none.
     assert!(!s.launches()[0].0.contains("Never  push"));
 
@@ -317,7 +320,9 @@ async fn an_unsure_router_asks_and_the_answer_decides() {
     let id = s.create("The login is broken", None).await;
     s.question(id).await;
     s.answer(id, " WebShop ").await;
-    assert_eq!(project(&s.started(id).await), "webshop");
+    let job = s.started(id).await;
+    assert_eq!(project(&job), "webshop");
+    assert!(job.thread.iter().all(|e| !e.picked), "typed");
 
     // No project, of the kind the router saw in it.
     let id = s.create("The login is broken", None).await;
@@ -480,7 +485,7 @@ async fn an_untrusted_colleague_reaches_nothing_until_the_user_says_so() {
 #[cfg_attr(windows, ignore = "the fake CLIs are POSIX shell")]
 async fn an_answer_after_a_restart_still_starts_one_agent() {
     let mut s = setup(4).await;
-    s.router_answers(r#"{"project":"unsure","candidates":["planning"],"rules":[2]}"#);
+    s.router_answers(r#"{"project":"unsure","candidates":["planning"],"rules":[1]}"#);
     let image = Attachment::Image {
         name: "../../screenshot.png".to_string(),
         media_type: "image/png".to_string(),
@@ -505,7 +510,7 @@ async fn an_answer_after_a_restart_still_starts_one_agent() {
     assert_eq!(project(&s.started(id).await), "planning");
     let prompt = s.launches()[0].0.clone();
     assert!(prompt.starts_with("The login is broken\n"));
-    assert!(prompt.contains("\n- Never  push on Fridays\t \n"));
+    assert!(prompt.contains("\n- Work: Never  push on Fridays\n"));
 
     let file = s.path("job-files").join(id.to_string()).join("1.png");
     assert!(prompt.contains(&format!("\n{}\n", file.display())));
@@ -578,5 +583,162 @@ async fn a_message_while_the_router_is_busy_is_not_lost_and_starts_no_second_age
     assert_eq!(launches.len(), 2);
     assert!(launches[1].0.contains("\nIn both themes\n"));
     assert_eq!(s.asked().len(), 2, "routed again with the new message");
+    s.stop().await;
+}
+
+/// A rule of the user's for the open project `name`.
+fn rule_for(s: &Setup, name: &str, text: &str) {
+    let open = s.orch.list_projects();
+    let info = open.iter().find(|p| p.name == name).unwrap();
+    let project = JobProject {
+        id: None,
+        root: info.root.to_string_lossy().into_owned(),
+        name: name.to_string(),
+    };
+    s.orch.rules().add(text, Some(project)).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "the fake CLIs are POSIX shell")]
+async fn an_agent_gets_the_rules_that_are_on_and_count_for_its_project() {
+    let s = setup(4).await;
+    rule_for(&s, "webshop", "Test the checkout");
+    rule_for(&s, "planning", "Use the demo roster");
+    let mut off = s.orch.rules().list().rules[1].clone();
+    off.on = false;
+    s.orch.rules().put(off, 1).unwrap();
+
+    let id = s.create("Fix the footer", Some(s.webshop)).await;
+    s.started(id).await;
+    let prompt = &s.launches()[0].0;
+    assert!(prompt.contains("\n- Test the checkout\n"), "{prompt}");
+    assert!(prompt.contains("Never  push"));
+    assert!(!prompt.contains("demo roster") && !prompt.contains("Sam prefers"));
+
+    // For no project: only what counts everywhere, and the router is offered
+    // nothing else either.
+    s.router_answers(r#"{"project":"office","kind":"full","rules":[1,2,3]}"#);
+    let id = s.create("Write Sam a message", None).await;
+    s.started(id).await;
+    let memory = s.asked()[0]["memory"].clone();
+    assert_eq!(
+        memory,
+        serde_json::json!(["1: Work: Never  push on Fridays"])
+    );
+    let prompt = &s.launches()[1].0;
+    assert!(!prompt.contains("checkout") && !prompt.contains("demo roster"));
+
+    // One switched off after the router picked it, before the agent started.
+    s.orch
+        .set_assistant_autonomy(AutonomyMode::ProposeAll)
+        .await
+        .unwrap();
+    s.router_answers(r#"{"project":"webshop","rules":[1]}"#);
+    let id = s.create("Fix the header", None).await;
+    s.question(id).await;
+    let mut off = s.orch.rules().list().rules[0].clone();
+    off.on = false;
+    s.orch.rules().put(off, 0).unwrap();
+    s.answer(id, "Start").await;
+    s.started(id).await;
+    let prompt = &s.launches()[2].0;
+    assert!(prompt.contains("checkout") && !prompt.contains("Never  push"));
+    s.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "the fake CLIs are POSIX shell")]
+async fn a_job_still_runs_with_the_assistant_off() {
+    let s = setup(4).await;
+    s.orch.set_assistant_enabled(false).await.unwrap();
+    let id = s.create("Fix the footer", Some(s.webshop)).await;
+    assert_eq!(s.started(id).await.summary.state, JobState::Working);
+    s.router_answers(r#"{"project":"office","kind":"full"}"#);
+    let id = s.create("Write Sam a message", None).await;
+    s.started(id).await;
+    s.stop().await;
+}
+
+/// Rules of 1000 bytes each, on everywhere: nine or more do not all fit.
+fn big_rules(s: &Setup, count: usize) {
+    for i in 0..count {
+        let text = format!("Big{i:02} {}", "x".repeat(994));
+        s.orch.rules().add(&text, None).unwrap();
+    }
+}
+
+fn notices(job: &Job) -> Vec<&str> {
+    let podium = job.thread.iter().filter(|e| e.from == ThreadFrom::Podium);
+    podium
+        .map(|e| e.text.as_str())
+        .filter(|text| text.contains("did not fit"))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "the fake CLIs are POSIX shell")]
+async fn rules_that_do_not_fit_are_picked_from_also_for_a_known_project() {
+    let s = setup(4).await;
+    // Below the limit: no call.
+    big_rules(&s, 7);
+    rule_for(&s, "webshop", "Test the checkout");
+    let id = s.create("Fix the footer", Some(s.webshop)).await;
+    s.started(id).await;
+    assert!(s.asked().is_empty());
+
+    big_rules(&s, 3);
+    // Held back until the status line was seen.
+    let go = s.path("go");
+    s.router_answers(
+        r#"{"project":"planning","kind":"lookup","title":"Something else","rules":[4,1]}"#,
+    );
+    s.router(&format!(
+        "while [ ! -e '{}' ]; do sleep 0.05; done\ncat '{}'",
+        go.display(),
+        s.path("router-answer").display()
+    ));
+    let id = s.create("Fix the header", Some(s.webshop)).await;
+    s.until(id, "not picking", |job| {
+        job.summary.status_line == "Choosing the rules…"
+    })
+    .await;
+    std::fs::write(&go, "").unwrap();
+    let job = s.started(id).await;
+    // Only the rules of its answer count.
+    assert_eq!(project(&job), "webshop");
+    assert_eq!(job.summary.title, "Fix the header");
+    let (prompt, kind) = s.launches()[1].clone();
+    assert_eq!(kind, None);
+    // The project's first, then the picked ones in the list's order.
+    assert!(
+        prompt.contains("\n- Test the checkout\n- Work: Never  push on Fridays\n- Big01 x"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("Sam prefers") && !prompt.contains("Big00"));
+    assert!(notices(&job).is_empty());
+    s.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "the fake CLIs are POSIX shell")]
+async fn a_job_starts_with_what_fits_and_says_what_was_left_out() {
+    let s = setup(4).await;
+    big_rules(&s, 10);
+    rule_for(&s, "webshop", "Test the checkout");
+    s.router("exit 1");
+    let id = s.create("Fix the footer", Some(s.webshop)).await;
+    let job = s.started(id).await;
+    assert_eq!(job.summary.question, None);
+    assert!(!s.asked().is_empty());
+    let prompt = &s.launches()[0].0;
+    assert!(prompt.contains("\n- Test the checkout\n- Work: Never  push"));
+    assert!(prompt.contains("Big07") && !prompt.contains("Big08"));
+    assert_eq!(
+        notices(&job),
+        [
+            "2 rules did not fit and were left out. Turn off the ones you don't need under \
+          Settings → Assistant → Rules."
+        ]
+    );
     s.stop().await;
 }

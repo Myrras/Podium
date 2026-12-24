@@ -610,13 +610,20 @@ impl Orchestrator {
         }
     }
 
-    /// What the assistant remembers across conversations (`assistant-memory.md`).
+    /// The user's rules (Settings → Assistant).
+    pub fn rules(&self) -> &crate::rules::RuleStore {
+        self.assistant.store().rules()
+    }
+
+    /// What the assistant remembers across conversations: the rules that are
+    /// on everywhere, one per line.
     pub fn assistant_memory(&self) -> String {
         self.assistant.store().memory()
     }
 
-    /// Replace that memory; an empty `content` clears it. The running session
-    /// keeps the prompt it started with — the new text lands on its next spawn.
+    /// The user's replacement of that memory; an empty `content` clears it.
+    /// The running session keeps the prompt it started with — the new text
+    /// lands on its next spawn.
     pub fn set_assistant_memory(&self, content: &str) -> CoreResult<()> {
         self.assistant.store().set_memory(content)
     }
@@ -884,16 +891,14 @@ impl Orchestrator {
         };
         let scope = scope.ok_or_else(|| {
             CoreError::InvalidInput(
-                "the assistant workspace is not set up, so a sub-agent has nowhere to run"
-                    .to_string(),
+                "the assistant workspace is not set up, so a helper has nowhere to run".to_string(),
             )
         })?;
         // Its result can only come back over MCP: without the server, a
         // sub-agent would work and then have no way to say so.
         if self.mcp.lock().expect(LOCK_POISONED).is_none() {
             return Err(CoreError::InvalidInput(
-                "Podium's MCP server is not running, so a sub-agent could not report back"
-                    .to_string(),
+                "Podium's MCP server is not running, so a helper could not report back".to_string(),
             ));
         }
         self.ensure_subagent_driver();
@@ -5414,7 +5419,7 @@ fn do_start(
     // stopped (see `subagent_unstarted`).
     if guard.subagents.get(&id).is_some_and(|r| r.phase.is_ended()) {
         return Err(CoreError::InvalidInput(
-            "this sub-agent has already ended".to_string(),
+            "this helper has already ended".to_string(),
         ));
     }
     let hooks = Arc::clone(&guard.hooks);
