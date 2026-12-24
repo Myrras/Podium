@@ -124,6 +124,10 @@ export function acquireTerminal(
   return terminal;
 }
 
+export function hasTerminal(processId: ProcessId): boolean {
+  return entries.has(processId);
+}
+
 /**
  * The plain text currently on screen (the visible viewport, trailing
  * whitespace trimmed) for a process, or `null` when it has no live terminal.

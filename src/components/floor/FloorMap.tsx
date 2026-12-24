@@ -60,12 +60,20 @@ export function FloorMap() {
       e.preventDefault();
       const { camera, setCamera } = useFloorStore.getState();
       const box = el.getBoundingClientRect();
+      const unit =
+        e.deltaMode === WheelEvent.DOM_DELTA_LINE
+          ? 16 // px per line
+          : e.deltaMode === WheelEvent.DOM_DELTA_PAGE
+            ? box.height
+            : 1;
+      // A mouse notch is ~100px against a pinch's 1-10: capped to one modest step.
+      const delta = Math.max(-20, Math.min(20, e.deltaY * unit));
       setCamera(
         zoomAt(
           camera,
           e.clientX - box.left,
           e.clientY - box.top,
-          Math.exp(-e.deltaY * 0.01),
+          Math.exp(-delta * 0.01),
         ),
       );
     };

@@ -7,6 +7,9 @@
 
 import type { ITheme } from "@xterm/xterm";
 
+import { useSettingsStore } from "../state/settingsStore";
+import type { TerminalOptions } from "./terminalRegistry";
+
 /** Glass themes use a transparent `--term-bg`, which xterm only honours with `allowTransparency`. */
 export function isGlassTheme(): boolean {
   return (document.documentElement.dataset.theme ?? "").startsWith("glass");
@@ -45,4 +48,13 @@ export function readTerminalFontFamily(): string {
     .getPropertyValue("--font-mono")
     .trim();
   return value || "monospace";
+}
+
+/** What a registry terminal is created with (`acquireTerminal`). */
+export function readTerminalOptions(): TerminalOptions {
+  return {
+    fontSize: useSettingsStore.getState().terminal.fontSize,
+    fontFamily: readTerminalFontFamily(),
+    theme: readTerminalTheme(),
+  };
 }

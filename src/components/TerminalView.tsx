@@ -18,11 +18,7 @@ import {
   attachToElement,
   fitTerminal,
 } from "../lib/terminalRegistry";
-import {
-  readTerminalFontFamily,
-  readTerminalTheme,
-} from "../lib/terminalTheme";
-import { useSettingsStore } from "../state/settingsStore";
+import { readTerminalOptions } from "../lib/terminalTheme";
 import styles from "./TerminalView.module.css";
 
 export function TerminalView({ processId }: { processId: ProcessId }) {
@@ -31,11 +27,7 @@ export function TerminalView({ processId }: { processId: ProcessId }) {
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
-    const terminal = acquireTerminal(processId, {
-      fontSize: useSettingsStore.getState().terminal.fontSize,
-      fontFamily: readTerminalFontFamily(),
-      theme: readTerminalTheme(),
-    });
+    const terminal = acquireTerminal(processId, readTerminalOptions());
     attachToElement(processId, host);
     // Defer the first fit to the next frame: running it synchronously here
     // measures the host before the just-mounted pane's flex layout is final

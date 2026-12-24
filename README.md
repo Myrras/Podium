@@ -98,7 +98,7 @@ Settings > General > Appearance > View.
   terminal's state. Stop is an icon at the far left and asks first; **×** closes
   the agent or terminal (stops and removes it) and asks first; Shift + click skips the
   question. Click beside the modal to hide it and keep the process running (services
-  only hide). Click the agent's name to rename it; **Resume** is in the header, and
+  only hide). Click an agent's or terminal's name to rename it (a service's name comes from `podium.yml`); **Resume** is in the header, and
   **Next: _name_** steps through waiting agents. There are no answer buttons: type the answer.
 - **Nameplate.** **+** starts an agent: with the assistant on and its panel open
   it adds the project as assistant context (one project at a time), otherwise (or with Cmd/Ctrl held) it opens the New

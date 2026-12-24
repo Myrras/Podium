@@ -29,8 +29,9 @@
  * Prompt detection is a frontend heuristic (see `detectInputPrompt`): neither
  * coding-agent CLIs nor ordinary commands emit structured PTY events, so it
  * reads what is drawn on the terminal. Unlike "working", it only covers
- * processes whose terminal has been opened at least once (otherwise there is
- * no screen to read).
+ * processes with a registry terminal (otherwise there is no screen to read):
+ * opened at least once, or a running terminal or non-reporting agent while
+ * Floor mode is mounted (`Floor.tsx`).
  */
 
 import { create } from "zustand";

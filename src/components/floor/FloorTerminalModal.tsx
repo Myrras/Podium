@@ -141,7 +141,8 @@ export function FloorTerminalModal() {
               </IconButton>
             </>
           }
-          onRename={subagent ? undefined : rename}
+          // A service's name is owned by podium.yml.
+          onRename={closing ? rename : undefined}
           hideActions={!subagent}
         />
         {confirm && (

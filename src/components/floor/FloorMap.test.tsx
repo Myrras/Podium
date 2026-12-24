@@ -88,7 +88,7 @@ describe("FloorMap", () => {
     expect(useFloorStore.getState().camera).toEqual({ x: 0, y: 0, z: 1 });
 
     const e = new WheelEvent("wheel", {
-      deltaY: -100,
+      deltaY: -20,
       clientX: 100,
       clientY: 50,
       ctrlKey: true,
@@ -97,10 +97,27 @@ describe("FloorMap", () => {
     act(() => void map().dispatchEvent(e));
     expect(e.defaultPrevented).toBe(true);
     const { camera, focus } = useFloorStore.getState();
-    expect(camera.z).toBe(2); // e^1 clamped to ZOOM_MAX
-    expect(camera.x).toBe(-100); // the point under the cursor stays put
-    expect(camera.y).toBe(-50);
+    const z = Math.exp(0.2);
+    expect(camera.z).toBeCloseTo(z);
+    expect(camera.x).toBeCloseTo(100 - 100 * z); // the point under the cursor stays put
+    expect(camera.y).toBeCloseTo(50 - 50 * z);
     expect(focus).toBeNull();
+  });
+
+  it("caps a mouse notch to one step and leaves pinch deltas as they are", () => {
+    render(<FloorMap />);
+    const zoom = (deltaY: number, deltaMode = 0) => {
+      act(() => useFloorStore.getState().setCamera({ x: 0, y: 0, z: 1 }));
+      fireEvent.wheel(map(), { deltaY, deltaMode, ctrlKey: true });
+      return useFloorStore.getState().camera.z;
+    };
+    expect(zoom(120)).toBeCloseTo(Math.exp(-0.2));
+    expect(zoom(-120)).toBeCloseTo(Math.exp(0.2));
+    expect(zoom(5)).toBeCloseTo(Math.exp(-0.05));
+    expect(zoom(-5)).toBeCloseTo(Math.exp(0.05));
+    // Lines count as 16 px each.
+    expect(zoom(1, WheelEvent.DOM_DELTA_LINE)).toBeCloseTo(Math.exp(-0.16));
+    expect(zoom(-3, WheelEvent.DOM_DELTA_LINE)).toBeCloseTo(Math.exp(0.2));
   });
 
   it("pans past a 4 px threshold and not from a button", () => {

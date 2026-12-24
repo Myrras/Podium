@@ -160,8 +160,17 @@ beacon on the map edge for each focused agent whose desk centre is out of view:
 bot head, state dot and time in that state; needs input adds an opacity-only
 pulsing halo. Hover or focus opens a card with project, to-do, worktree and the
 last 3 non-frame lines of `readViewportText` (the live xterm screen, read on
-render, never logged; empty until the terminal was opened once) and an × that
+render, never logged; empty without a registry terminal) and an × that
 calls `unfocus`. Click is `jumpTo` the agent's room; Shift-click `openTerminal`.
+
+## Terminals for prompt detection
+
+The activity monitor reads input prompts off the xterm screen, and Floor opens a
+terminal only in the modal. While mounted, `Floor` therefore calls
+`acquireTerminal` (never opened in the DOM) for each running terminal, and each
+running agent whose activity is not `reported`; services and stopped processes
+get none. An unopened xterm has the PTY's default 80x24 grid. Sub-agents are not
+covered.
 
 ## Esc and terminal rules
 
@@ -185,8 +194,8 @@ calls `unfocus`. Click is `jumpTo` the agent's room; Shift-click `openTerminal`.
   rename field only cancels the edit. Tab is trapped in the card; a focused
   xterm sends Tab and Esc to the PTY.
 - The modal has one header bar: `TerminalPane`'s, filled through its optional
-  `leading`, `trailing`, `onRename` and `hideActions` props (the modal draws no
-  bar of its own). Stop is an icon at the far left.
+  `leading`, `trailing`, `onRename` (agents and terminals only) and `hideActions`
+  props (the modal draws no bar of its own). Stop is an icon at the far left.
 - Agent actions map to existing commands: Resume = `startProcess`, Stop
   = `stopProcess`. Stop (`stopIfRunning`, shared by the menus and the modal)
   re-reads the status when confirmed and stops only a running process. Close

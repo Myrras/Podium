@@ -423,6 +423,14 @@ describe("FloorTerminalModal", () => {
     expect(renameProcess).toHaveBeenCalledWith("a1", "Fix signup");
   });
 
+  it("offers no rename for a service: podium.yml owns its name", () => {
+    seed([proc("s1", "web", RUNNING, { kind: "service" })]);
+    render(<FloorTerminalModal />);
+    open("s1");
+    expect(screen.getByText("Pane of web")).toBeInTheDocument();
+    expect(paneProps.onRename).toBeUndefined();
+  });
+
   it("mounts a fresh pane per shown process, so no rename carries over", () => {
     mounts.length = 0;
     render(<FloorTerminalModal />);

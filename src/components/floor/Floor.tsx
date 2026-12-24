@@ -5,6 +5,10 @@
 
 import { useEffect, useLayoutEffect, useState } from "react";
 
+import { isActive } from "../../lib/processStatus";
+import { acquireTerminal, hasTerminal } from "../../lib/terminalRegistry";
+import { readTerminalOptions } from "../../lib/terminalTheme";
+import { useAgentActivityStore } from "../../state/agentActivityStore";
 import { useFloorStore } from "../../state/floorStore";
 import { useLayoutStore } from "../../state/layoutStore";
 import { useProcessStore } from "../../state/processStore";
@@ -33,6 +37,27 @@ export function Floor() {
     };
     prune();
     return useProcessStore.subscribe(prune);
+  }, []);
+  // Prompts are read off the xterm screen, and here only the modal opens one:
+  // give each running process that depends on it an unopened terminal.
+  useEffect(() => {
+    const acquire = () => {
+      const { details } = useAgentActivityStore.getState();
+      for (const { id, kind, status } of useProcessStore.getState().processes) {
+        // A terminal never reports its prompt; an agent that reports does.
+        const needsScreen =
+          kind.kind === "terminal" ||
+          (kind.kind === "agent" && details[id]?.reported === false);
+        if (needsScreen && isActive(status) && !hasTerminal(id))
+          acquireTerminal(id, readTerminalOptions());
+      }
+    };
+    acquire();
+    const off = [
+      useProcessStore.subscribe(acquire),
+      useAgentActivityStore.subscribe(acquire),
+    ];
+    return () => off.forEach((f) => f());
   }, []);
   // A board or sub-agent left open in Project mode must not open over a fresh
   // floor: cleared before the first paint, with nothing mounted until then.

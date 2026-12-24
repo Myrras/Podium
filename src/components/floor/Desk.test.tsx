@@ -264,6 +264,42 @@ describe("Desk", () => {
     expect(useFloorStore.getState().focused).toEqual(["p1"]);
   });
 
+  it("toggles one desk per F: the hovered agent desk, else the focused one", () => {
+    let hovered: Element | null = null;
+    // jsdom has no real :hover: match the rest of the selector on the fake one.
+    const query = document.querySelector.bind(document);
+    const spy = vi.spyOn(document, "querySelector").mockImplementation((s) => {
+      if (!s.endsWith(":hover")) return query(s);
+      return hovered?.matches(s.replace(":hover", "")) ? hovered : null;
+    });
+    render(
+      <>
+        <Desk process={proc()} />
+        <Desk process={proc({ id: "p2", name: "Add search" })} />
+        <Desk
+          process={proc({
+            id: "t1",
+            name: "Shell",
+            kind: { kind: "terminal" },
+          })}
+        />
+      </>,
+    );
+    const desk = (name: RegExp) => screen.getByRole("button", { name });
+    desk(/^Fix login,/).focus();
+
+    hovered = desk(/^Add search,/).parentElement;
+    fireEvent.keyDown(window, { key: "f" });
+    expect(useFloorStore.getState().focused).toEqual(["p2"]);
+    fireEvent.keyDown(window, { key: "f", repeat: true });
+    expect(useFloorStore.getState().focused).toEqual(["p2"]);
+
+    hovered = desk(/^Shell,/).parentElement;
+    fireEvent.keyDown(window, { key: "f" });
+    expect(useFloorStore.getState().focused).toEqual(["p2", "p1"]);
+    spy.mockRestore();
+  });
+
   it("has no focus button on a terminal", () => {
     render(<Desk process={proc({ kind: { kind: "terminal" } as never })} />);
     expect(screen.queryByRole("button", { name: /in view/ })).toBeNull();

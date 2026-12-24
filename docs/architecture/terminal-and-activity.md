@@ -41,8 +41,9 @@ Auggie agents report nothing.
 With `state` null the store keeps the old heuristics: working when the PTY
 printed within 2.5 s and the burst lasted at least 300 ms (a lone redraw is
 ~0 ms, a spinner keeps growing), and **needs input** when a quiet screen
-shows a permission prompt or credential request (`detectInputPrompt`, needs an
-opened terminal). A reported state wins over both; a reported `waiting` is the
+shows a permission prompt or credential request (`detectInputPrompt`, needs a
+registry terminal: opened once, or acquired by
+[Floor mode](floor-mode.md#terminals-for-prompt-detection)). A reported state wins over both; a reported `waiting` is the
 needs-input episode. Exception for non-agent processes: the core can only
 report `working` or `idle` for a terminal, so a reported `working` with an
 input prompt on screen (`sudo`, `[y/N]`) reads `waiting` and counts as a

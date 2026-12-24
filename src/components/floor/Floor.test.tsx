@@ -15,7 +15,17 @@ vi.mock("./FloorWaypoints", () => ({
   FloorWaypoints: () => <div>Waypoints</div>,
 }));
 vi.mock("./FocusBeacons", () => ({ FocusBeacons: () => null }));
+const terminals = vi.hoisted(() => new Set<string>());
+const acquireTerminal = vi.hoisted(() =>
+  vi.fn((id: string) => void terminals.add(id)),
+);
+vi.mock("../../lib/terminalRegistry", () => ({
+  acquireTerminal,
+  hasTerminal: (id: string) => terminals.has(id),
+  disposeTerminal: vi.fn(),
+}));
 
+import { useAgentActivityStore } from "../../state/agentActivityStore";
 import { useFloorStore } from "../../state/floorStore";
 import { useIssueStore } from "../../state/issueStore";
 import { useLayoutStore } from "../../state/layoutStore";
@@ -31,6 +41,7 @@ beforeEach(() => {
   useIssueStore.setState({ startAutoRefresh, loadOverview });
   useLayoutStore.setState({ openBoard: null });
   useFloorStore.getState().reset();
+  terminals.clear();
 });
 
 describe("Floor", () => {
@@ -91,5 +102,36 @@ describe("Floor", () => {
     expect(useFloorStore.getState().focused).toEqual(["a"]);
     act(() => useProcessStore.setState({ processes: [] } as never));
     expect(useFloorStore.getState().focused).toEqual([]);
+  });
+
+  it("gives each process whose prompt is read off the screen a terminal", () => {
+    const proc = (id: string, kind: string, state = "running") => ({
+      id,
+      kind: { kind },
+      status: { state },
+    });
+    const processes = [
+      proc("shell", "terminal"),
+      proc("quiet", "agent"),
+      proc("reports", "agent"),
+      proc("unpolled", "agent"),
+      proc("web", "service"),
+      proc("stopped", "terminal", "exited"),
+    ];
+    useProcessStore.setState({ processes } as never);
+    useAgentActivityStore.setState({
+      details: { quiet: { reported: false }, reports: { reported: true } },
+    } as never);
+    render(<Floor />);
+    const acquired = () => acquireTerminal.mock.calls.map(([id]) => id);
+    expect(acquired()).toEqual(["shell", "quiet"]);
+
+    // A command started later gets one too, and nothing is acquired twice.
+    act(() =>
+      useProcessStore.setState({
+        processes: [...processes, proc("later", "terminal")],
+      } as never),
+    );
+    expect(acquired()).toEqual(["shell", "quiet", "later"]);
   });
 });

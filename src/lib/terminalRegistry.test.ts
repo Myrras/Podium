@@ -3,9 +3,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProcessId } from "../ipc/types";
 import {
   acquireTerminal,
+  applyFontSizeToTerminals,
   applyThemeToTerminals,
   disposeTerminal,
+  hasTerminal,
   proposeGrid,
+  readViewportText,
   reparentTerminalElement,
 } from "./terminalRegistry";
 
@@ -118,5 +121,23 @@ describe("applyThemeToTerminals", () => {
     expect(term.options.allowTransparency).toBe(false);
     root.removeAttribute("data-theme");
     disposeTerminal(id);
+  });
+});
+
+describe("a terminal never opened in the DOM", () => {
+  it("parses output on the PTY's 80x24 grid and survives resizing calls", async () => {
+    const id = "p-unopened" as ProcessId;
+    const term = acquireTerminal(id, {
+      fontSize: 12,
+      fontFamily: "monospace",
+      theme: {},
+    });
+    expect(hasTerminal(id)).toBe(true);
+    expect([term.cols, term.rows]).toEqual([80, 24]);
+    await new Promise<void>((done) => term.write("Continue? [y/N]", done));
+    applyFontSizeToTerminals(14); // fits each terminal too
+    expect(readViewportText(id)).toContain("Continue? [y/N]");
+    disposeTerminal(id);
+    expect(hasTerminal(id)).toBe(false);
   });
 });
