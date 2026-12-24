@@ -500,6 +500,39 @@ describe("SettingsModal — Assistant tab", () => {
     );
   });
 
+  it("resets at once when only a job has a sub-agent, which goes on", async () => {
+    useAssistantStore.setState({
+      subagents: [
+        {
+          id: "sub-1",
+          name: "Ticket check",
+          kind: "lookup",
+          task: "Ticket check",
+          phase: "running",
+          status: { state: "running", pid: 7, since: "2026-01-01T10:00:00Z" },
+          createdAt: "2026-01-01T10:00:00Z",
+          startedAt: "2026-01-01T10:00:00Z",
+          endedAt: null,
+          expiresAt: null,
+          result: null,
+          error: null,
+          question: null,
+          job: "job-1",
+        },
+      ],
+    });
+    render(<SettingsModal open onClose={() => undefined} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Reset conversation" }),
+    );
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("assistant_new_conversation", {
+        stopSubagents: false,
+      }),
+    );
+  });
+
   describe("with sub-agents still running", () => {
     beforeEach(() => {
       useAssistantStore.setState({
@@ -518,6 +551,7 @@ describe("SettingsModal — Assistant tab", () => {
             result: null,
             error: null,
             question: null,
+            job: null,
           },
           {
             id: "sub-2",
@@ -533,6 +567,7 @@ describe("SettingsModal — Assistant tab", () => {
             result: null,
             error: null,
             question: null,
+            job: null,
           },
         ],
       });

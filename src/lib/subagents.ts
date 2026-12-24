@@ -14,6 +14,11 @@ export function isSubagentLive(s: SubagentInfo): boolean {
   return s.phase === "queued" || s.phase === "running" || s.phase === "waiting";
 }
 
+/** The chat's own; those on a job are shown with that job. */
+export function chatSubagents(subagents: SubagentInfo[]): SubagentInfo[] {
+  return subagents.filter((s) => s.job === null);
+}
+
 /**
  * A `ProcessInfo` for a sub-agent, built from its snapshot. Only the fields
  * the terminal pane and the activity monitor read are meaningful: there is
@@ -31,7 +36,7 @@ export function subagentProcess(s: SubagentInfo): ProcessInfo {
     command: "",
     worktree: null,
     color: null,
-    // Never reported as viewed: sub-agents are not in the process store.
+    // The backend knows; nothing reads it here.
     viewing: false,
     seq: 0,
     subagent: {

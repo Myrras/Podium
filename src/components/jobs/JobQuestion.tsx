@@ -2,6 +2,7 @@
  * A job's open question to the user: its options as buttons, the recommended
  * one first, and a field for an own answer. `compact` is the bubble above a
  * desk: two lines of text and the buttons. The box around it is the host's.
+ * One that stands in the agent's terminal only leads there.
  */
 
 import { useState } from "react";
@@ -12,13 +13,32 @@ import styles from "./JobQuestion.module.css";
 
 export function JobQuestion({
   job,
+  onOpenTerminal,
   compact = false,
 }: {
   job: JobSummary;
+  onOpenTerminal: () => void;
   compact?: boolean;
 }) {
   const question = job.question;
   if (question?.to !== "you") return null;
+  if (question.terminal)
+    return (
+      <div className={styles.question} data-compact={compact || undefined}>
+        <p className={styles.text} title={compact ? question.text : undefined}>
+          {question.text}
+        </p>
+        <div className={styles.options}>
+          <button
+            type="button"
+            className={`${styles.option} primary`}
+            onClick={onOpenTerminal}
+          >
+            Open terminal
+          </button>
+        </div>
+      </div>
+    );
   // Keyed: a new question starts with live buttons and an empty field.
   return (
     <Open

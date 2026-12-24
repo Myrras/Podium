@@ -13,6 +13,7 @@ import {
 
 import type { JobSummary, ThreadEntry } from "../../ipc/jobs";
 import { subagentProcess } from "../../lib/subagents";
+import { watchInThread } from "../../state/agentActivityStore";
 import { useAssistantStore } from "../../state/assistantStore";
 import { useJobStore } from "../../state/jobStore";
 import { useProcessStore } from "../../state/processStore";
@@ -201,7 +202,7 @@ function Thread({ id, onClose, defaultTab = "thread", onShowHere }: Props) {
           ) : (
             <p className={styles.note}>Loading…</p>
           )}
-          <JobQuestion job={job} />
+          <JobQuestion job={job} onOpenTerminal={() => setTab("terminal")} />
           {job.question?.to === "colleague" && (
             <p className={styles.note}>{job.question.text}</p>
           )}
@@ -330,6 +331,8 @@ function Terminal({
   // A queued one has no terminal yet.
   const process =
     own ?? (subagent?.startedAt ? subagentProcess(subagent) : undefined);
+  const shown = onShowHere ? undefined : process?.id;
+  useEffect(() => (shown ? watchInThread(shown) : undefined), [shown]);
   if (!process) {
     return <p className={styles.note}>The agent is not running.</p>;
   }

@@ -237,6 +237,12 @@ pub fn run() {
             // From here on a job gets its agent. After the jobs file and the
             // assistant's setup above, which it reads.
             state.orchestrator.start_dispatcher();
+            // And keeps it. Before the frontend opens a project, which brings
+            // agents back. `block_on` for the runtime, as above.
+            tauri::async_runtime::block_on(async {
+                let config = podium_core::JobWatchConfig::default();
+                state.orchestrator.watch_jobs(config);
+            });
             // Remove agents that have been exited for the configured time
             // (Settings → Agents, default 5 minutes, 0 = never). Same reason
             // as above for spawning it from inside the runtime.

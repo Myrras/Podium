@@ -4,8 +4,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("../jobs/JobThread", () => ({
-  JobThread: ({ id, onClose }: { id: string; onClose: () => void }) => (
-    <div>
+  JobThread: ({
+    id,
+    defaultTab,
+    onClose,
+  }: {
+    id: string;
+    defaultTab: string;
+    onClose: () => void;
+  }) => (
+    <div data-testid="thread" data-tab={defaultTab}>
       Thread of {id}
       <div className="xterm">
         <textarea aria-label="Terminal" />
@@ -89,5 +97,14 @@ describe("JobModal", () => {
     expect(opened()).toBe("job-1");
     fireEvent.mouseDown(screen.getByRole("presentation"));
     expect(opened()).toBeNull();
+  });
+
+  it("opens on the tab that was asked for", () => {
+    render(<JobModal />);
+    act(() => useFloorStore.getState().openJob("job-1", "terminal"));
+    expect(screen.getByTestId("thread")).toHaveAttribute(
+      "data-tab",
+      "terminal",
+    );
   });
 });

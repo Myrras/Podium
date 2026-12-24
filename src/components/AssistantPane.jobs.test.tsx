@@ -24,7 +24,7 @@ import { useLayoutStore } from "../state/layoutStore";
 import { useProcessStore } from "../state/processStore";
 import { useProjectStore } from "../state/projectStore";
 import { AssistantPane, usePaneView } from "./AssistantPane";
-import { asking, job } from "./jobs/testJobs";
+import { asking, atPrompt, job } from "./jobs/testJobs";
 
 const jobs = useJobStore.getState();
 
@@ -226,6 +226,7 @@ describe("AssistantPane jobs", () => {
           result: null,
           error: null,
           question: null,
+          job: null,
         },
       ],
     });
@@ -331,5 +332,19 @@ describe("AssistantPane jobs", () => {
       }),
     );
     expect(screen.queryByRole("region", { name: "For you" })).toBeNull();
+  });
+
+  it("opens a job on its terminal, and the next one on its thread", async () => {
+    const user = userEvent.setup();
+    seed(atPrompt());
+    render(<AssistantPane />);
+    await user.click(screen.getByRole("button", { name: "Open terminal" }));
+    const tab = () => screen.getByRole("tab", { selected: true });
+    expect(tab()).toHaveAccessibleName("Terminal");
+    await user.click(screen.getByRole("button", { name: /Back/ }));
+    await user.click(
+      screen.getByRole("button", { name: "Fix the sample export" }),
+    );
+    expect(tab()).toHaveAccessibleName("Thread");
   });
 });

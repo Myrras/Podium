@@ -11,8 +11,15 @@ vi.mock("../ipc/jobs", () => ({
   jobReopen: vi.fn(),
 }));
 
+const notifyAssistant = vi.hoisted(() => vi.fn());
+vi.mock("../lib/notify", () => ({
+  notifyAssistant,
+  notifyAgentWaiting: vi.fn(),
+}));
+
 import * as ipc from "../ipc/jobs";
 import type { Job, JobSummary, ThreadEntry } from "../ipc/jobs";
+import { useAssistantStore } from "./assistantStore";
 import { useJobStore } from "./jobStore";
 import { useToastStore } from "./toastStore";
 
@@ -137,5 +144,43 @@ describe("jobStore", () => {
       "Could not send the answer",
       "Could not start the job",
     ]);
+  });
+
+  describe("desktop notifications", () => {
+    const asks: Partial<JobSummary> = {
+      state: "needsYou",
+      question: { id: "q", text: "Which one?", options: [], to: "you" },
+    };
+    const focus = (on: boolean) =>
+      vi.spyOn(document, "hasFocus").mockReturnValue(on);
+    const pings = () => notifyAssistant.mock.calls;
+
+    beforeEach(() => {
+      focus(false);
+      useAssistantStore.setState({ proactive: true });
+      store().applyJobs([job("a"), job("b")]);
+    });
+
+    it("tells once that a job needs the user or has its result", () => {
+      store().applyJobs([job("a", asks), job("b")]);
+      store().applyJobs([job("a", asks), job("b", { state: "ready" })]);
+      store().applyJobs([job("a", asks), job("b", { state: "done" })]);
+      expect(pings()).toEqual([
+        ["Needs you", "Job a: Which one?"],
+        ["Result ready", "Job b"],
+      ]);
+    });
+
+    it("is quiet in front of the window, with the setting off, and at startup", () => {
+      focus(true);
+      store().applyJobs([job("a", asks), job("b")]);
+      focus(false);
+      useAssistantStore.setState({ proactive: false });
+      store().applyJobs([job("a", asks), job("b", asks)]);
+      useAssistantStore.setState({ proactive: true });
+      useJobStore.setState({ jobs: {}, order: [] });
+      store().applyJobs([job("a", asks), job("b", { state: "ready" })]);
+      expect(pings()).toEqual([]);
+    });
   });
 });

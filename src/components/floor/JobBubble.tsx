@@ -42,6 +42,12 @@ export function JobBubble({
   // The thread shows the same question.
   const threadOpen = useFloorStore((s) => s.jobId === job.id);
   const shown = open && readable && !threadOpen;
+  /** Opened on the way to a click, which then keeps it open. */
+  const passing = useRef(false);
+  const onReach = () => {
+    if (!shown) passing.current = true;
+    onOpen();
+  };
   return (
     <>
       <button
@@ -49,11 +55,13 @@ export function JobBubble({
         className={styles.mark}
         aria-label={`Question: ${job.title}`}
         aria-expanded={shown}
-        onMouseEnter={onOpen}
-        onFocus={onOpen}
+        onMouseEnter={onReach}
+        onFocus={onReach}
         // Hovering opens on entry only, so a click here closes for good.
         onClick={() => {
-          if (shown) return onClose();
+          const keep = passing.current;
+          passing.current = false;
+          if (shown) return keep ? undefined : onClose();
           onOpen();
           // Too far out for a bubble: the thread has the question too.
           if (!readable) useFloorStore.getState().openJob(job.id);
@@ -109,7 +117,13 @@ function Bubble({
       }
     >
       <div className={styles.body}>
-        <JobQuestion job={job} compact />
+        <JobQuestion
+          job={job}
+          compact
+          onOpenTerminal={() =>
+            useFloorStore.getState().openJob(job.id, "terminal")
+          }
+        />
       </div>
     </div>
   );

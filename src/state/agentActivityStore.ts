@@ -48,6 +48,7 @@ import { subagentProcess } from "../lib/subagents";
 import { readViewportText } from "../lib/terminalRegistry";
 import { useAssistantStore } from "./assistantStore";
 import { useFloorStore } from "./floorStore";
+import { useJobStore } from "./jobStore";
 import { useLayoutStore } from "./layoutStore";
 import { useProcessStore } from "./processStore";
 
@@ -177,14 +178,32 @@ function sameActivity(a: ProcessActivity, b: ProcessActivity): boolean {
   );
 }
 
+/** The terminal open in a job's thread. Nothing renders from it. */
+let threadTerminal: ProcessId | null = null;
+
+/** A job's thread shows this terminal; call the result when it no longer does. */
+export function watchInThread(id: ProcessId): () => void {
+  threadTerminal = id;
+  return () => {
+    if (threadTerminal === id) threadTerminal = null;
+  };
+}
+
 /**
- * The process whose terminal the user is looking at right now: the app window
- * is focused, it is the active process, and nothing covers the work area (a
- * to-do, scratchpad or Git board pane replaces the terminal there). In Floor
- * mode it is the process open in the terminal modal instead.
+ * The processes whose terminal the user is looking at right now: that of an
+ * open job's thread, then the one in the work area.
  */
-function viewedProcessId(): ProcessId | null {
-  if (!document.hasFocus()) return null;
+function viewedProcessIds(): ProcessId[] {
+  if (!document.hasFocus()) return [];
+  return [threadTerminal, workAreaProcessId()].filter((id) => id !== null);
+}
+
+/**
+ * The process whose terminal is in the work area: the active process, unless a
+ * to-do, scratchpad or Git board pane covers it. In Floor mode it is the
+ * process open in the terminal modal instead.
+ */
+function workAreaProcessId(): ProcessId | null {
   const layout = useLayoutStore.getState();
   if (layout.mode === "floor") {
     return layout.openSubagent ?? useFloorStore.getState().terminalId;
@@ -204,17 +223,19 @@ function viewedProcessId(): ProcessId | null {
 
 /**
  * The agent the user is looking at right now, or `null` (another view, a
- * non-agent process, one of the assistant's sub-agents — never in the process
- * store — or the window is not in front). The one definition of
+ * non-agent process, a sub-agent of the chat, or the window is not in front).
+ * One in a job's thread comes first. The one definition of
  * "viewing": the activity monitor reports it to the backend so the assistant
  * stays quiet about that agent, and the assistant store skips its desktop
  * ping for it.
  */
 export function viewedAgentId(): ProcessId | null {
-  const id = viewedProcessId();
-  if (id === null) return null;
-  const process = useProcessStore.getState().processes.find((p) => p.id === id);
-  return process?.kind.kind === "agent" ? id : null;
+  const { processes } = useProcessStore.getState();
+  const { subagents } = useAssistantStore.getState();
+  const isAgent = (id: ProcessId) =>
+    processes.some((p) => p.id === id && p.kind.kind === "agent") ||
+    subagents.some((a) => a.id === id && a.job !== null);
+  return viewedProcessIds().find(isAgent) ?? null;
 }
 
 /**
@@ -223,7 +244,17 @@ export function viewedAgentId(): ProcessId | null {
  * you're already watching. Covers terminals too (a `sudo` prompt).
  */
 function isViewingAgent(processId: ProcessId): boolean {
-  return viewedProcessId() === processId;
+  return viewedProcessIds().includes(processId);
+}
+
+/**
+ * Whether the job of this agent says that it waits (`jobStore`). Not while the
+ * job has a question open to a colleague: a prompt does not replace that.
+ */
+function jobTells(processId: ProcessId): boolean {
+  return Object.values(useJobStore.getState().jobs).some(
+    (j) => j.agent?.processId === processId && j.question?.to !== "colleague",
+  );
 }
 
 interface AgentActivityState {
@@ -317,7 +348,7 @@ export const useAgentActivityStore = create<AgentActivityState>((set, get) => ({
         notified[p.id] = true;
       } else if (activity === "waiting") {
         // Only the "Desktop notifications" flag gates this, not `enabled`.
-        if (useAssistantStore.getState().proactive)
+        if (useAssistantStore.getState().proactive && !jobTells(p.id))
           notifyAgentWaiting(p.name, p.kind.kind === "agent");
         // Tell the assistant at once, once per episode, and only for agents,
         // since the assistant reasons about those.

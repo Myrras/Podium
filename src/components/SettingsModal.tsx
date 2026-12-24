@@ -21,7 +21,7 @@ import { useIssueStore } from "../state/issueStore";
 import { useLayoutStore } from "../state/layoutStore";
 import { AUTONOMY_LABELS } from "./AssistantPane";
 import { isWindows } from "../lib/platform";
-import { isSubagentLive } from "../lib/subagents";
+import { chatSubagents, isSubagentLive } from "../lib/subagents";
 import {
   agentSettingsGet,
   agentSettingsSetAdapter,
@@ -438,7 +438,7 @@ function AssistantTab() {
   // Queued or running sub-agents make a reset a question: their results
   // would go to the new conversation, which may not be what the user wants.
   const liveSubagents = useAssistantStore(
-    (s) => s.subagents.filter(isSubagentLive).length,
+    (s) => chatSubagents(s.subagents).filter(isSubagentLive).length,
   );
   const [askKeep, setAskKeep] = useState(false);
   // The question only stands while there is something to keep: once the last

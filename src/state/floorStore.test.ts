@@ -159,6 +159,10 @@ describe("jobs on the floor", () => {
       popover: null,
       deskPopover: null,
     });
+    s.openJob("job-1", "terminal");
+    expect(useFloorStore.getState().jobTab).toBe("terminal");
+    s.openJob("job-2");
+    expect(useFloorStore.getState().jobTab).toBe("thread");
     s.closeJob();
     expect(useFloorStore.getState().jobId).toBeNull();
   });

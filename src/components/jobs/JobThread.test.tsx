@@ -20,11 +20,12 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 
 import type { JobSummary, ThreadEntry } from "../../ipc/jobs";
 import type { SubagentInfo } from "../../ipc/types";
+import { viewedAgentId } from "../../state/agentActivityStore";
 import { useAssistantStore } from "../../state/assistantStore";
 import { useJobStore } from "../../state/jobStore";
 import { useProcessStore } from "../../state/processStore";
 import { JobThread } from "./JobThread";
-import { asking, colleague, entry, job } from "./testJobs";
+import { asking, atPrompt, colleague, entry, job } from "./testJobs";
 
 const initial = useJobStore.getState();
 const initialProcesses = useProcessStore.getState();
@@ -221,6 +222,7 @@ describe("JobThread", () => {
     result: null,
     error: null,
     question: null,
+    job: null,
     ...over,
   });
 
@@ -297,5 +299,35 @@ describe("JobThread", () => {
     add("second");
     expect(log.scrollTop).toBe(0);
     expect(input()).toHaveFocus();
+  });
+
+  it("counts as looking at the agent while its terminal is open here", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const working = subagent({ job: "job-1" });
+    useAssistantStore.setState({ subagents: [working] });
+    seed(atPrompt({ agent: { name: "Ada", processId: "sub-1" } }));
+    const { rerender, unmount } = await open();
+    expect(viewedAgentId()).toBeNull();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Open terminal" }),
+    );
+    expect(screen.getByRole("tab", { name: "Terminal" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(viewedAgentId()).toBe("sub-1");
+
+    // The work area has it: that counts by itself.
+    rerender(<JobThread id="job-1" onShowHere={vi.fn()} />);
+    expect(viewedAgentId()).toBeNull();
+    rerender(<JobThread id="job-1" />);
+    expect(viewedAgentId()).toBe("sub-1");
+
+    vi.mocked(document.hasFocus).mockReturnValue(false);
+    expect(viewedAgentId()).toBeNull();
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    unmount();
+    expect(viewedAgentId()).toBeNull();
+    vi.mocked(document.hasFocus).mockRestore();
   });
 });

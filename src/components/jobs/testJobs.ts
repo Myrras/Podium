@@ -33,6 +33,20 @@ export const asking = (over: Partial<JobSummary> = {}) =>
     ...over,
   });
 
+/** Its agent waits in its terminal. */
+export const atPrompt = (over: Partial<JobSummary> = {}) =>
+  job({
+    state: "needsYou",
+    question: {
+      id: "q-2",
+      text: "Wants permission to use Bash",
+      options: [],
+      to: "you",
+      terminal: true,
+    },
+    ...over,
+  });
+
 export const colleague: JobSummary["origin"] = {
   type: "colleague",
   name: "Sanne",

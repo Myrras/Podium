@@ -198,7 +198,10 @@ export function JobBrief({
       {meta && <div className={styles.l2}>{meta}</div>}
       {asks ? (
         <div className={styles.ask}>
-          <JobQuestion job={job} />
+          <JobQuestion
+            job={job}
+            onOpenTerminal={() => openJob(job.id, "terminal")}
+          />
         </div>
       ) : (
         job.statusLine && <p className={styles.text}>{job.statusLine}</p>

@@ -9,11 +9,16 @@ import { useJobStore } from "../../state/jobStore";
 import { CaretIcon } from "../icons";
 import { ResponsesSection } from "../ResponsesSection";
 import { JobCard } from "./JobCard";
+import type { JobTab } from "./JobThread";
 import styles from "./JobList.module.css";
 
 const DONE_PAGE = 20;
 
-export function JobList({ onOpen }: { onOpen: (id: string) => void }) {
+export function JobList({
+  onOpen,
+}: {
+  onOpen: (id: string, tab?: JobTab) => void;
+}) {
   const jobs = useJobStore((s) => s.jobs);
   const order = useJobStore((s) => s.order);
   const responses = useAssistantStore((s) => s.responses);
@@ -31,10 +36,10 @@ export function JobList({ onOpen }: { onOpen: (id: string) => void }) {
   const showDone = doneOpen ?? lastAt >= 0;
   const shown = Math.max(limit, lastAt + 1);
 
-  function open(id: string) {
+  function open(id: string, tab?: JobTab) {
     setLast(id);
     setDoneOpen(undefined);
-    onOpen(id);
+    onOpen(id, tab);
   }
 
   const cards = (list: JobSummary[]) => (

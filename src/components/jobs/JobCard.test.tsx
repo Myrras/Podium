@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 import { JobCard } from "./JobCard";
-import { asking, colleague, job } from "./testJobs";
+import { asking, atPrompt, colleague, job } from "./testJobs";
 
 describe("JobCard", () => {
   it("shows title, state, project, agent and status line", () => {
@@ -70,5 +70,14 @@ describe("JobCard", () => {
       "title",
       title,
     );
+  });
+
+  it("opens on the terminal for a question there", async () => {
+    const onOpen = vi.fn();
+    render(<JobCard job={atPrompt()} onOpen={onOpen} />);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Open terminal" }),
+    );
+    expect(onOpen).toHaveBeenCalledWith("job-1", "terminal");
   });
 });

@@ -8,7 +8,7 @@ import type { DeskModel, RoomModel } from "../../lib/floor/types";
 import { useFloorStore } from "../../state/floorStore";
 import { useJobStore } from "../../state/jobStore";
 import { useLayoutStore } from "../../state/layoutStore";
-import { asking, job as jobOf } from "../jobs/testJobs";
+import { asking, atPrompt, job as jobOf } from "../jobs/testJobs";
 import { Room } from "./Room";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -216,7 +216,11 @@ describe("Room questions", () => {
     await user.hover(mark(1));
     expect(bubbles()).toEqual(["Question: Job 1"]);
 
+    // The first click after that hover keeps it.
     await user.click(mark(1));
+    expect(bubbles()).toEqual(["Question: Job 1"]);
+    await user.click(mark(1));
+    expect(bubbles()).toEqual([]);
     act(() => {
       mark(1).blur();
       mark(1).focus();
@@ -224,8 +228,21 @@ describe("Room questions", () => {
     expect(bubbles()).toEqual(["Question: Job 1"]);
 
     await user.click(mark(1));
+    await user.click(mark(1));
     rerender(<Room room={roomWith([...jobs, ask(3, 3)])} />);
     expect(bubbles()).toEqual(["Question: Job 3"]);
+  });
+
+  it("leads from the bubble to the terminal", async () => {
+    const job = atPrompt({ id: "j1", title: "Job 1" });
+    render(<Room room={roomWith([job])} />);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Open terminal" }),
+    );
+    expect(useFloorStore.getState()).toMatchObject({
+      jobId: "j1",
+      jobTab: "terminal",
+    });
   });
 
   it("keeps the open bubble while others change, then takes the next", () => {

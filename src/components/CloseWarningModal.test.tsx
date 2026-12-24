@@ -41,6 +41,7 @@ function subagent(overrides: Partial<SubagentInfo> = {}): SubagentInfo {
     result: null,
     error: null,
     question: null,
+    job: null,
     ...overrides,
   };
 }

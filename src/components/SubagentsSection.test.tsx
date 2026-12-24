@@ -32,6 +32,7 @@ function subagent(overrides: Partial<SubagentInfo> = {}): SubagentInfo {
     result: null,
     error: null,
     question: null,
+    job: null,
     ...overrides,
   };
 }
@@ -245,5 +246,11 @@ describe("SubagentsSection", () => {
     fireEvent.click(screen.getByRole("button", { name: /Sub-agents/ }));
     expect(screen.queryByRole("listitem")).toBeNull();
     expect(screen.getByText("1 running")).toBeInTheDocument();
+  });
+
+  it("leaves out one that works on a job", () => {
+    seed([subagent({ job: "job-1" })]);
+    const { container } = render(<SubagentsSection />);
+    expect(container).toBeEmptyDOMElement();
   });
 });
