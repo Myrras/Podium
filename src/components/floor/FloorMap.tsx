@@ -4,7 +4,9 @@
  */
 
 import { useCallback, useEffect, useRef } from "react";
-import type { KeyboardEvent, PointerEvent } from "react";
+import type { FocusEvent, KeyboardEvent, PointerEvent } from "react";
+
+import type { ProjectId } from "../../ipc/types";
 
 import { jumpTo } from "../../lib/floor/camera";
 import { FAR_Z, GRID, zoomAt } from "../../lib/floor/geometry";
@@ -163,6 +165,25 @@ export function FloorMap() {
       useFloorStore.getState().closePopover();
   };
 
+  // The map is clipped, not scrollable: a Tab to a desk out of view moves the camera there.
+  const onFocus = (e: FocusEvent<HTMLDivElement>) => {
+    const viewport = e.currentTarget;
+    const target: Element = e.target;
+    if (target === viewport || !viewport.contains(target)) return;
+    if (!target.matches(":focus-visible")) return;
+    const r = target.getBoundingClientRect();
+    const v = viewport.getBoundingClientRect();
+    if (
+      r.left >= v.left &&
+      r.top >= v.top &&
+      r.right <= v.right &&
+      r.bottom <= v.bottom
+    )
+      return;
+    const room = target.closest("[data-room]")?.getAttribute("data-room");
+    if (room) jumpTo(room as ProjectId);
+  };
+
   const onKeyDown = (e: KeyboardEvent) => {
     const { popover, terminalId } = useFloorStore.getState();
     const board = useLayoutStore.getState().openBoard;
@@ -183,6 +204,7 @@ export function FloorMap() {
       onPointerUp={onPointerEnd}
       onPointerCancel={onPointerEnd}
       onKeyDown={onKeyDown}
+      onFocus={onFocus}
     >
       <div ref={layerRef} className={styles.layer}>
         {rooms.map((room) => (

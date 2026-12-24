@@ -80,8 +80,9 @@ subscription stays mounted in App. `Floor` calls `floorStore.reset()` on unmount
 - `terminalCommands.ts` (`useTerminalCommands`) and `terminals.ts` `runCommand`:
   justfile recipes and saved commands, run in a new terminal.
 - `waypoints.ts`: edge markers for rooms that need you and are out of view.
-  `edgeSpot` places one marker on the viewport edge, pushed along it clear of
-  the others; `beacons.ts` uses it for focused agents (`deskRect` mirrors
+  `edgeSpot` places one marker on the viewport edge, clear of the others: along
+  it forward, then back, then on a row or column further inward (up to the
+  middle); `beacons.ts` uses it for focused agents (`deskRect` mirrors
   `Room`'s flex-wrap desk grid), clear of the room waypoints too.
 - `sprites.ts` + `Bot.tsx`: pixel art as SVG data URLs, 8 bot heads; only a
   working bot moves. `botVariant.ts` gives each agent in a room its own head (`RoomModel.variants`, set in `buildRooms`). Idle
@@ -113,6 +114,9 @@ buttons, so `FloorMap` never starts a pan on them.
   4 px. Every clickable thing on the map is a `<button>` or has `data-no-pan`.
   A pointerdown from a portalled `ContextMenu` (outside the map in the DOM,
   inside it for React) is ignored.
+- The map and its waypoint layer are clipped (`overflow: clip`), never
+  scrolled. A keyboard (`:focus-visible`) focus on something on the map that is
+  not fully in view jumps to its room.
 - A room moves by dragging its nameplate (snapped to the grid, a colliding
   spot is dropped) or with the arrow keys on it. A drag start (past the click
   slop) closes the open popover. A cancelled drag
