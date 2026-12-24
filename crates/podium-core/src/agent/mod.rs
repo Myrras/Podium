@@ -1199,6 +1199,17 @@ impl AdapterRegistry {
         self.adapters.iter().find(|a| a.id() == id).cloned()
     }
 
+    /// The adapter whose CLI has `session_id` stored on backend `wsl`. May run
+    /// a login shell, like [`AgentAdapter::session_exists`].
+    pub fn with_session(
+        &self,
+        session_id: &str,
+        wsl: Option<&WslBackend>,
+    ) -> Option<Arc<dyn AgentAdapter>> {
+        let stored = |a: &&Arc<dyn AgentAdapter>| a.session_exists(session_id, wsl);
+        self.adapters.iter().find(stored).cloned()
+    }
+
     /// Snapshot for listing on backend `wsl` (a project's, see
     /// [`crate::platform::wsl_for`]); probes each adapter's binary
     /// availability once per backend per app run — every later list reuses

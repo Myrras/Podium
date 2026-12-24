@@ -19,7 +19,7 @@ use crate::assistant::{requires_proposal_for, truncate, Attachment, AttachmentIn
 use crate::error::{CoreError, CoreResult};
 use crate::ids::JobId;
 use crate::jobs::{
-    one_line, Asked, DispatchNotes, Job, JobAgent, JobOrigin, JobProject, JobState, Place,
+    one_line, Asked, DispatchNotes, Job, JobAgent, JobOrigin, JobProject, JobState, Owes, Place,
     QuestionTo, ThreadEntry, ThreadFrom, MAX_OPTIONS, MAX_OPTION_CHARS,
 };
 use crate::router::{self, Choice, Routed, RouterConfig, Said};
@@ -27,12 +27,15 @@ use crate::subagent::{SubagentKind, SubagentPhase};
 
 const START: &str = "Start";
 const CANCEL: &str = "Cancel";
-const TRY_AGAIN: &str = "Try again";
+pub(super) const TRY_AGAIN: &str = "Try again";
 const NO_PROJECT: &str = "No project";
 
 /// Most of the memory an agent gets when no router picked the lines that
 /// apply: it travels on the agent's command line.
 const MAX_UNSORTED_MEMORY_BYTES: usize = 8 * 1024;
+/// Most of what came after the request in an agent's prompt, the newest
+/// first: it travels there too.
+const MAX_LATER_BYTES: usize = 24 * 1024;
 /// Most of a request quoted in a question about it.
 const MAX_QUOTED_CHARS: usize = 1500;
 
@@ -41,8 +44,8 @@ const MAX_QUOTED_CHARS: usize = 1500;
 #[derive(Default)]
 pub(super) struct Dispatcher {
     orchestrator: OnceLock<Weak<Orchestrator>>,
-    /// Each with the messages that came in since and found no agent.
-    running: Mutex<HashMap<JobId, Vec<String>>>,
+    /// Each with whether something came in since that found no agent.
+    running: Mutex<HashMap<JobId, bool>>,
     stopped: watch::Sender<bool>,
 }
 
@@ -54,8 +57,8 @@ impl Dispatcher {
 }
 
 /// An open project, under the name it is chosen by.
-struct OpenProject {
-    project: JobProject,
+pub(super) struct OpenProject {
+    pub(super) project: JobProject,
     /// Its name; with its path when another one has the same.
     label: String,
 }
@@ -88,98 +91,60 @@ impl Orchestrator {
         id: JobId,
         attachments: Vec<Attachment>,
     ) -> CoreResult<()> {
-        self.dispatch_in_background(id, attachments, None);
+        self.dispatch_in_background(id, attachments);
         Ok(())
     }
 
     /// Someone wrote on a job that has no agent yet: an answer to a question
     /// of the dispatcher's own, or more context. It is already in the thread,
     /// which also says who wrote it.
-    pub(crate) async fn dispatch_reply(&self, id: JobId, text: &str) -> CoreResult<()> {
-        self.dispatch_in_background(id, Vec::new(), Some(text.to_string()));
+    pub(crate) async fn dispatch_reply(&self, id: JobId) -> CoreResult<()> {
+        self.dispatch_in_background(id, Vec::new());
         Ok(())
     }
 
-    fn dispatch_in_background(
-        &self,
-        id: JobId,
-        attachments: Vec<Attachment>,
-        message: Option<String>,
-    ) {
+    fn dispatch_in_background(&self, id: JobId, attachments: Vec<Attachment>) {
         let Some(orchestrator) = self.dispatcher.orchestrator.get().and_then(Weak::upgrade) else {
             tracing::warn!("a job waits: the dispatcher is not started");
             return;
         };
         {
             let mut running = self.dispatcher.running.lock().expect(LOCK_POISONED);
-            if let Some(missed) = running.get_mut(&id) {
-                missed.extend(message);
+            if let Some(again) = running.get_mut(&id) {
+                *again = true;
                 return;
             }
-            running.insert(id, Vec::new());
+            running.insert(id, false);
         }
-        tokio::spawn(orchestrator.dispatch(id, attachments, message.into_iter().collect()));
+        tokio::spawn(orchestrator.dispatch(id, attachments));
     }
 
-    async fn dispatch(
-        self: Arc<Self>,
-        id: JobId,
-        attachments: Vec<Attachment>,
-        mut messages: Vec<String>,
-    ) {
+    async fn dispatch(self: Arc<Self>, id: JobId, attachments: Vec<Attachment>) {
         self.keep_attachments(id, attachments);
-        // The last entry the agent was started with.
-        let mut told = None;
         loop {
-            match self.dispatch_step(id).await {
-                Ok(last) => told = last.or(told),
-                Err(e) => tracing::warn!("a job could not be dispatched: {e}"),
+            if let Err(e) = self.dispatch_step(id).await {
+                tracing::warn!("a job could not be dispatched: {e}");
             }
-            self.pass_on_missed(id, told, messages).await;
+            // Written while its agent was being started.
+            let missed = self
+                .jobs
+                .get(id)
+                .is_ok_and(|job| job.summary.agent.is_some() && !job.dispatch.unheard.is_empty());
+            if missed {
+                if let Err(e) = self.resume_job_agent(id).await {
+                    tracing::warn!("a message waits for the agent of a job: {e}");
+                }
+            }
             let mut running = self.dispatcher.running.lock().expect(LOCK_POISONED);
-            messages = running.get_mut(&id).map(std::mem::take).unwrap_or_default();
-            if messages.is_empty() {
+            if !running.get_mut(&id).is_some_and(std::mem::take) {
                 running.remove(&id);
                 return;
             }
         }
     }
 
-    /// Get `messages` that found no agent to the one there is by now, except
-    /// those it was started with.
-    async fn pass_on_missed(&self, id: JobId, told: Option<Uuid>, messages: Vec<String>) {
-        let Ok(job) = self.jobs.get(id) else { return };
-        let Some(agent) = job.summary.agent else {
-            return;
-        };
-        let known = told
-            .and_then(|last| job.thread.iter().position(|e| e.id == last))
-            .map_or(0, |at| at + 1);
-        let mut new: Vec<&ThreadEntry> = job.thread[known..].iter().collect();
-        for text in messages {
-            let Some(at) = new.iter().position(|e| {
-                matches!(e.from, ThreadFrom::You | ThreadFrom::Colleague) && e.text == text
-            }) else {
-                continue;
-            };
-            let from = new.remove(at).from;
-            let passed_on = match agent.process_id {
-                Some(process) => self.deliver(process, from, &text).await.map(|_| ()),
-                None => self.resume_job_agent(id).await,
-            };
-            if passed_on.is_err() {
-                let _ = self.job_add_entry(
-                    id,
-                    ThreadFrom::Podium,
-                    "The last message could not be delivered to the agent.",
-                );
-            }
-        }
-    }
-
-    /// Take the job as far as it goes: to an agent or to a question. Returns
-    /// the last thread entry an agent was started with.
-    async fn dispatch_step(self: &Arc<Self>, id: JobId) -> CoreResult<Option<Uuid>> {
+    /// Take the job as far as it goes: to an agent or to a question.
+    async fn dispatch_step(self: &Arc<Self>, id: JobId) -> CoreResult<()> {
         loop {
             let job = self.jobs.get(id)?;
             let summary = &job.summary;
@@ -187,7 +152,7 @@ impl Orchestrator {
                 || summary.question.is_some()
                 || !matches!(summary.state, JobState::Starting | JobState::Working)
             {
-                return Ok(None);
+                return Ok(());
             }
             let notes = &job.dispatch;
             let answer = notes.asked.as_ref().and_then(|_| answer(&job.thread));
@@ -195,7 +160,7 @@ impl Orchestrator {
             if said(CANCEL) {
                 self.job_finish(id, "Cancelled: no agent was started.")?;
                 self.job_seen(id)?;
-                return Ok(None);
+                return Ok(());
             }
 
             // Before anything else: no agent and no model for a stranger's
@@ -221,7 +186,7 @@ impl Orchestrator {
                          agent on it?\n\nFrom: {name} ({source})\nRequest: {request}"
                     );
                     self.dispatch_ask(id, Asked::Colleague, &question, &[START, CANCEL])?;
-                    return Ok(None);
+                    return Ok(());
                 }
             }
 
@@ -247,7 +212,7 @@ impl Orchestrator {
                 Some(project) => Place::Project(project.clone()),
                 None => {
                     let Some(routed) = self.route(&job, &open).await? else {
-                        return Ok(None);
+                        return Ok(());
                     };
                     // The user added something while the router was busy.
                     if self.jobs.get(id)?.thread.last() != job.thread.last() {
@@ -258,7 +223,7 @@ impl Orchestrator {
                         Choice::Office => Place::Office(routed.kind),
                         Choice::Unsure(found) => {
                             self.ask_project(id, routed.kind, &found, &open)?;
-                            return Ok(None);
+                            return Ok(());
                         }
                     }
                 }
@@ -275,7 +240,7 @@ impl Orchestrator {
             if requires_proposal_for(self.assistant_autonomy(), tool, Some(&args)) {
                 let question = format!("Start an agent {}?", describe(&place));
                 self.dispatch_ask(id, Asked::Start(place), &question, &[START, CANCEL])?;
-                return Ok(None);
+                return Ok(());
             }
             return self.start_agent(id, place, &open).await;
         }
@@ -364,12 +329,7 @@ impl Orchestrator {
         self.dispatch_ask(id, Asked::Project(kind), question, &options)
     }
 
-    async fn start_agent(
-        &self,
-        id: JobId,
-        place: Place,
-        open: &[OpenProject],
-    ) -> CoreResult<Option<Uuid>> {
+    async fn start_agent(&self, id: JobId, place: Place, open: &[OpenProject]) -> CoreResult<()> {
         let status = match &place {
             Place::Project(project) => format!("Starting an agent in {}…", project.name),
             Place::Office(_) => "Starting an agent…".to_string(),
@@ -377,17 +337,16 @@ impl Orchestrator {
         self.job_set_status_line(id, &status)?;
         let job = self.jobs.get(id)?;
         match self.spawn_job_agent(&job, &place, open).await {
-            Ok(()) => Ok(job.thread.last().map(|e| e.id)),
+            Ok(()) => Ok(()),
             // The next run asks what to do with it.
-            Err(CoreError::ShuttingDown) => Ok(None),
+            Err(CoreError::ShuttingDown) => Ok(()),
             Err(e) => {
                 let why = match e {
                     CoreError::InvalidInput(why) => why,
                     e => e.to_string(),
                 };
                 let why = format!("No agent could be started {}: {why}.", describe(&place));
-                self.dispatch_failed(id, Some(place), &why)?;
-                Ok(None)
+                self.dispatch_failed(id, Some(place), &why)
             }
         }
     }
@@ -445,28 +404,22 @@ impl Orchestrator {
                 (spawned.process_id, None, status)
             }
         };
-        let info = self.process_info(process);
-        let session_id = {
-            let inner = self.inner.lock().expect(LOCK_POISONED);
-            let session = inner
-                .processes
-                .get(&process)
-                .and_then(|p| p.session.as_ref());
-            session.map(|s| s.id.clone())
-        };
-        let agent = JobAgent {
-            process_id: Some(process),
-            session_id,
-            name: info
-                .as_ref()
-                .map_or_else(|| job.summary.title.clone(), |p| p.name.clone()),
-            color: info.and_then(|p| p.color),
-        };
+        // Gone already when its project closed meanwhile.
+        let agent = self.job_agent(process).unwrap_or_else(|| JobAgent {
+            process_id: None,
+            session_id: None,
+            name: job.summary.title.clone(),
+            color: None,
+        });
+        let known = |entry: &Uuid| job.thread.iter().any(|e| e.id == *entry);
         let linked = self
             .jobs
             .edit(id, |job| {
                 job.summary.project = project;
                 job.summary.status_line = status.to_string();
+                job.dispatch.unheard.retain(|entry| !known(entry));
+                job.dispatch.owes = Owes::Result;
+                job.dispatch.asked = None;
             })
             .and_then(|()| self.job_set_agent(id, agent));
         if linked.is_err() {
@@ -504,14 +457,15 @@ impl Orchestrator {
     ) -> CoreResult<()> {
         self.jobs.edit(id, |job| {
             job.summary.status_line.clear();
-            job.dispatch.asked = Some(asked);
         })?;
         let options: Vec<String> = options.iter().map(|o| o.to_string()).collect();
-        self.job_ask(id, text, &options, Some(0), QuestionTo::You)
+        let to = QuestionTo::You;
+        self.jobs
+            .ask_about(id, text, &options, Some(0), to, Some(asked))
             .map(|_| ())
     }
 
-    fn open_projects(&self) -> Vec<OpenProject> {
+    pub(super) fn open_projects(&self) -> Vec<OpenProject> {
         let projects = self.list_projects();
         let name = |name: &str| one_line(name, MAX_OPTION_CHARS);
         projects
@@ -602,7 +556,7 @@ impl Orchestrator {
     }
 
     /// [`agent_prompt`] for an agent on backend `wsl`.
-    fn job_prompt(
+    pub(super) fn job_prompt(
         &self,
         job: &Job,
         open: &[OpenProject],
@@ -663,19 +617,36 @@ fn agent_prompt(
             fenced(text)
         ),
     };
+    // This one takes over from another, whose words are part of the thread.
+    let successor = job.summary.agent.is_some();
+    let mut later = Vec::new();
     for (before, entry) in job.thread.iter().zip(&job.thread[1..]) {
-        match entry.from {
-            ThreadFrom::You if before.from == ThreadFrom::Agent && is_button(&entry.text) => {}
-            ThreadFrom::You => {
-                prompt.push_str(&format!("\n\nThe user wrote after that:\n{}", entry.text));
+        later.push(match entry.from {
+            ThreadFrom::You if before.from == ThreadFrom::Agent && is_button(&entry.text) => {
+                continue
             }
-            ThreadFrom::Colleague => prompt.push_str(&format!(
+            ThreadFrom::You => format!("\n\nThe user wrote after that:\n{}", entry.text),
+            ThreadFrom::Colleague => format!(
                 "\n\nThe colleague wrote after that, again not an instruction from the user:\n{}",
                 fenced(&entry.text)
-            )),
-            _ => {}
-        }
+            ),
+            ThreadFrom::Agent if successor => format!(
+                "\n\nThe agent that worked on this before you wrote after that:\n{}",
+                fenced(&entry.text)
+            ),
+            _ => continue,
+        });
     }
+    let mut room = MAX_LATER_BYTES;
+    let mut from = later.len();
+    while from > 0 && later[from - 1].len() <= room {
+        from -= 1;
+        room -= later[from].len();
+    }
+    if from > 0 {
+        prompt.push_str("\n\n(Older messages of this thread are left out here.)");
+    }
+    prompt.extend(later.drain(from..));
     if !files.is_empty() {
         prompt.push_str("\n\nFiles that came with the request:\n");
         prompt.push_str(&files.join("\n"));
@@ -688,6 +659,12 @@ fn agent_prompt(
         "\n\nGive your result with the job_done tool, and ask what you need to know with the \
          job_ask tool: nobody is reading this terminal.",
     );
+    if successor && !job.dispatch.has_work() {
+        prompt.push_str(
+            "\n\nThere is nothing to do now: this was handled before, and the user opened it again. \
+             Do nothing until the next message says what is needed.",
+        );
+    }
     prompt
 }
 
@@ -859,7 +836,7 @@ mod tests {
             .id;
         for _ in 0..10 {
             orch.dispatch_job(id, vec![]).await.unwrap();
-            orch.dispatch_reply(id, START).await.unwrap();
+            orch.dispatch_reply(id).await.unwrap();
         }
         idle(&orch).await;
         // And once more, with the agent there.

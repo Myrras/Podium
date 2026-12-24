@@ -97,6 +97,10 @@ pub struct JobQuestion {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recommended: Option<usize>,
     pub to: QuestionTo,
+    /// Answered in the agent's terminal, not with an option. It stands in no
+    /// thread and closes by itself ([`JobStore::ask_in_terminal`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub terminal: bool,
 }
 
 /// The project a job is about, kept readable after the project is closed.
@@ -180,8 +184,9 @@ pub struct Job {
     pub(crate) dispatch: DispatchNotes,
 }
 
-/// What the dispatcher has to know about a job again after a restart, while
-/// the job has no agent yet (`orchestrator/dispatch.rs`).
+/// What Podium has to know about a job again after a restart: to give it an
+/// agent (`orchestrator/dispatch.rs`) and to keep that agent on it
+/// (`orchestrator/lifecycle.rs`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub(crate) struct DispatchNotes {
@@ -191,18 +196,41 @@ pub(crate) struct DispatchNotes {
     pub rules: Option<Vec<String>>,
     /// The user let an untrusted colleague's request in.
     pub allowed: bool,
-    /// What its last question was about.
+    /// What Podium's own last question was about.
     pub asked: Option<Asked>,
+    /// The entries the agent still has to get.
+    pub unheard: Vec<Uuid>,
+    /// What the agent has to come back with.
+    pub owes: Owes,
+    /// The agent was cut off in its work: it is told to go on once it runs.
+    pub go_on: bool,
+}
+
+/// Whether the agent still has to finish with a result or a question. Not
+/// after the user took over in its terminal.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Owes {
+    #[default]
+    Nothing,
+    Result,
+    /// It ended its turn without, and was told so.
+    Nudged,
 }
 
 impl DispatchNotes {
     fn is_empty(&self) -> bool {
         *self == Self::default()
     }
+
+    /// Whether there is something for the agent to do.
+    pub fn has_work(&self) -> bool {
+        self.owes != Owes::Nothing || self.go_on || !self.unheard.is_empty()
+    }
 }
 
-/// What a question of the dispatcher's was about. The answer is the first
-/// thing the user wrote after it.
+/// What a question of Podium's own was about. To the dispatcher, the answer
+/// is the first thing the user wrote after it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Asked {
@@ -214,6 +242,12 @@ pub(crate) enum Asked {
     Start(Place),
     /// What to do after a failure, there or before a place was known.
     Failed(Option<Place>),
+    /// Whether to bring the agent back.
+    Resume,
+    /// A prompt in the agent's terminal, with the state the job goes back to.
+    Prompt(JobState),
+    /// The agent stopped without a result.
+    Silent,
 }
 
 /// Where a job's agent runs.
@@ -233,6 +267,8 @@ pub(crate) struct Updated {
     pub text: String,
     /// The question that was open and no longer is.
     pub closed: Option<QuestionId>,
+    /// The added entry.
+    pub entry: Option<Uuid>,
 }
 
 struct Inner {
@@ -438,13 +474,23 @@ impl JobStore {
             if job.summary.state != JobState::Starting {
                 transition(&mut job.summary, JobState::Working)?;
             }
+            job.dispatch.unheard.push(entry.id);
             Ok(Some(entry))
         })
     }
 
     /// The user's answer to `question`. Refused unless that is the open one,
     /// so a double or late click cannot answer twice or answer a newer one.
-    pub fn answer(&self, id: JobId, question: QuestionId, answer: &str) -> CoreResult<Updated> {
+    ///
+    /// The agent gets it as a message, except when a call is `waiting` for it
+    /// or when it is the button of a question of Podium's own about the agent.
+    pub fn answer(
+        &self,
+        id: JobId,
+        question: QuestionId,
+        answer: &str,
+        waiting: bool,
+    ) -> CoreResult<Updated> {
         let entry = new_entry(ThreadFrom::You, answer)?;
         self.update(id, |job| {
             let open = job.summary.question.as_ref();
@@ -453,16 +499,25 @@ impl JobStore {
                     "this question is no longer open".to_string(),
                 ));
             }
+            let button = job.dispatch.asked == Some(Asked::Resume)
+                && open.is_some_and(|q| q.options.iter().any(|o| o == answer));
             // Clears the question.
             transition(&mut job.summary, JobState::Working)?;
+            if !button && !waiting {
+                job.dispatch.unheard.push(entry.id);
+            }
             Ok(Some(entry))
         })
     }
 
     /// A colleague wrote back: closes a question that was theirs to answer.
-    pub fn colleague_reply(&self, id: JobId, text: &str) -> CoreResult<Updated> {
+    /// `waiting` as for [`Self::answer`].
+    pub fn colleague_reply(&self, id: JobId, text: &str, waiting: bool) -> CoreResult<Updated> {
         let entry = new_entry(ThreadFrom::Colleague, text)?;
         self.update(id, |job| {
+            if !waiting {
+                job.dispatch.unheard.push(entry.id);
+            }
             job.summary
                 .question
                 .take_if(|q| q.to == QuestionTo::Colleague);
@@ -541,8 +596,8 @@ impl JobStore {
         files_dir(&self.inner.lock().expect(LOCK_POISONED), id)
     }
 
-    /// Open a question, replacing the one that was open, and add its text to
-    /// the thread. Only one for the user makes the job wait.
+    /// The agent's question, replacing the one that was open. It adds its
+    /// text to the thread. Only one for the user makes the job wait.
     pub fn ask(
         &self,
         id: JobId,
@@ -550,6 +605,20 @@ impl JobStore {
         options: &[String],
         recommended: Option<usize>,
         to: QuestionTo,
+    ) -> CoreResult<(QuestionId, Updated)> {
+        self.ask_about(id, text, options, recommended, to, None)
+    }
+
+    /// [`Self::ask`], for a question of Podium's own when `asked` says what
+    /// it is about.
+    pub fn ask_about(
+        &self,
+        id: JobId,
+        text: &str,
+        options: &[String],
+        recommended: Option<usize>,
+        to: QuestionTo,
+        asked: Option<Asked>,
     ) -> CoreResult<(QuestionId, Updated)> {
         let options: Vec<String> = options
             .iter()
@@ -562,7 +631,11 @@ impl JobStore {
             ));
         }
         let text: String = clean(text).chars().take(MAX_QUESTION_CHARS).collect();
-        let entry = new_entry(ThreadFrom::Agent, &text)?;
+        let from = match asked {
+            Some(Asked::Resume) => ThreadFrom::Podium,
+            _ => ThreadFrom::Agent,
+        };
+        let entry = new_entry(from, &text)?;
         let question_id = QuestionId::new();
         let question = JobQuestion {
             id: question_id,
@@ -570,6 +643,7 @@ impl JobStore {
             text,
             options,
             to,
+            terminal: false,
         };
         let updated = self.update(id, |job| {
             let state = match to {
@@ -578,9 +652,233 @@ impl JobStore {
             };
             transition(&mut job.summary, state)?;
             job.summary.question = Some(question);
+            if asked.is_some() {
+                job.summary.status_line.clear();
+            } else {
+                job.dispatch.owes = Owes::Nothing;
+                job.dispatch.go_on = false;
+            }
+            job.dispatch.asked = asked;
             Ok(Some(entry))
         })?;
         Ok((question_id, updated))
+    }
+
+    /// Have the job say that its agent waits in its terminal ([`Asked::Prompt`]
+    /// or [`Asked::Silent`]). Never in the place of another question, and
+    /// `Silent` only when the agent still stands nudged.
+    pub fn ask_in_terminal(&self, id: JobId, text: &str, silent: bool) -> CoreResult<()> {
+        let question = JobQuestion {
+            id: QuestionId::new(),
+            text: one_line(text, MAX_LINE_CHARS),
+            options: Vec::new(),
+            recommended: None,
+            to: QuestionTo::You,
+            terminal: true,
+        };
+        self.update(id, |job| {
+            let state = job.summary.state;
+            let nudged = state == JobState::Working && job.dispatch.owes == Owes::Nudged;
+            if job.summary.question.is_some() || (silent && !nudged) {
+                return Ok(None);
+            }
+            transition(&mut job.summary, JobState::NeedsYou)?;
+            job.summary.question = Some(question);
+            job.dispatch.asked = Some(match silent {
+                true => Asked::Silent,
+                false => Asked::Prompt(state),
+            });
+            if silent {
+                job.dispatch.owes = Owes::Nothing;
+            }
+            Ok(None)
+        })
+        .map(|_| ())
+    }
+
+    /// The agent no longer waits in its terminal.
+    pub fn close_terminal(&self, id: JobId) -> CoreResult<()> {
+        self.update(id, |job| {
+            close_terminal(job);
+            Ok(None)
+        })
+        .map(|_| ())
+    }
+
+    /// Whether to tell the agent that it ended its turn without a result or a
+    /// question. Yes only once per message it got.
+    pub fn nudge(&self, id: JobId) -> bool {
+        let mut nudge = false;
+        self.amend(|job| {
+            if job.summary.id == id
+                && job.summary.state == JobState::Working
+                && job.summary.question.is_none()
+                && job.dispatch.owes == Owes::Result
+            {
+                job.dispatch.owes = Owes::Nudged;
+                nudge = true;
+            }
+        });
+        nudge
+    }
+
+    /// Whether `about` still has to go to the agent.
+    pub fn wants(&self, about: &About) -> bool {
+        let inner = self.inner.lock().expect(LOCK_POISONED);
+        let job = |id: &JobId| inner.jobs.iter().find(|j| j.summary.id == *id);
+        match about {
+            About::Nothing => true,
+            About::Entry(id, entry) => job(id).is_some_and(|j| j.dispatch.unheard.contains(entry)),
+            About::GoOn(id) => {
+                job(id).is_some_and(|j| j.summary.state == JobState::Working && j.dispatch.go_on)
+            }
+            About::Nudge(id) => job(id).is_some_and(|j| {
+                j.summary.state == JobState::Working
+                    && j.summary.question.is_none()
+                    && j.dispatch.owes == Owes::Nudged
+            }),
+        }
+    }
+
+    /// The agent has to get this entry as a message after all.
+    pub fn unheard(&self, id: JobId, entry: Uuid) {
+        self.amend(|job| {
+            if job.summary.id == id {
+                job.dispatch.unheard.push(entry);
+            }
+        });
+    }
+
+    /// The agent got it.
+    pub fn heard(&self, about: &About) {
+        let (About::Entry(id, _) | About::GoOn(id)) = about else {
+            return;
+        };
+        self.amend(|job| {
+            if job.summary.id != *id {
+                return;
+            }
+            job.dispatch.owes = Owes::Result;
+            let About::Entry(_, entry) = about else {
+                job.dispatch.go_on = false;
+                return;
+            };
+            job.dispatch.unheard.retain(|e| e != entry);
+            // Its result came between the user's message and this moment.
+            let users = |e: &ThreadEntry| e.id == *entry && e.from == ThreadFrom::You;
+            if matches!(job.summary.state, JobState::Ready | JobState::Done)
+                && job.thread.iter().any(users)
+            {
+                job.summary.state = JobState::Working;
+            }
+        });
+    }
+
+    /// Put `agent` on the job, without that counting as news about the job.
+    /// `knows`: the thread a new session was started with.
+    pub fn link(&self, id: JobId, agent: &JobAgent, knows: &[ThreadEntry]) {
+        self.amend(|job| {
+            if job.summary.id != id {
+                return;
+            }
+            if matches!(job.dispatch.asked, Some(Asked::Prompt(_))) {
+                close_terminal(job);
+            }
+            set_agent(&mut job.summary, agent);
+            if job.summary.status_line == STOPPED {
+                job.summary.status_line.clear();
+            }
+            if !knows.is_empty() {
+                let notes = &mut job.dispatch;
+                if notes.has_work() {
+                    notes.owes = Owes::Result;
+                }
+                notes.go_on = false;
+                notes.unheard.retain(|e| !knows.iter().any(|k| k.id == *e));
+            }
+        });
+    }
+
+    /// The agent was started with work that is not in the thread.
+    pub fn gave_work(&self, id: JobId) {
+        self.amend(|job| {
+            if job.summary.id == id {
+                job.dispatch.owes = Owes::Result;
+            }
+        });
+    }
+
+    /// Follow the agents in `running`, by process: their name, colour and
+    /// session. One that is not there was removed: its job keeps the rest.
+    pub fn follow_agents(&self, running: &HashMap<ProcessId, JobAgent>) {
+        self.amend(|job| {
+            let Some(process) = job.summary.agent.as_ref().and_then(|a| a.process_id) else {
+                return;
+            };
+            match running.get(&process) {
+                Some(agent) => set_agent(&mut job.summary, agent),
+                None => gone(job),
+            }
+        });
+    }
+
+    /// The agent in `process` was removed; `last` is what it was then.
+    pub fn agent_removed(&self, process: ProcessId, last: &JobAgent) {
+        self.amend(|job| {
+            if job.summary.agent.as_ref().and_then(|a| a.process_id) == Some(process) {
+                set_agent(&mut job.summary, last);
+                gone(job);
+            }
+        });
+    }
+
+    /// The agent stopped because it was asked to.
+    pub fn agent_stopped(&self, id: JobId) {
+        self.amend(|job| {
+            if job.summary.id == id {
+                stopped(job);
+            }
+        });
+    }
+
+    /// The agent was cut off: it is told to go on if it was at work.
+    pub fn cut_off(&self, id: JobId) {
+        self.amend(|job| {
+            if job.summary.id == id {
+                close_terminal(job);
+                job.dispatch.go_on |= job.dispatch.owes != Owes::Nothing;
+            }
+        });
+    }
+
+    /// The user starts a turn of their own in the terminal of `process`.
+    pub fn user_took_over(&self, process: ProcessId) {
+        self.amend(|job| {
+            if job.summary.agent.as_ref().and_then(|a| a.process_id) == Some(process) {
+                job.dispatch.owes = Owes::Nothing;
+            }
+        });
+    }
+
+    /// Every job with an agent, without the threads.
+    pub fn with_agent(&self) -> Vec<(JobSummary, DispatchNotes)> {
+        let inner = self.inner.lock().expect(LOCK_POISONED);
+        inner
+            .jobs
+            .iter()
+            .filter(|j| j.summary.agent.is_some())
+            .map(|j| (j.summary.clone(), j.dispatch.clone()))
+            .collect()
+    }
+
+    /// The job whose agent is on this CLI session.
+    pub fn by_session(&self, session: &str) -> Option<JobSummary> {
+        let on = |j: &&Job| {
+            let agent = j.summary.agent.as_ref();
+            agent.and_then(|a| a.session_id.as_deref()) == Some(session)
+        };
+        let inner = self.inner.lock().expect(LOCK_POISONED);
+        inner.jobs.iter().find(on).map(|j| j.summary.clone())
     }
 
     /// The agent's result: the job is ready for the user.
@@ -589,8 +887,31 @@ impl JobStore {
         self.update(id, |job| {
             transition(&mut job.summary, JobState::Ready)?;
             job.summary.question = None;
+            job.dispatch.owes = Owes::Nothing;
+            job.dispatch.go_on = false;
             Ok(Some(entry))
         })
+    }
+
+    /// Change what Podium keeps about its agents: no news about a job, so no
+    /// new `updatedAt` or place in the list. What happened to an agent stays
+    /// true when it cannot be saved, so a failed write only gets a warning.
+    fn amend(&self, mut change: impl FnMut(&mut Job)) {
+        let mut inner = self.inner.lock().expect(LOCK_POISONED);
+        let mut changed = false;
+        for job in &mut inner.jobs {
+            // Without the thread, which `change` leaves alone.
+            let before = (job.summary.clone(), job.dispatch.clone());
+            change(job);
+            changed |= before.0 != job.summary || before.1 != job.dispatch;
+        }
+        if !changed {
+            return;
+        }
+        if let Err(e) = save(inner.path.as_deref(), &inner.jobs) {
+            tracing::warn!("saving the jobs failed: {e}");
+        }
+        self.publish(&inner);
     }
 
     /// Apply `change` to one job and add the entry it returns. A change that
@@ -607,7 +928,8 @@ impl JobStore {
         if let Some(entry) = &entry {
             job.thread.push(entry.clone());
             if job.thread.len() > MAX_THREAD_ENTRIES {
-                job.thread.remove(1);
+                let dropped = job.thread.remove(1).id;
+                job.dispatch.unheard.retain(|e| *e != dropped);
             }
         }
         if job == inner.jobs[at] {
@@ -617,6 +939,7 @@ impl JobStore {
         let updated = Updated {
             text: entry.as_ref().map(|e| e.text.clone()).unwrap_or_default(),
             closed: open(&inner.jobs[at]).filter(|q| open(&job) != Some(*q)),
+            entry: entry.as_ref().map(|e| e.id),
         };
         job.summary.updated_at = Utc::now();
         let mut jobs = inner.jobs.clone();
@@ -680,6 +1003,61 @@ fn transition(job: &mut JobSummary, to: JobState) -> CoreResult<()> {
     }
     job.state = to;
     Ok(())
+}
+
+/// Something Podium types into an agent's terminal for its job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum About {
+    Nothing,
+    /// An entry of the thread.
+    Entry(JobId, Uuid),
+    /// That it was cut off and can go on.
+    GoOn(JobId),
+    /// That it ended its turn without a result or a question.
+    Nudge(JobId),
+}
+
+/// What a job says while its agent stands still because it was asked to.
+pub(crate) const STOPPED: &str = "The agent is stopped. Write something to go on.";
+
+fn set_agent(job: &mut JobSummary, agent: &JobAgent) {
+    job.agent = Some(JobAgent {
+        name: one_line(&agent.name, MAX_LINE_CHARS),
+        // An agent that cannot be resumed has none.
+        ..agent.clone()
+    });
+}
+
+fn gone(job: &mut Job) {
+    if let Some(agent) = &mut job.summary.agent {
+        agent.process_id = None;
+    }
+    stopped(job);
+}
+
+fn stopped(job: &mut Job) {
+    close_terminal(job);
+    // A question that is open stays, and so does what follows its answer.
+    if job.summary.state == JobState::Working {
+        job.summary.status_line = STOPPED.to_string();
+        job.dispatch.owes = Owes::Nothing;
+        job.dispatch.go_on = false;
+    }
+}
+
+/// Take a question that is answered in the terminal off the job, which goes
+/// back to where it was: the one change of state outside [`transition`], since
+/// a prompt says nothing about the work.
+fn close_terminal(job: &mut Job) {
+    if !job.summary.question.as_ref().is_some_and(|q| q.terminal) {
+        return;
+    }
+    job.summary.question = None;
+    job.summary.state = match job.dispatch.asked.take() {
+        Some(Asked::Prompt(before)) => before,
+        _ => JobState::Working,
+    };
+    job.summary.seen = job.summary.state == JobState::Done;
 }
 
 fn files_dir(inner: &Inner, id: JobId) -> Option<PathBuf> {
@@ -762,14 +1140,23 @@ fn load(path: &Path) -> Result<Vec<Job>, String> {
     };
     let mut jobs: Vec<Job> = serde_json::from_str(&raw)
         .map_err(|e| format!("{:?} error at line {}", e.classify(), e.line()))?;
-    // Process and project ids are new every run.
-    for job in jobs.iter_mut().map(|j| &mut j.summary) {
-        if let Some(agent) = &mut job.agent {
+    for job in &mut jobs {
+        // Process and project ids are new every run.
+        if let Some(agent) = &mut job.summary.agent {
             agent.process_id = None;
         }
-        if let Some(project) = &mut job.project {
+        if let Some(project) = &mut job.summary.project {
             project.id = None;
         }
+        // The prompt went with the terminal.
+        if matches!(job.dispatch.asked, Some(Asked::Prompt(_))) {
+            close_terminal(job);
+        }
+        let notes = &mut job.dispatch;
+        notes.go_on |= job.summary.state == JobState::Working
+            && job.summary.agent.is_some()
+            && job.summary.question.is_none()
+            && notes.has_work();
     }
     Ok(jobs)
 }
@@ -1166,7 +1553,8 @@ mod tests {
                 "answer",
                 |s, id| {
                     let open = s.get(id)?.summary.question.map(|q| q.id);
-                    s.answer(id, open.unwrap_or_default(), "Yes").map(|_| ())
+                    s.answer(id, open.unwrap_or_default(), "Yes", false)
+                        .map(|_| ())
                 },
                 [None, None, Some(Working), None, None],
             ),
@@ -1232,12 +1620,12 @@ mod tests {
         let question = ask(&store, id, QuestionTo::You);
         let refused = |question| {
             matches!(
-                store.answer(id, question, "Yes"),
+                store.answer(id, question, "Yes", false),
                 Err(CoreError::InvalidInput(_))
             )
         };
         assert!(refused(old));
-        store.answer(id, question, "Yes").unwrap();
+        store.answer(id, question, "Yes", false).unwrap();
         assert!(refused(question));
         let job = store.get(id).unwrap();
         let thread: Vec<_> = job
@@ -1262,7 +1650,7 @@ mod tests {
         let store = store();
         let id = create(&store, "x");
         let question = ask(&store, id, QuestionTo::Colleague);
-        assert!(store.answer(id, question, "Yes").is_err());
+        assert!(store.answer(id, question, "Yes", false).is_err());
         // A message from the user does not answer it either.
         store.send(id, "any news?").unwrap();
         assert!(store.get(id).unwrap().summary.question.is_some());

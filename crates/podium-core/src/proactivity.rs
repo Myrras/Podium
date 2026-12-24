@@ -15,6 +15,9 @@
 //! - an agent that crashed (not a stop on request) becomes the same key with
 //!   reason `crashed`. It goes when the agent is restarted or removed.
 //!
+//! An agent on a job gets neither: its job says it
+//! (`orchestrator/lifecycle.rs`).
+//!
 //! The fingerprint is `question:<since>` / `crashed:<since>`, so a re-file of
 //! the same episode is `Unchanged`: nothing is published, and the frontend's
 //! desktop notification (new item ids on the Responses list) fires only for
@@ -49,6 +52,7 @@ use crate::assistant::{poll_prompt, AssistantPolling};
 use crate::events::PodiumEvent;
 use crate::ids::ProcessId;
 use crate::orchestrator::Orchestrator;
+use crate::process::scrollback::OutputActivity;
 use crate::process::{ProcessKind, ProcessStatus};
 use crate::responses::{ResponseKind, ResponseReason};
 use crate::sweep::SweepOutcome;
@@ -126,25 +130,59 @@ struct Watcher {
     last_poll: Instant,
 }
 
-/// One waiting episode of an agent.
-struct Asking {
+/// One waiting episode of an agent. Also for the agents on a job
+/// (`orchestrator/lifecycle.rs`).
+pub(crate) struct Asking {
     /// When the watcher first saw it waiting: the item's fingerprint, so
     /// every tick of the same episode re-files it as `Unchanged`.
     since: DateTime<Utc>,
     at: Instant,
     /// The user had it on screen: they know, so nothing is filed for this
     /// episode, not even after they leave it.
-    seen: bool,
+    pub seen: bool,
 }
 
 impl Asking {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             since: Utc::now(),
             at: Instant::now(),
             seen: false,
         }
     }
+
+    /// Typing into the agent answers it. A wait that began after the typing
+    /// is a new question (a second prompt between two ticks); one from before
+    /// is the answered prompt still on screen, so its item stays dismissed.
+    pub fn follow(&mut self, typed: Option<Instant>, began: Instant) {
+        if typed.is_some_and(|typed| typed > self.at && began > typed) {
+            *self = Self::new();
+        }
+    }
+}
+
+/// The agents that wait for the user, each with what for, when its provider
+/// says, and when that wait began (the later of the two sources).
+pub(crate) fn waiting_agents(
+    orchestrator: &Orchestrator,
+    activity: &HashMap<ProcessId, OutputActivity>,
+) -> HashMap<ProcessId, (Option<String>, Instant)> {
+    let now = Instant::now();
+    let mut waiting: HashMap<ProcessId, (Option<String>, Instant)> = orchestrator
+        .agents_awaiting_input()
+        .into_iter()
+        .map(|(id, since)| (id, (None, since)))
+        .collect();
+    for (id, activity) in activity {
+        if activity.state == Some(ReportedState::Waiting) {
+            let began = now
+                .checked_sub(Duration::from_millis(activity.state_ms.unwrap_or(0)))
+                .unwrap_or(now);
+            let began = waiting.get(id).map_or(began, |(_, ui)| began.max(*ui));
+            waiting.insert(*id, (activity.waiting_for.clone(), began));
+        }
+    }
+    waiting
 }
 
 impl Watcher {
@@ -303,23 +341,7 @@ impl Watcher {
         // left; restarts and crashes are handled as they happen (`on_event`).
         orchestrator
             .reconcile_agent_responses(&processes.iter().map(|p| p.id).collect::<Vec<_>>())?;
-        // What each waiting agent waits for, when its provider says, and
-        // when that wait began (the later of the two sources).
-        let now = Instant::now();
-        let mut waiting: HashMap<ProcessId, (Option<String>, Instant)> = orchestrator
-            .agents_awaiting_input()
-            .into_iter()
-            .map(|(id, since)| (id, (None, since)))
-            .collect();
-        for (id, activity) in orchestrator.output_activity() {
-            if activity.state == Some(ReportedState::Waiting) {
-                let began = now
-                    .checked_sub(Duration::from_millis(activity.state_ms.unwrap_or(0)))
-                    .unwrap_or(now);
-                let began = waiting.get(&id).map_or(began, |(_, ui)| began.max(*ui));
-                waiting.insert(id, (activity.waiting_for, began));
-            }
-        }
+        let mut waiting = waiting_agents(orchestrator, &orchestrator.output_activity());
         let ended: Vec<ProcessId> = self
             .asking
             .keys()
@@ -351,16 +373,7 @@ impl Watcher {
                 continue;
             }
             let asking = self.asking.entry(process.id).or_insert_with(Asking::new);
-            // Typing into the agent answers it (`write_stdin` dismisses the
-            // item). A wait that began after the typing is a new question (a
-            // second prompt between two ticks); one from before is the
-            // answered prompt still on screen, so its item stays dismissed.
-            if orchestrator
-                .last_user_input(process.id)
-                .is_some_and(|typed| typed > asking.at && began > typed)
-            {
-                *asking = Asking::new();
-            }
+            asking.follow(orchestrator.last_user_input(process.id), began);
             if process.viewing {
                 asking.seen = true;
                 orchestrator.remove_agent_response(process.id)?;

@@ -27,7 +27,7 @@ use crate::error::{CoreError, CoreResult};
 use crate::events::{EventBus, PodiumEvent};
 use crate::ids::{CommentId, LinkId, TodoId};
 use crate::ids::{PendingId, ProcessId, ProjectId, ProposalId, ResponseId, ScratchpadId};
-use crate::jobs::JobStore;
+use crate::jobs::{JobAgent, JobState, JobStore};
 use crate::platform::WslBackend;
 use crate::process::pty::{ExitCallback, PtyProcess, TermChunk};
 use crate::process::scrollback::{OutputActivity, ScrollbackBuffer};
@@ -48,8 +48,10 @@ mod delivery;
 mod dispatch;
 mod jobs;
 mod lifecycle;
+mod office;
 
 pub use delivery::Delivery;
+pub use lifecycle::JobWatchConfig;
 
 /// Capacity (in chunks) of each process's raw-output broadcast channel.
 const CHUNK_CHANNEL_CAPACITY: usize = 1024;
@@ -247,6 +249,16 @@ impl ManagedProcess {
         }
     }
 
+    /// How a job knows this agent; `running` is its process id, if any.
+    fn job_agent(&self, running: Option<ProcessId>) -> JobAgent {
+        JobAgent {
+            process_id: running,
+            session_id: self.session.as_ref().map(|s| s.id.clone()),
+            name: self.spec.name.clone(),
+            color: self.spec.color.clone(),
+        }
+    }
+
     /// When the UI reported the prompt that is still up: nothing was printed
     /// since.
     fn prompt_reported(&self) -> Option<Instant> {
@@ -359,11 +371,13 @@ pub struct Orchestrator {
     /// The last Git board per project and scope (survives restarts).
     boards: BoardStore,
     /// Every request with its thread ([`crate::jobs`]).
-    jobs: JobStore,
+    jobs: Arc<JobStore>,
     /// Calls holding on for the answer to a job's question.
     answer_waiters: jobs::AnswerWaiters,
     /// Which jobs are being given an agent right now.
     dispatcher: dispatch::Dispatcher,
+    /// Which jobs are getting their agent back right now.
+    reviving: lifecycle::Reviving,
     /// Global, cross-project agent settings (command override + default args
     /// per adapter, plus the merge mode).
     agent_settings: AgentSettingsStore,
@@ -408,9 +422,10 @@ impl Orchestrator {
             assistant: Arc::new(AssistantManager::new(events.clone())),
             assistant_toggle: tokio::sync::Mutex::new(()),
             sweep: Arc::new(SweepManager::new()),
-            jobs: JobStore::new(events.clone()),
+            jobs: Arc::new(JobStore::new(events.clone())),
             answer_waiters: Mutex::default(),
             dispatcher: dispatch::Dispatcher::default(),
+            reviving: Mutex::default(),
             events,
             supervisor,
             adapters: AdapterRegistry::default(),
@@ -876,6 +891,7 @@ impl Orchestrator {
                 suggest_worktree: false,
                 subagent: Some(kind),
                 subagent_lean: lean,
+                color: None,
             })
             .await?;
         Ok(SubagentSpawned {
@@ -1478,9 +1494,9 @@ impl Orchestrator {
     }
 
     /// File Podium's own item about an agent, keyed `agent:<id>`: a question
-    /// it waits on or a crash ([`crate::proactivity`]). A re-file with the
-    /// same fingerprint is `Unchanged` and publishes nothing, so the UI only
-    /// notifies about news.
+    /// it waits on or a crash ([`crate::proactivity`]). Not for an agent on a
+    /// job. A re-file with the same fingerprint is `Unchanged` and publishes
+    /// nothing, so the UI only notifies about news.
     pub(crate) fn file_agent_response(
         &self,
         process: &ProcessInfo,
@@ -1489,6 +1505,10 @@ impl Orchestrator {
         fingerprint: String,
         text: String,
     ) -> CoreResult<()> {
+        // The job says it.
+        if self.job_by_process(process.id).is_some() {
+            return Ok(());
+        }
         let item = self.agent_response_item(process, kind, reason, fingerprint, text);
         self.responses()
             .upsert(item, |items| self.publish_responses(items))
@@ -1530,15 +1550,15 @@ impl Orchestrator {
     }
 
     /// File a "ready to review" item for an agent, unless the user is
-    /// looking at it. `text` is the agent's summary. A second filing while
-    /// the first is still listed only updates its text (see
-    /// [`ResponseStore::upsert_review`]), so it notifies once.
+    /// looking at it or it is on a job. `text` is the agent's summary. A
+    /// second filing while the first is still listed only updates its text
+    /// (see [`ResponseStore::upsert_review`]), so it notifies once.
     pub(crate) fn file_review_response(
         &self,
         process: &ProcessInfo,
         text: String,
     ) -> CoreResult<()> {
-        if process.viewing {
+        if process.viewing || self.job_by_process(process.id).is_some() {
             return Ok(());
         }
         let item = self.agent_response_item(
@@ -1898,6 +1918,7 @@ impl Orchestrator {
             // resurface later.
             tracing::warn!("clearing remembered agent sessions failed: {e}");
         }
+        self.pick_up_jobs(id).await;
         Ok(id)
     }
 
@@ -1975,6 +1996,23 @@ impl Orchestrator {
             );
             return Ok(());
         }
+        // The agent of a job comes back for that job: once, and not when it is
+        // finished with.
+        let job = self.jobs.by_session(&entry.session_id);
+        let _reviving = match &job {
+            Some(job) => Some(self.reviving(job.id).await),
+            None => None,
+        };
+        let job = match job {
+            Some(job) => {
+                let job = self.jobs.get(job.id)?.summary;
+                if job.state == JobState::Done || self.has_agent(&job) {
+                    return Ok(());
+                }
+                Some(job)
+            }
+            None => None,
+        };
         // A worktree the agent already made under the requested name is not
         // asked for again — nor offered by the "suggest worktree" setting —
         // since that would make a `-2` copy. An unnamed request cannot be
@@ -2002,8 +2040,15 @@ impl Orchestrator {
                 suggest_worktree: !made,
                 subagent: None,
                 subagent_lean: false,
+                color: job
+                    .as_ref()
+                    .and_then(|j| j.agent.as_ref())
+                    .and_then(|a| a.color.clone()),
             })
             .await?;
+        if let Some(job) = &job {
+            self.link_agent(job.id, process_id, &[]);
+        }
         self.reassign_restored(
             project_id,
             root,
@@ -2011,6 +2056,9 @@ impl Orchestrator {
             &entry.todo_ids,
             &entry.scratchpad_ids,
         );
+        if let Some(job) = job {
+            self.post_to_agent(job.id, process_id);
+        }
         Ok(())
     }
 
@@ -2083,6 +2131,7 @@ impl Orchestrator {
 
     /// Close a project, stopping and removing all of its processes.
     pub async fn close_project(&self, id: ProjectId) -> CoreResult<()> {
+        let mut agents = Vec::new();
         let removed: Vec<ProcessId> = {
             let mut inner = self.inner.lock().expect(LOCK_POISONED);
             if inner.projects.remove(&id).is_none() {
@@ -2097,6 +2146,7 @@ impl Orchestrator {
                 .collect();
             for pid in &ids {
                 if let Some(mut p) = inner.processes.remove(pid) {
+                    agents.push((*pid, p.job_agent(None)));
                     p.restart.cancel();
                     if let Some(pty) = &p.pty {
                         pty.stop();
@@ -2112,6 +2162,9 @@ impl Orchestrator {
                 .retain(|_, pid| !ids.contains(pid));
             ids
         };
+        for (pid, agent) in agents {
+            self.jobs.agent_removed(pid, &agent);
+        }
         for pid in removed {
             self.events.publish(PodiumEvent::ProcessRemoved {
                 project_id: id,
@@ -2971,6 +3024,7 @@ impl Orchestrator {
             suggest_worktree: true,
             subagent: None,
             subagent_lean: false,
+            color: None,
         })
         .await
     }
@@ -2997,6 +3051,7 @@ impl Orchestrator {
             suggest_worktree,
             subagent,
             subagent_lean,
+            color,
         } = req;
         let (root, wsl, agents, existing_names, session_color) = {
             let inner = self.inner.lock().expect(LOCK_POISONED);
@@ -3029,7 +3084,7 @@ impl Orchestrator {
                 .filter(|p| p.project_id == project_id)
                 .map(|p| p.spec.name.clone())
                 .collect();
-            let color = pick_session_color(&inner, project_id);
+            let color = color.unwrap_or_else(|| pick_session_color(&inner, project_id));
             (root, wsl, agents, names, color)
         };
         // Adapter precedence: an explicit choice, then the project's pinned
@@ -3375,6 +3430,7 @@ impl Orchestrator {
     /// The events of one removal: the process itself, then each project
     /// whose to-dos/scratchpads lost their link to it.
     fn publish_removed(&self, id: ProcessId, removed: Removed) {
+        self.jobs.agent_removed(id, &removed.agent);
         self.events.publish(PodiumEvent::ProcessRemoved {
             project_id: removed.project_id,
             process_id: id,
@@ -3945,18 +4001,26 @@ impl Orchestrator {
              it again:\n\n",
         );
         prompt.push_str(answer);
-        self.spawn_agent(
-            project_id,
-            Some(adapter_id),
-            None,
-            Some(prompt),
-            todo_ids,
-            Vec::new(),
-            false,
-            None,
-            None,
-        )
-        .await
+        let fresh = self
+            .spawn_agent(
+                project_id,
+                Some(adapter_id),
+                None,
+                Some(prompt),
+                todo_ids,
+                Vec::new(),
+                false,
+                None,
+                None,
+            )
+            .await?;
+        // The job goes along, or its next message would wake the old one.
+        if let Some(job) = self.job_by_process(process_id) {
+            self.link_agent(job, fresh, &[]);
+            self.jobs.gave_work(job);
+            self.post_to_agent(job, fresh);
+        }
+        Ok(fresh)
     }
 
     /// Request a graceful stop (SIGTERM, then SIGKILL after a grace period).
@@ -3968,16 +4032,10 @@ impl Orchestrator {
     /// one ends `stopped` — and the assistant is not nudged about a stop it
     /// asked for. The user's stop is [`Self::stop_subagent`].
     pub async fn stop_process(&self, id: ProcessId) -> CoreResult<()> {
-        // Asked while the CLI still runs: a clean exit removes the record of
-        // which session a `/clear` moved it to.
-        let probe = live_probe(&self.inner.lock().expect(LOCK_POISONED), id);
-        let followed = read_live_sessions(probe.into_iter().collect()).await;
+        self.follow_session(id).await;
         {
             let mut guard = self.inner.lock().expect(LOCK_POISONED);
             let inner = &mut *guard;
-            for (probe, live) in followed {
-                apply_live_session(inner, &probe, live);
-            }
             if subagent_unstarted(inner, id) {
                 inner.subagents.finish(
                     &id,
@@ -3991,6 +4049,17 @@ impl Orchestrator {
             }
         }
         request_stop(&self.inner, &self.events, id)
+    }
+
+    /// Asked while the CLI still runs: a clean exit removes the record of
+    /// which session a `/clear` moved it to.
+    async fn follow_session(&self, id: ProcessId) {
+        let probe = live_probe(&self.inner.lock().expect(LOCK_POISONED), id);
+        let followed = read_live_sessions(probe.into_iter().collect()).await;
+        let mut inner = self.inner.lock().expect(LOCK_POISONED);
+        for (probe, live) in followed {
+            apply_live_session(&mut inner, &probe, live);
+        }
     }
 
     /// Stop the process if running, wait for it to exit, then start it again.
@@ -4047,8 +4116,11 @@ impl Orchestrator {
             scrollback.lock().expect(LOCK_POISONED).note_stimulus();
         }
         // Before the write: the key may close the menu it goes to.
-        delivery::note_typing(&self.inner, id, bytes);
+        let starts_turn = delivery::note_typing(&self.inner, id, bytes);
         pty.write(bytes)?;
+        if starts_turn {
+            self.jobs.user_took_over(id);
+        }
         if is_user_input(bytes) {
             // The user took it from here: a "ready to review" item is done,
             // a question answered. Not worth failing the keystroke over.
@@ -4237,6 +4309,8 @@ impl Orchestrator {
             .into_iter()
             .map(|(_, root, entry)| (root, entry))
             .collect();
+        // On the same sessions: this is how a job finds its agent back.
+        self.follow_job_agents();
         if let Err(e) = self.session_memory.remember_all(entries) {
             tracing::warn!("remembering agent sessions failed: {e}");
         }
@@ -4276,6 +4350,8 @@ struct AgentSpawn {
     /// A sub-agent started lean ([`crate::subagent::launch_args`]); ignored
     /// for a project agent.
     subagent_lean: bool,
+    /// The colour a job's agent had before; `None` picks one.
+    color: Option<String>,
 }
 
 /// What [`Orchestrator::spawn_agent_core`] made: the process, and for a
@@ -4916,6 +4992,7 @@ fn scratchpad_assigned_agent_of(
 /// What [`take_process`] took out, for [`Orchestrator::publish_removed`].
 struct Removed {
     project_id: ProjectId,
+    agent: JobAgent,
     cleared: ClearedAssignments,
 }
 
@@ -4933,6 +5010,7 @@ fn take_process(inner: &mut Inner, id: ProcessId) -> Option<Removed> {
     }
     Some(Removed {
         project_id: p.project_id,
+        agent: p.job_agent(None),
         cleared,
     })
 }
