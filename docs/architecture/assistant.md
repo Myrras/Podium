@@ -282,12 +282,6 @@ Push-to-talk and read-aloud, both on the machine itself (`podium_core::voice`).
   as one utterance. `say` gets `voice::speakable(text)` (no code blocks, HTML
   tags, link targets or markup) on stdin; a new read-out or the toggle going
   off kills the running one. The toggle is not persisted.
-- **Ticket triage**: `startTriage` turns read-aloud on and sends
-  `TRIAGE_PROMPT` as the user's turn. The mode is that prompt: list the
-  `tweedelijn-tickets` queue read-only, summarise one ticket in 1–2 sentences,
-  wait for the dictated verdict, draft the answer in the skill's format.
-  Drafts only; the prompt forbids posting or writing anywhere. Nothing in the
-  backend enforces that beyond the autonomy gate.
 
 ## Attachments
 

@@ -173,22 +173,19 @@ describe("AssistantChat — voice", () => {
     expect(mic).toHaveAttribute("aria-pressed", "false");
   });
 
-  it("toggles read-aloud and starts ticket triage from the header", async () => {
+  it("toggles read-aloud from the header", async () => {
     const setVoice = vi.fn();
-    const startTriage = vi.fn(() => Promise.resolve(true));
-    useAssistantStore.setState({ setVoice, startTriage });
+    useAssistantStore.setState({ setVoice });
     const user = userEvent.setup();
     renderChat();
     await user.click(screen.getByLabelText("Read replies aloud"));
     expect(setVoice).toHaveBeenCalledWith(true);
-    await user.click(screen.getByLabelText("Start ticket triage"));
-    expect(startTriage).toHaveBeenCalledTimes(1);
   });
 
   it("hides the voice controls while the assistant is off", () => {
     seed(false);
     renderChat();
-    expect(screen.queryByLabelText("Start ticket triage")).toBeNull();
+    expect(screen.queryByLabelText("Read replies aloud")).toBeNull();
     expect(screen.queryByLabelText("Hold to talk")).toBeNull();
   });
 });

@@ -357,23 +357,7 @@ interface AssistantState {
   setVoice: (on: boolean) => void;
   /** Transcribe a push-to-talk recording and send it as the user's turn. */
   dictate: (audio: Uint8Array) => Promise<void>;
-  /**
-   * Ticket triage: voice on, then the triage prompt as the user's turn. Only
-   * the user starts it; the prompt itself keeps the assistant to drafts.
-   */
-  startTriage: () => Promise<boolean>;
 }
-
-/**
- * The user's turn that starts ticket triage. Drafts only: the assistant reads
- * the queue and writes answers in the chat, never to the ticket system.
- */
-export const TRIAGE_PROMPT = `Ticket triage, by voice. Drafts only: post nothing and write nothing anywhere — not to the ticket system, Slack, GitLab or the 2e-lijn artifact — and click nothing in the browser.
-
-1. Get the queue with the tweedelijn-tickets skill: only its read-only steps that list the 2nd-line tickets not yet assigned to anyone (number, subject, customer, deadline). Read each ticket with get-vraag.
-2. Go through the tickets one at a time. For each, say in one or two plain sentences (no markdown, no lists) who asks what. Then stop and wait for my verdict.
-3. My verdict comes dictated. Draft the answer in the skill's "Antwoorden opstellen" format, as raw HTML in one code block, and name the status group the skill would give it. Do not read the draft out: say "Draft ready", then move on to the next ticket.
-4. Say when the queue is done. Stop when I say stop.`;
 
 /** Id of the last chat row read aloud; only newer assistant rows are read. */
 let spokenUpTo = 0;
@@ -466,10 +450,6 @@ export const useAssistantStore = create<AssistantState>((set, get) => ({
     } catch (e) {
       get().pushNotice(toIpcError(e).message);
     }
-  },
-  startTriage: async () => {
-    if (!get().voice) get().setVoice(true);
-    return get().send(TRIAGE_PROMPT);
   },
   loadSubagents: async () => {
     const gen = subagentsSnapshotGen;

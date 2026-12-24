@@ -441,12 +441,6 @@ they did.
   `brew install whisper-cpp` and a model at
   `~/Library/Application Support/com.podium.app/whisper/ggml-base.bin`; the
   chat says how to get either when it is missing.
-- **Ticket triage** — the ticket button in the header turns read-aloud on
-  and asks the assistant to go through the 2nd-line queue (the
-  `tweedelijn-tickets` skill) one ticket at a time: a one- or two-sentence
-  summary read out, your verdict dictated back, an answer drafted in the chat.
-  Drafts only: it posts nothing and writes nothing to the ticket system. Say
-  "stop" to end it.
 
 ![The assistant parking a destructive action as a proposal card, then spawning an agent](docs/media/assistant.gif)
 

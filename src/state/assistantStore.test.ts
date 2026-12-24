@@ -87,11 +87,7 @@ vi.mock("./agentActivityStore", () => ({
 
 import { useFloorStore } from "./floorStore";
 import { useLayoutStore } from "./layoutStore";
-import {
-  resetSeenResponses,
-  TRIAGE_PROMPT,
-  useAssistantStore,
-} from "./assistantStore";
+import { resetSeenResponses, useAssistantStore } from "./assistantStore";
 
 function responseItem(overrides: Partial<ResponseItem> = {}): ResponseItem {
   return {
@@ -1224,14 +1220,5 @@ describe("assistantStore — voice", () => {
       "Nothing heard. Hold the mic button while you speak.",
       "whisper.cpp is not installed: run `brew install whisper-cpp`, then try again.",
     ]);
-  });
-
-  it("starts ticket triage with the voice on and a drafts-only prompt", async () => {
-    await useAssistantStore.getState().startTriage();
-    expect(useAssistantStore.getState().voice).toBe(true);
-    expect(assistantSend).toHaveBeenCalledWith(TRIAGE_PROMPT, []);
-    expect(TRIAGE_PROMPT).toContain("tweedelijn-tickets");
-    expect(TRIAGE_PROMPT).toContain("Drafts only");
-    expect(TRIAGE_PROMPT).toContain("Antwoorden opstellen");
   });
 });

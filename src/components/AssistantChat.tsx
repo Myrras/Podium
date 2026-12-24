@@ -35,7 +35,6 @@ import {
   ReplyIcon,
   SendIcon,
   StopIcon,
-  TriageIcon,
   VoiceOffIcon,
   VoiceOnIcon,
 } from "./icons";
@@ -263,7 +262,6 @@ export function AssistantChat({
   const voice = useAssistantStore((s) => s.voice);
   const setVoice = useAssistantStore((s) => s.setVoice);
   const dictate = useAssistantStore((s) => s.dictate);
-  const startTriage = useAssistantStore((s) => s.startTriage);
   const [mic, setMic] = useState<"idle" | "recording" | "transcribing">("idle");
   const recording = useRef<Promise<Recording> | null>(null);
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
@@ -563,27 +561,16 @@ export function AssistantChat({
             </button>
           )}
           {enabled && (
-            <>
-              <button
-                type="button"
-                className={styles.iconBtn}
-                aria-label="Read replies aloud"
-                title="Read the assistant's replies aloud (macOS say, on this machine)"
-                aria-pressed={voice}
-                onClick={() => setVoice(!voice)}
-              >
-                {voice ? <VoiceOnIcon /> : <VoiceOffIcon />}
-              </button>
-              <button
-                type="button"
-                className={styles.iconBtn}
-                aria-label="Start ticket triage"
-                title="Ticket triage by voice: the 2nd-line queue read out one ticket at a time, answers drafted from your verdict. Drafts only, nothing is posted."
-                onClick={() => void startTriage()}
-              >
-                <TriageIcon />
-              </button>
-            </>
+            <button
+              type="button"
+              className={styles.iconBtn}
+              aria-label="Read replies aloud"
+              title="Read the assistant's replies aloud (macOS say, on this machine)"
+              aria-pressed={voice}
+              onClick={() => setVoice(!voice)}
+            >
+              {voice ? <VoiceOnIcon /> : <VoiceOffIcon />}
+            </button>
           )}
           <select
             className={styles.autonomy}
