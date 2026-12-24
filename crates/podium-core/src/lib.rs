@@ -26,6 +26,7 @@ pub mod proactivity;
 pub mod process;
 pub mod project;
 pub mod responses;
+mod router;
 pub mod scratchpad;
 pub mod subagent;
 pub mod sweep;

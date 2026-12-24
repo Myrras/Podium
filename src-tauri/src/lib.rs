@@ -234,6 +234,9 @@ pub fn run() {
                     podium_core::ProactivityConfig::default(),
                 );
             });
+            // From here on a job gets its agent. After the jobs file and the
+            // assistant's setup above, which it reads.
+            state.orchestrator.start_dispatcher();
             // Remove agents that have been exited for the configured time
             // (Settings → Agents, default 5 minutes, 0 = never). Same reason
             // as above for spawning it from inside the runtime.
