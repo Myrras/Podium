@@ -328,7 +328,8 @@ away (**Chat** in its header). In Floor mode the front desk takes its place.
   you wrote meanwhile. Podium asks first when it
   crashes twice in 10 minutes, or when the job was at work more than 12 hours ago
   or "remember agent sessions" is off. If the conversation is gone, a new agent
-  takes over with the whole thread. The job says so when the agent waits in its
+  takes over with the whole thread, in the worktree of the first one if that is
+  still there. The job says so when the agent waits in its
   terminal, and when it stopped without a result (not for Windows, WSL and Auggie
   agents). The agent of a finished job leaves after 10 minutes; a message brings
   it back.

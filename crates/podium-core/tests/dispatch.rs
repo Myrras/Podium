@@ -820,7 +820,10 @@ async fn a_job_starts_with_what_fits_and_says_what_was_left_out() {
     rule_for(&s, "webshop", "Test the checkout");
     s.router("exit 1");
     let id = s.create("Fix the footer", Some(s.webshop)).await;
-    let job = s.started(id).await;
+    // The notice comes just after the agent.
+    let job = s
+        .until(id, "no notice", |job| !notices(job).is_empty())
+        .await;
     assert_eq!(job.summary.question, None);
     assert!(!s.asked().is_empty());
     let prompt = &s.launches()[0].0;
@@ -833,5 +836,38 @@ async fn a_job_starts_with_what_fits_and_says_what_was_left_out() {
           Settings → Assistant → Rules."
         ]
     );
+    s.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "the fake CLIs are POSIX shell")]
+async fn an_agent_that_takes_over_gets_the_picked_rules_too() {
+    let s = setup(4).await;
+    let id = s.create("Fix the footer", Some(s.webshop)).await;
+    let first = s.started(id).await.summary.agent.unwrap().process_id;
+    assert!(s.asked().is_empty());
+
+    // They no longer fit when its agent, which has no session, is gone.
+    big_rules(&s, 10);
+    s.router_answers(r#"{"project":"planning","rules":[1,12]}"#);
+    s.orch.stop_process(first.unwrap()).await.unwrap();
+    s.until(id, "still there", |job| {
+        let process = job.summary.agent.as_ref().and_then(|a| a.process_id);
+        let info = process.and_then(|p| s.orch.process_info(p));
+        info.is_none_or(|p| matches!(p.status, podium_core::ProcessStatus::Exited { .. }))
+    })
+    .await;
+    s.orch.job_send(id, "In both themes").await.unwrap();
+    let job = s.orch.job_get(id).unwrap();
+    assert_eq!(project(&job), "webshop");
+    assert_eq!(job.summary.status_line, "");
+    assert_eq!(s.asked().len(), 1);
+    let launches = s.launches();
+    assert_eq!(launches.len(), 2);
+    let prompt = &launches[1].0;
+    assert!(prompt.contains("Never  push on Fridays\n- Big09 x"));
+    assert!(!prompt.contains("Sam prefers") && !prompt.contains("Big00"));
+    assert!(prompt.contains("\nIn both themes\n"));
+    assert!(notices(&job).is_empty());
     s.stop().await;
 }
