@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -108,6 +109,20 @@ const sampleClients: McpClientInfo[] = [
 
 let pollingInterval = 10;
 
+const ada = {
+  source: "slack",
+  id: "U01",
+  name: "Ada",
+  conversation: "D1",
+  autoAnswer: false,
+};
+const sampleColleagues = {
+  trusted: [ada],
+  known: [
+    { job: "job-7", source: "Teams", name: "Grace", title: "Sample export" },
+  ],
+};
+
 const invoke = vi.fn((cmd: string, args?: unknown) => {
   switch (cmd) {
     case "mcp_clients_status":
@@ -147,6 +162,16 @@ const invoke = vi.fn((cmd: string, args?: unknown) => {
           teams: [],
         },
       });
+    case "assistant_colleagues_get":
+      return Promise.resolve(sampleColleagues);
+    case "assistant_colleague_auto_answer":
+      return Promise.resolve({
+        ...sampleColleagues,
+        trusted: [{ ...ada, autoAnswer: true }],
+      });
+    case "assistant_colleague_trust":
+    case "assistant_colleague_remove":
+      return Promise.resolve({ trusted: [], known: [] });
     case "assistant_polling_set":
       return Promise.resolve(args);
     case "backend_settings_get":
@@ -496,6 +521,51 @@ describe("SettingsModal — Assistant tab", () => {
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("assistant_new_conversation", {
         stopSubagents: false,
+      }),
+    );
+  });
+
+  it("shows the trusted colleagues and changes them", async () => {
+    render(<SettingsModal open onClose={() => undefined} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
+    const card = await screen.findByRole("group", { name: "Ada (Slack)" });
+    const toggle = within(card).getByRole("switch", {
+      name: "Answers go out by themselves",
+    });
+    expect(toggle).toHaveAttribute("aria-checked", "false"); // default off
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "true"));
+    expect(invoke).toHaveBeenCalledWith("assistant_colleague_auto_answer", {
+      source: "slack",
+      id: "U01",
+      enabled: true,
+    });
+
+    fireEvent.click(within(card).getByRole("button", { name: "Remove Ada" }));
+    await screen.findByText(/Nobody has written yet/);
+    expect(invoke).toHaveBeenCalledWith("assistant_colleague_remove", {
+      source: "slack",
+      id: "U01",
+    });
+  });
+
+  it("offers only colleagues who wrote before, with nowhere to type an id", async () => {
+    render(<SettingsModal open onClose={() => undefined} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
+    const pick = await screen.findByLabelText("Colleague who wrote before");
+    expect([...pick.querySelectorAll("option")].map((o) => o.value)).toEqual([
+      "",
+      "job-7",
+    ]);
+    const form = pick.closest("form")!;
+    expect(form.querySelector("input")).toBeNull();
+    const add = within(form).getByRole("button", { name: "Add" });
+    expect(add).toBeDisabled();
+    fireEvent.change(pick, { target: { value: "job-7" } });
+    fireEvent.click(add);
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("assistant_colleague_trust", {
+        job: "job-7",
       }),
     );
   });

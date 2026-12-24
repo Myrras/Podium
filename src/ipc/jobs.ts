@@ -23,6 +23,7 @@ export type JobOrigin =
       source: string;
       conversation: string;
       thread: string;
+      /** Trusted when the job was made, so it started without the user. */
       trusted: boolean;
     };
 
@@ -76,6 +77,8 @@ export interface JobSummary {
   linked: JobId[];
   /** Whether the user has seen the latest question or result. */
   seen: boolean;
+  /** The user lets the agent on a colleague's job change things. */
+  changesAllowed?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -115,6 +118,11 @@ export function jobAnswer(
   answer: string,
 ): Promise<void> {
   return invoke("job_answer", { id, questionId, answer });
+}
+
+/** Let the agent on a colleague's job change things from now on. */
+export function jobAllowChanges(id: JobId): Promise<void> {
+  return invoke("job_allow_changes", { id });
 }
 
 /** The user looked at the job: a `ready` one becomes `done`. */

@@ -55,6 +55,10 @@ pub struct RememberedSession {
     /// the defaults.
     #[serde(default)]
     pub args: Option<Vec<String>>,
+    /// Limited to reading because of its job ([`crate::trust`]): restored for
+    /// that job or not at all.
+    #[serde(default)]
+    pub only_reads: bool,
     /// Whether it was spawned to work in a worktree, and under which name —
     /// both shape its identity prompt, so a restore passes them on again.
     #[serde(default)]
@@ -226,6 +230,7 @@ mod tests {
             todo_ids: Vec::new(),
             scratchpad_ids: Vec::new(),
             args: None,
+            only_reads: false,
             worktree: false,
             worktree_name: None,
         }

@@ -20,7 +20,7 @@ Optional fields are left out of the JSON when not set. The frontend types are
 in `src/ipc/jobs.ts`.
 
 - `origin`: `you`, or `colleague` with the address to reply to and whether they
-  are trusted. `job_create` over IPC is always `you`: the webview cannot claim
+  were trusted when it was made. `job_create` over IPC is always `you`: the webview cannot claim
   to be a colleague.
 - `project`: `root` is the canonical root the to-dos are keyed by, `name` a
   snapshot, so the card still reads right once the project is closed. `id` is
@@ -324,7 +324,7 @@ become one entry.
 **Who said it.** The first sender is the asker (`Intake.asker`, their id). Text
 of anyone else in the thread starts with "From <name>, someone else in this
 conversation:", also when they use the asker's name. `Orchestrator::is_trusted`
-(source, sender id) says who is trusted: nobody yet.
+(source, sender id) says who is trusted: see [Who asks](#who-asks).
 
 **Once.** `Intake.heard` keeps the id, time and sender of each message, written
 in the same change as its text. A message is known by its id, or by its sender
@@ -332,11 +332,13 @@ and the second it was sent, in any job of that conversation: a time in another
 format or another thread id from the model does not bring it back.
 
 **A colleague's text waits for the user** (`DispatchNotes.held`) unless they are
-trusted or it is a follow-up for an agent that is running on an unfinished job:
+trusted or it is a follow-up of the asker, whom the user let in, for an agent
+that is running on an unfinished job:
 
 | Job | Question | Yes | No |
 | --- | -------- | --- | -- |
-| no agent, not finished | `Start` / `Cancel` | to the dispatcher | `done` |
+| no agent, not finished | `Start` / `Cancel` / `Start, and always for <name>` | to the dispatcher | `done` |
+| no agent, only someone else's text is held | `Go on` / `Ignore` | to the dispatcher | to the dispatcher without it |
 | finished | `Go on` / `Ignore` | the same agent, else the dispatcher | `done` |
 | agent not running | `Go on` / `Ignore` | the agent comes back | as it was |
 
@@ -377,9 +379,79 @@ colleague:
 
 What code cannot see: a message can talk the checking model into another
 conversation id, sender id or text. Then it lands in the wrong thread, but still
-waits for the user's yes, with its text in the question. The exception is a
-follow-up for an agent at work, which gets it as a quote from a colleague, also
-from someone else in the thread than the asker.
+waits for the user's yes, with its text in the question. The exception is text
+under the id of someone trusted, or of the asker while the agent is at work: that
+reaches an agent, which only reads.
+
+## Who asks
+
+Whoever asks decides what the agent may do. Podium enforces that in how it starts
+the agent and on its MCP server; the prompt only explains it.
+
+| Who asks | Work starts | The agent may |
+| -------- | ----------- | ------------- |
+| the user | at once | what the user's settings allow |
+| a trusted colleague | at once | only read and look things up |
+| anyone else | when the user says so | the same: only read |
+
+**Trust** (`trust.rs`, `orchestrator/trust.rs`) is a list in the assistant
+settings: source, id, name, the conversation it was given in and `autoAnswer`.
+A colleague is matched on source and id, never on the name. It is looked up on
+every message, so a change counts at once, also for jobs that are there;
+`origin.trusted` only says that the job started without the user.
+
+- The writer decides, not the job: text of an untrusted person is held on
+  anybody's job, also with an agent at work. Once the trust is gone, a job that
+  started on trust alone holds what its asker writes as well.
+- `Start, and always for <name>` and Settings → Assistant → Colleagues both trust
+  by job (`trust_colleague`), so an id is never typed. Nothing over MCP leads there.
+- The id was copied by a small model from what strangers wrote, so it can be
+  wrong on purpose. Good enough to start an agent that only reads. Before
+  anything goes out by itself, ask `may_answer(source, sender_id, conversation)`:
+  trusted, switched on, and the same conversation.
+- A colleague's job without a project is confirmed like a `full` one, whatever
+  `kind` the router says. No memory lines go into its prompt, picked or not.
+
+**Only reading.** `spawn_agent_core` reads the rights from the stored job
+(`JobSummary::only_reads`), so a start, resume, respawn and restore all get the
+same; a crash restart runs the same command. A remembered session whose job is
+gone is not restored.
+
+- *Launch* (`subagent::only_read_args`): `--restricted`, `--strict-mcp-config`,
+  `--disable-slash-commands`, `--tools Read,Grep,Glob,ToolSearch`,
+  `--permission-mode dontAsk` (refuses what no rule allows) and a deny list. Of
+  the user's and project's own args only `--model` and `--effort` stay: some of
+  the others would add up with Podium's instead of losing to them.
+- *Files*: `--restricted` keeps the file tools in the project folder, or in
+  `<assistant workspace>/colleagues/<job>` without one, symlinks included.
+  `agent::only_read_settings` denies the usual places of secrets inside it
+  (`SECRETS`) and Podium's data. No `CLAUDE.md`, auto-memory or hooks of the user.
+- *MCP*: the lookup route, and `PodiumTools::refuse` holds the caller to the
+  read-only and the job tools on every route.
+- *CLI*: always Claude Code, 2.1.248 or later (an older one refuses to start),
+  whatever adapter is the default; it cannot be enforced on Auggie. When it is
+  missing the job asks the user.
+
+Known limits: the read-only Podium tools show all open projects; a shell alias or
+function called `claude` that adds flags is outside Podium's control; the user's
+own deny rules do not load.
+
+**Allow changes** (`job_allow_changes`, only from the UI) sets
+`changesAllowed` for the job. The agent is stopped and comes back on the same
+session with the rights of the user's own jobs, and reads so in a message from
+Podium, since a resumed session keeps its first system prompt. Nothing a
+colleague writes changes it.
+
+**Merges, tags and force pushes** come back to the user on every job, their own
+included. Force pushes and pushing a tag are denied (`GO_AHEAD_DENY_RULES`);
+merging, `git tag` and making a release are `ask` rules (`JOB_ASK_RULES`), which
+also hold in `bypassPermissions` and show on the job as a question. With the
+user's own `--settings`, all of them go along as `--disallowedTools`. The rules
+match the command's text, so another spelling gets past them. Not on Auggie.
+
+`live_colleague` tries it on a real Claude Code session, run by hand:
+`cargo test -p podium-core --lib live_colleague -- --ignored --nocapture`
+(`PODIUM_LIVE_PLACE=office` for one without a project).
 
 ## Seams
 

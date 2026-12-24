@@ -15,15 +15,16 @@ use tokio::sync::{watch, Semaphore};
 use uuid::Uuid;
 
 use super::office::{OnJob, WAITING_IN_LINE};
-use super::{Orchestrator, LOCK_POISONED};
+use super::{AgentSpawn, Orchestrator, LOCK_POISONED};
 use crate::assistant::{
     attachment_problem, requires_proposal_for, Attachment, AttachmentInfo, MAX_ATTACHMENTS,
 };
 use crate::error::{CoreError, CoreResult};
 use crate::ids::JobId;
 use crate::jobs::{
-    one_line, Asked, DispatchNotes, Job, JobAgent, JobOrigin, JobProject, JobState, Owes, Place,
-    QuestionTo, ThreadEntry, ThreadFrom, CANCEL, GO_ON, MAX_OPTIONS, MAX_OPTION_CHARS, START,
+    always_for, one_line, Asked, DispatchNotes, Job, JobAgent, JobOrigin, JobProject, JobState,
+    Owes, Place, QuestionTo, ThreadEntry, ThreadFrom, CANCEL, GO_ON, IGNORE, MAX_OPTIONS,
+    MAX_OPTION_CHARS, START,
 };
 use crate::router::{self, Choice, Routed, RouterConfig, Said};
 use crate::subagent::{SubagentKind, SubagentPhase};
@@ -34,7 +35,7 @@ const NO_PROJECT: &str = "No project";
 /// That name comes from the repository's own `podium.yml`, so one of these
 /// never stands for the project: see [`Orchestrator::open_projects`].
 const RESERVED: [&str; 8] = [
-    START, CANCEL, TRY_AGAIN, NO_PROJECT, "Go on", "Ignore", "office", "unsure",
+    START, CANCEL, TRY_AGAIN, NO_PROJECT, GO_ON, IGNORE, "office", "unsure",
 ];
 
 /// Most of the memory an agent gets when no router picked the lines that
@@ -222,11 +223,18 @@ impl Orchestrator {
                     if self.jobs.get(id)?.thread.last() != job.thread.last() {
                         continue;
                     }
+                    // The router read a colleague's words, so what it makes of
+                    // them asks for no less confirmation. The agent only reads
+                    // either way.
+                    let kind = match summary.origin {
+                        JobOrigin::You => routed.kind,
+                        JobOrigin::Colleague { .. } => SubagentKind::Full,
+                    };
                     match routed.choice {
                         Choice::Project(at) => Place::Project(open[at].project.clone()),
-                        Choice::Office => Place::Office(routed.kind),
+                        Choice::Office => Place::Office(kind),
                         Choice::Unsure(found) => {
-                            self.ask_project(id, routed.kind, &found, &open)?;
+                            self.ask_project(id, kind, &found, &open)?;
                             return Ok(());
                         }
                     }
@@ -387,17 +395,23 @@ impl Orchestrator {
                 let (_, wsl) = self.project_root_and_backend(project_id)?;
                 let prompt = self.job_prompt(job, open, wsl);
                 let process = self
-                    .spawn_agent(
+                    .spawn_agent_inner(AgentSpawn {
                         project_id,
-                        None,
+                        adapter_id: None,
                         name,
-                        Some(prompt),
-                        Vec::new(),
-                        Vec::new(),
-                        false,
-                        None,
-                        None,
-                    )
+                        prompt: Some(prompt),
+                        todo_ids: Vec::new(),
+                        scratchpad_ids: Vec::new(),
+                        worktree: false,
+                        worktree_name: None,
+                        args_override: None,
+                        resume_session_id: None,
+                        suggest_worktree: true,
+                        subagent: None,
+                        subagent_lean: false,
+                        job: Some(id),
+                        color: None,
+                    })
                     .await?;
                 (process, Some(project.clone()), "")
             }
@@ -433,7 +447,9 @@ impl Orchestrator {
                 job.summary.status_line = status.to_string();
                 job.dispatch.unheard.retain(|entry| !known(entry));
                 job.dispatch.owes = Owes::Result;
-                job.dispatch.asked = None;
+                // Someone else may have written on it meanwhile.
+                let asked = &mut job.dispatch.asked;
+                asked.take_if(|asked| !matches!(asked, Asked::Colleague { .. }));
                 job.dispatch.office = match place {
                     Place::Office(kind) => Some(*kind),
                     Place::Project(_) => None,
@@ -602,6 +618,17 @@ impl Orchestrator {
                     .unwrap_or_else(|_| file.clone())
             })
             .collect();
+        let is_button = |text: &str| {
+            [START, GO_ON, IGNORE, TRY_AGAIN, NO_PROJECT]
+                .iter()
+                .any(|button| text.trim().eq_ignore_ascii_case(button))
+                || find(open, text).is_some()
+        };
+        // The user's notes are not a colleague's to read, picked or not.
+        if let JobOrigin::Colleague { name, .. } = &job.summary.origin {
+            let always = always_for(name);
+            return agent_prompt(job, &files, &[], |text| text == always || is_button(text));
+        }
         let rules = rules.clone().unwrap_or_else(|| {
             let mut size = 0;
             memory_lines(&self.assistant_memory())
@@ -612,12 +639,7 @@ impl Orchestrator {
                 })
                 .collect()
         });
-        agent_prompt(job, &files, &rules, |text| {
-            [START, GO_ON, TRY_AGAIN, NO_PROJECT]
-                .iter()
-                .any(|button| text.trim().eq_ignore_ascii_case(button))
-                || find(open, text).is_some()
-        })
+        agent_prompt(job, &files, &rules, is_button)
     }
 }
 

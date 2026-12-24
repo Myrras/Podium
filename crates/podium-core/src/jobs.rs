@@ -70,6 +70,16 @@ pub(crate) const CANCEL: &str = "Cancel";
 pub(crate) const GO_ON: &str = "Go on";
 pub(crate) const IGNORE: &str = "Ignore";
 
+/// The third button beside [`START`]: start, and put this colleague on the
+/// list of [`crate::trust`].
+pub(crate) fn always_for(name: &str) -> String {
+    one_line(&format!("{START}, and always for {name}"), MAX_OPTION_CHARS)
+}
+
+const CHANGES_ALLOWED: &str = "The user allows changes on this job. You now have the rights of an \
+     agent on the user's own jobs, so what you were told about only reading no longer holds. Go on \
+     with the job; if you still need an answer to something else, ask it again.";
+
 /// Where a job stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -96,6 +106,8 @@ pub enum JobOrigin {
         source: String,
         conversation: String,
         thread: String,
+        /// Whether they were trusted when the job was made, so it started
+        /// without the user. Who is trusted now: [`crate::trust`].
         trusted: bool,
     },
 }
@@ -191,8 +203,18 @@ pub struct JobSummary {
     pub linked: Vec<JobId>,
     /// Whether the user has seen the latest question or result.
     pub seen: bool,
+    /// The user lets the agent on a colleague's job change things.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changes_allowed: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+impl JobSummary {
+    /// Whether an agent on this job may only read and look things up.
+    pub(crate) fn only_reads(&self) -> bool {
+        self.origin != JobOrigin::You && !self.changes_allowed
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -373,6 +395,8 @@ pub(crate) struct Updated {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Decision {
     GoOn,
+    /// Go on, and trust the colleague who asked from now on.
+    Always,
     Ignore,
 }
 
@@ -584,6 +608,7 @@ impl JobStore {
                     .collect(),
                 linked: Vec::new(),
                 seen: false,
+                changes_allowed: false,
                 created_at: entry.at,
                 updated_at: entry.at,
             },
@@ -682,11 +707,12 @@ impl JobStore {
         Ok(Updated { decided, ..updated })
     }
 
-    /// A colleague wrote back; `heard` are the messages it came in. For an
-    /// agent at work, or from someone `trusted`, it goes on: that closes a
-    /// question that was theirs to answer and puts a finished job back to
-    /// work. Otherwise it is held, the user is asked, and there is nothing to
-    /// pass on: `None`. `waiting` as for [`Self::answer`].
+    /// A colleague wrote back; `heard` are the messages it came in. From
+    /// someone `trusted` it goes on, and so it does from the person the user
+    /// started the job for while its agent is at work: that closes a question
+    /// that was theirs to answer and puts a finished job back to work.
+    /// Otherwise it is held, the user is asked, and there is nothing to pass
+    /// on: `None`. `waiting` as for [`Self::answer`].
     pub fn colleague_reply(
         &self,
         id: JobId,
@@ -699,11 +725,21 @@ impl JobStore {
         let entry = new_entry(ThreadFrom::Colleague, text)?;
         let mut hold = false;
         let updated = self.update(id, |job| {
-            let marks = &mut job.dispatch.intake.heard;
+            let intake = &mut job.dispatch.intake;
+            // Who writes decides, not whose job it is.
+            let another = heard.iter().any(|h| h.sender != intake.asker);
+            // The user said yes to nobody here: it ran on trust alone, which
+            // is gone when they are not `trusted` now.
+            let on_trust = matches!(
+                job.summary.origin,
+                JobOrigin::Colleague { trusted: true, .. }
+            );
+            let marks = &mut intake.heard;
             marks.extend(heard);
             marks.drain(..marks.len().saturating_sub(MAX_HEARD));
             let finished = matches!(job.summary.state, JobState::Ready | JobState::Done);
-            hold = !trusted && (finished || !agent_runs || asks_about_held(job));
+            hold = !trusted
+                && (finished || !agent_runs || another || on_trust || asks_about_held(job));
             if hold {
                 job.dispatch.held.push(entry.id);
                 // The question quotes it.
@@ -730,6 +766,43 @@ impl JobStore {
     pub fn ask_about_held(&self, id: JobId) -> CoreResult<()> {
         self.update(id, |job| ask_about_held(job).map(Some))
             .map(|_| ())
+    }
+
+    /// The user lets the agent of a colleague's job change things from now on.
+    /// It hears that as a message, which takes the place of an answer to its
+    /// question; the question about a colleague's held text stays.
+    pub fn allow_changes(&self, id: JobId) -> CoreResult<Updated> {
+        let entry = new_entry(ThreadFrom::Podium, CHANGES_ALLOWED)?;
+        self.update(id, |job| {
+            if job.summary.origin == JobOrigin::You || job.summary.agent.is_none() {
+                return Err(CoreError::InvalidInput(
+                    "there is no agent of a colleague's job to allow this".to_string(),
+                ));
+            }
+            // A double click.
+            if job.summary.changes_allowed {
+                return Ok(None);
+            }
+            job.summary.changes_allowed = true;
+            if job.summary.project.is_none() {
+                job.dispatch.office = Some(SubagentKind::Full);
+            }
+            close_terminal(job);
+            if asks_about_held(job) {
+                if let Some(Asked::Colleague {
+                    finished, before, ..
+                }) = &mut job.dispatch.asked
+                {
+                    *finished = false;
+                    before.take_if(|before| before.0.to == QuestionTo::You);
+                }
+            } else {
+                transition(&mut job.summary, JobState::Working)?;
+                job.dispatch.asked = None;
+            }
+            job.dispatch.unheard.push(entry.id);
+            Ok(Some(entry))
+        })
     }
 
     /// Finish a job nobody has to work on or look at any more.
@@ -1301,6 +1374,13 @@ fn asks_about_held(job: &Job) -> bool {
     }
 }
 
+/// Whether the request itself waits for the user's yes. Not when it was a
+/// trusted colleague's and somebody else wrote on it.
+fn request_is_held(job: &Job) -> bool {
+    let request = job.thread.first();
+    request.is_some_and(|entry| job.dispatch.held.contains(&entry.id))
+}
+
 /// Put the question whether the held entries may go on in place of the one
 /// that is open. Always a new question, with everything that is held in it.
 fn ask_about_held(job: &mut Job) -> CoreResult<ThreadEntry> {
@@ -1309,7 +1389,7 @@ fn ask_about_held(job: &mut Job) -> CoreResult<ThreadEntry> {
         job.dispatch.owes = Owes::Nudged;
     }
     close_terminal(job);
-    let JobOrigin::Colleague { name, source, .. } = &job.summary.origin else {
+    let JobOrigin::Colleague { name, source, .. } = job.summary.origin.clone() else {
         return Err(CoreError::InvalidInput(
             "this job did not come from a colleague".to_string(),
         ));
@@ -1329,17 +1409,24 @@ fn ask_about_held(job: &mut Job) -> CoreResult<ThreadEntry> {
                 .map(|question| Box::new((question, asked))),
         ),
     };
-    let (ask, options) = if finished || job.summary.agent.is_some() {
-        ("wrote again. Go on with it?", [GO_ON, IGNORE])
+    let (ask, options) = if finished || job.summary.agent.is_some() || !request_is_held(job) {
+        (
+            "wrote again. Go on with it?",
+            vec![GO_ON.to_string(), IGNORE.to_string()],
+        )
     } else {
-        ("asks for something. Start an agent on it?", [START, CANCEL])
+        let mut options = vec![START.to_string(), CANCEL.to_string()];
+        // Without an id there is nobody to recognise next time.
+        if !job.dispatch.intake.asker.is_empty() {
+            options.push(always_for(&name));
+        }
+        ("asks for something. Start an agent on it?", options)
     };
     let text = format!(
         "A colleague who is not on your trusted list {ask}\n\nAsked by: {name} ({source})\n{}",
         quote_held(job)
     );
-    let (question, entry) =
-        new_question(&text, &options.map(String::from), Some(0), QuestionTo::You)?;
+    let (question, entry) = new_question(&text, &options, Some(0), QuestionTo::You)?;
     transition(&mut job.summary, JobState::NeedsYou)?;
     if job.summary.agent.is_none() {
         job.summary.status_line.clear();
@@ -1398,7 +1485,13 @@ fn decide(job: &mut Job, answer: &str) -> CoreResult<(Option<Decision>, Option<T
             .iter()
             .any(|b| answer.trim().eq_ignore_ascii_case(b))
     };
-    let yes = said([START, GO_ON]);
+    // The third button, as it stands there: nothing else trusts anyone.
+    let always = job
+        .summary
+        .question
+        .as_ref()
+        .is_some_and(|q| q.options.get(2).is_some_and(|option| option == answer));
+    let yes = always || said([START, GO_ON]);
     if !yes && !said([CANCEL, IGNORE]) {
         return Ok((None, put_aside(job)?));
     }
@@ -1408,14 +1501,18 @@ fn decide(job: &mut Job, answer: &str) -> CoreResult<(Option<Decision>, Option<T
         }) => (finished, before),
         _ => (false, None),
     };
-    let started = job.summary.agent.is_some();
+    // Without an agent and with the request held, they are what the job is
+    // about.
+    let started = job.summary.agent.is_some() || !request_is_held(job);
     let decision = if yes {
         let held = std::mem::take(&mut job.dispatch.held);
         job.dispatch.unheard.extend(held);
-        Decision::GoOn
+        match always {
+            true => Decision::Always,
+            false => Decision::GoOn,
+        }
     } else {
-        // Without an agent they are still what the job is about, so starting
-        // one after all asks about them again.
+        // Starting one after all asks about them again.
         if started {
             let held = std::mem::take(&mut job.dispatch.held);
             job.dispatch.refused.extend(held);

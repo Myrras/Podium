@@ -164,7 +164,7 @@
   overflow-wrap: anywhere;
 }
 
-.finished {
+.bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -174,7 +174,7 @@
   color: var(--text-muted);
 }
 
-.finished p {
+.bar p {
   margin: 0;
 }
 

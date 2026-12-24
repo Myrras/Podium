@@ -638,6 +638,63 @@ pub fn launch_args(
     args
 }
 
+/// The CLI's own tools of an agent that may only read, as `--tools`: with
+/// that, no other exists in its session. `ToolSearch` finds Podium's tools.
+const ONLY_READ_TOOLS: &str = "Read,Grep,Glob,ToolSearch";
+
+/// All the CLI args for an agent that may only read (on a colleague's job)
+/// besides the ones Podium adds to every launch. `kind` for one without a
+/// project; `args` and `user_default_args` as for [`launch_args`].
+///
+/// Of the user's own args only the model and the effort stay. The rest is
+/// left out rather than overruled: whether a later flag wins differs per flag
+/// (`--allowedTools` and `--add-dir` add up), and a new one may widen things
+/// in a way nobody here knows of.
+///
+/// `--restricted` (Claude Code 2.1.248; an older one refuses to start) keeps
+/// the file tools inside the working directory, symlinks included, and leaves
+/// out the user's and the project's settings, with their permission rules,
+/// hooks and plugins. `dontAsk` refuses what no rule allows instead of asking,
+/// and is what a denied `bypassPermissions` cannot take the place of. What the
+/// session may read inside the folder is up to `agent::only_read_settings`.
+pub(crate) fn only_read_args(
+    kind: Option<SubagentKind>,
+    args: &[String],
+    user_default_args: &[String],
+) -> Vec<String> {
+    let mut only = Vec::new();
+    for flag in SUBAGENT_ARG_FLAGS {
+        let own = flag_value(args, flag).or(flag_value(user_default_args, flag));
+        let default = kind.map(SubagentKind::default_model);
+        let default = default.filter(|_| *flag == "--model");
+        // A value that is a flag itself would be read as one.
+        let value = own.filter(|value| plain_arg_value(value)).or(default);
+        only.extend(
+            value
+                .map(|value| [flag.to_string(), value.to_string()])
+                .into_iter()
+                .flatten(),
+        );
+    }
+    let mut denied = lookup_disallowed_tools(true);
+    denied.extend(["WebFetch", "WebSearch"].map(String::from));
+    only.extend(
+        [
+            "--restricted",
+            "--strict-mcp-config",
+            "--disable-slash-commands",
+            "--tools",
+            ONLY_READ_TOOLS,
+            "--permission-mode",
+            "dontAsk",
+            "--disallowedTools",
+            &denied.join(","),
+        ]
+        .map(String::from),
+    );
+    only
+}
+
 /// The value of long option `flag` in `args`, as its own word
 /// (`--model sonnet`) or in the `--model=sonnet` form. The last one wins, as
 /// on the CLI.

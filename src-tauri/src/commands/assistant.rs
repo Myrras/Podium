@@ -1,6 +1,6 @@
 //! Personal-assistant commands: sending a turn, replaying the stored transcript, starting over, its memory, the
 //! autonomy, proactivity, external-poll and
-//! message-queue settings, deciding on a proposed action, and managing the
+//! message-queue settings, the trusted colleagues, deciding on a proposed action, and managing the
 //! pending-input queue (edit/remove a waiting message, interrupt the running
 //! turn), the Responses list (read, mark as read, reply), and its sub-agents
 //! (list, stop). Replies (and the
@@ -11,8 +11,8 @@ use tauri::State;
 
 use podium_core::assistant::{AssistantPolling, SweepScope};
 use podium_core::{
-    Attachment, AutonomyMode, LabelledResponse, PendingId, ProcessId, ProposalId, ResponseId,
-    ResponseState, SubagentInfo, TranscriptEntry,
+    Attachment, AutonomyMode, Colleagues, JobId, LabelledResponse, PendingId, ProcessId,
+    ProposalId, ResponseId, ResponseState, SubagentInfo, TranscriptEntry,
 };
 
 use crate::error::IpcError;
@@ -171,6 +171,46 @@ pub async fn assistant_polling_set(
         interval_minutes,
         scope,
     })?)
+}
+
+/// The colleagues whose requests start without the user, and those who wrote
+/// and are not on that list.
+#[tauri::command]
+pub async fn assistant_colleagues_get(state: State<'_, AppState>) -> Result<Colleagues, IpcError> {
+    Ok(state.orchestrator.colleagues())
+}
+
+/// Trust the colleague who asked for `job`: there is no way to name an id.
+/// This one and the two below return what [`assistant_colleagues_get`] does.
+#[tauri::command]
+pub async fn assistant_colleague_trust(
+    state: State<'_, AppState>,
+    job: JobId,
+) -> Result<Colleagues, IpcError> {
+    Ok(state.orchestrator.trust_colleague(job)?)
+}
+
+/// Whether answers go to this colleague by themselves.
+#[tauri::command]
+pub async fn assistant_colleague_auto_answer(
+    state: State<'_, AppState>,
+    source: String,
+    id: String,
+    enabled: bool,
+) -> Result<Colleagues, IpcError> {
+    Ok(state
+        .orchestrator
+        .set_colleague_auto_answer(&source, &id, enabled)?)
+}
+
+/// Stop trusting this colleague; jobs that run go on.
+#[tauri::command]
+pub async fn assistant_colleague_remove(
+    state: State<'_, AppState>,
+    source: String,
+    id: String,
+) -> Result<Colleagues, IpcError> {
+    Ok(state.orchestrator.remove_colleague(&source, &id)?)
 }
 
 /// Confirm (`approved`) or reject one proposed action. A confirmed proposal

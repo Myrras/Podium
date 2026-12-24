@@ -18,6 +18,7 @@ import type {
   CommentId,
   Board,
   CachedBoard,
+  Colleagues,
   IssueProvider,
   IssuesOverview,
   IpcError,
@@ -785,6 +786,33 @@ export function assistantPollingSet(
     intervalMinutes,
     scope,
   });
+}
+
+/** Who the user trusts, and who wrote and is not trusted. */
+export function assistantColleaguesGet(): Promise<Colleagues> {
+  return invoke("assistant_colleagues_get");
+}
+
+/** Trust the colleague who asked for this job. */
+export function assistantColleagueTrust(job: string): Promise<Colleagues> {
+  return invoke("assistant_colleague_trust", { job });
+}
+
+/** Whether answers go to this colleague by themselves. */
+export function assistantColleagueAutoAnswer(
+  source: string,
+  id: string,
+  enabled: boolean,
+): Promise<Colleagues> {
+  return invoke("assistant_colleague_auto_answer", { source, id, enabled });
+}
+
+/** Stop trusting this colleague. */
+export function assistantColleagueRemove(
+  source: string,
+  id: string,
+): Promise<Colleagues> {
+  return invoke("assistant_colleague_remove", { source, id });
 }
 
 /**

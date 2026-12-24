@@ -312,6 +312,9 @@ pub struct AssistantSettings {
     /// The only channels/people the sweep reads; all empty = no sweep.
     #[serde(default)]
     pub sweep_scope: SweepScope,
+    /// Whose requests start without the user ([`crate::trust`]).
+    #[serde(default)]
+    pub colleagues: Vec<crate::trust::Colleague>,
 }
 
 fn default_true() -> bool {
@@ -337,6 +340,7 @@ impl Default for AssistantSettings {
             proactive: true,
             poll_interval_minutes: DEFAULT_POLL_INTERVAL_MINUTES,
             sweep_scope: SweepScope::default(),
+            colleagues: Vec::new(),
         }
     }
 }

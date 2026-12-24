@@ -9,6 +9,7 @@ import { create } from "zustand";
 
 import { toIpcError } from "../ipc/commands";
 import {
+  jobAllowChanges,
   jobAnswer,
   jobCreate,
   jobGet,
@@ -56,6 +57,8 @@ interface JobStoreState {
   answer: (id: JobId, questionId: string, answer: string) => Promise<boolean>;
   seen: (id: JobId) => Promise<void>;
   reopen: (id: JobId) => Promise<void>;
+  /** Let the agent on a colleague's job change things. */
+  allowChanges: (id: JobId) => Promise<void>;
   /** Event applier for `jobs:changed`. */
   applyJobs: (jobs: JobSummary[]) => void;
   /** Event applier for `jobs:entry`. */
@@ -155,6 +158,9 @@ export const useJobStore = create<JobStoreState>((set, get) => ({
   },
   reopen: async (id) => {
     await attempt("Could not reopen the job", jobReopen(id));
+  },
+  allowChanges: async (id) => {
+    await attempt("Could not allow changes", jobAllowChanges(id));
   },
 
   applyJobs: (jobs) => {

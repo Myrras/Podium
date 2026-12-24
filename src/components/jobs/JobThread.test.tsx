@@ -170,6 +170,29 @@ describe("JobThread", () => {
     expect(calls("job_reopen")).toHaveLength(1);
   });
 
+  it("lets only the user allow changes on a colleague's job", async () => {
+    seed({ origin: colleague });
+    await open();
+    expect(screen.getByText("This agent can only read.")).toBeInTheDocument();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Allow changes" }),
+    );
+    expect(calls("job_allow_changes")).toEqual([
+      ["job_allow_changes", { id: "job-1" }],
+    ]);
+  });
+
+  it.each([
+    ["the user's own job", {}],
+    ["one with changes allowed", { origin: colleague, changesAllowed: true }],
+    ["one without an agent", { origin: colleague, agent: undefined }],
+  ])("says nothing about reading on %s", async (_, over) => {
+    seed(over);
+    await open();
+    expect(screen.queryByText(/can only read/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Allow changes" })).toBeNull();
+  });
+
   it("mounts the terminal only on its tab, by keyboard", async () => {
     seed({ agent: { name: "Ada", processId: "p-1" } });
     useProcessStore.setState({

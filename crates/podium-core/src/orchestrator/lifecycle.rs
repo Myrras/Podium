@@ -127,8 +127,19 @@ impl Orchestrator {
     async fn bring_back(&self, id: JobId) -> CoreResult<ProcessId> {
         let gone = || CoreError::InvalidInput("the job has no agent".to_string());
         let job = self.jobs.get(id)?.summary;
-        let agent = job.agent.ok_or_else(gone)?;
+        let only_reads = job.only_reads();
+        let mut agent = job.agent.ok_or_else(gone)?;
         let mut row = agent.process_id.and_then(|p| self.process_info(p));
+        // The user allowed changes since: running or not, that one never gets
+        // more than it was started with.
+        let limited = row.as_ref().map(|p| p.id);
+        let limited = limited.filter(|p| !only_reads && self.only_reads(*p));
+        if let Some(process) = limited {
+            self.retire(process).await?;
+            row = None;
+            // With the session it was on last.
+            agent = self.jobs.get(id)?.summary.agent.ok_or_else(gone)?;
+        }
         if let Some(process) = &row {
             let office = process.subagent.is_some();
             match process.status {
@@ -146,6 +157,7 @@ impl Orchestrator {
         }
         // The watch may not have seen this exit yet.
         match row.as_ref().map(|p| &p.status) {
+            _ if limited.is_some() => {}
             None | Some(ProcessStatus::Exited { stopped: false, .. }) => self.jobs.cut_off(id),
             _ => self.jobs.agent_stopped(id),
         }
@@ -224,7 +236,7 @@ impl Orchestrator {
                 suggest_worktree: false,
                 subagent: None,
                 subagent_lean: false,
-                job: None,
+                job: Some(id),
                 color: agent.color.clone(),
             }
         };
@@ -243,6 +255,21 @@ impl Orchestrator {
         self.link_agent(id, process, &job.thread);
         self.replaced(id, row)?;
         Ok(process)
+    }
+
+    /// Stop the agent in `process` and take its row away. Its job keeps the
+    /// session to go on with.
+    async fn retire(&self, process: ProcessId) -> CoreResult<()> {
+        match self.stop_process(process).await {
+            Ok(()) | Err(CoreError::ProcessNotRunning) => {}
+            Err(e) => return Err(e),
+        }
+        self.wait_until_stopped(process).await?;
+        if self.is_subagent(process) {
+            // Before the driver gets to it, its slot would still count as taken.
+            self.hub().on_exit(process).await;
+        }
+        self.remove_process_row(process)
     }
 
     /// A new agent took over from the one in `old`.
@@ -290,8 +317,11 @@ impl Orchestrator {
 
     /// The user kept a colleague's text from the agent: that goes on with what
     /// it was at, if it was cut off meanwhile.
-    pub(super) fn back_to_work(&self, id: JobId) -> CoreResult<()> {
+    pub(super) async fn back_to_work(&self, id: JobId) -> CoreResult<()> {
         let job = self.jobs.get(id)?;
+        if job.summary.agent.is_none() {
+            return self.dispatch_reply(id).await;
+        }
         // Locked: on its way back.
         let Ok(_reviving) = self.reviving_lock(id).try_lock_owned() else {
             return Ok(());
@@ -727,6 +757,7 @@ mod tests {
     use crate::jobs::JobOrigin;
     use crate::platform::WslBackend;
     use crate::process::supervisor::SupervisorConfig;
+    use crate::process::ProcessKind;
 
     /// Shows what it is typed, and keeps what it was started with.
     struct FakeCli {
@@ -736,7 +767,7 @@ mod tests {
 
     impl AgentAdapter for FakeCli {
         fn id(&self) -> &'static str {
-            "fake"
+            crate::agent::CLAUDE_CODE.id
         }
 
         fn display_name(&self) -> &'static str {
@@ -789,8 +820,11 @@ mod tests {
             .with_adapters(AdapterRegistry::new(vec![cli.clone()]));
         orch.set_agent_settings_path(dir.join("agents.json"));
         orch.set_session_memory_path(dir.join("sessions.json"));
-        orch.set_agent_default_adapter(Some("fake".to_string()))
-            .unwrap();
+        orch.set_mcp_connect_info(crate::agent::McpConnectInfo {
+            url: "http://127.0.0.1:1".to_string(),
+            token: "t".to_string(),
+            config_dir: dir.join("mcp"),
+        });
         orch.set_agent_remember_sessions(true).unwrap();
         orch.set_assistant_autonomy(AutonomyMode::Full)
             .await
@@ -823,7 +857,18 @@ mod tests {
             }
         }
 
+        fn shows(&self, process: ProcessId, adapter: &str) {
+            if let Some(p) = self.orch.inner.lock().unwrap().processes.get_mut(&process) {
+                p.spec.kind = ProcessKind::Agent {
+                    adapter: adapter.to_string(),
+                };
+            }
+        }
+
         async fn restart(&mut self) {
+            for process in self.orch.list_processes(None) {
+                self.shows(process.id, self.cli.id());
+            }
             self.orch.shutdown().await;
             (self.orch, self.project) = start(self.dir.path(), &self.cli).await;
         }
@@ -871,6 +916,9 @@ mod tests {
 
         fn pid(&self, id: JobId) -> Option<(ProcessId, u32)> {
             let process = self.job(id).summary.agent?.process_id?;
+            // Only Claude Code gets a colleague's job, and that reports when
+            // it can take a message. This fake shows it like any other CLI.
+            self.shows(process, "fake");
             match self.orch.process_info(process)?.status {
                 ProcessStatus::Running { pid, .. } => Some((process, pid)),
                 _ => None,
@@ -986,7 +1034,7 @@ mod tests {
 
         // The one without an agent has none now either.
         let job = rig.job(waits).summary;
-        assert_eq!(job.question.unwrap().options, ["Start", "Cancel"]);
+        assert_eq!(job.question.unwrap().options[..2], ["Start", "Cancel"]);
         assert_eq!(job.agent, None);
         assert_eq!(rig.orch.list_processes(None).len(), 1);
         rig.orch.shutdown().await;

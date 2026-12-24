@@ -791,6 +791,32 @@ export interface PollingSettings {
   scope: SweepScope;
 }
 
+/** A colleague whose requests start without the user. */
+export interface Colleague {
+  source: string;
+  id: string;
+  /** What they called themselves; anyone can call themselves anything. */
+  name: string;
+  /** Where they wrote when the user trusted them. */
+  conversation: string;
+  /** Whether answers go to them by themselves. */
+  autoAnswer: boolean;
+}
+
+/** Someone who wrote before and is not trusted, by the job they asked for. */
+export interface KnownColleague {
+  job: string;
+  source: string;
+  name: string;
+  title: string;
+}
+
+/** The Colleagues list in Settings (`podium_core::Colleagues`). */
+export interface Colleagues {
+  trusted: Colleague[];
+  known: KnownColleague[];
+}
+
 /** Structured error every IPC command can reject with (`IpcError`). */
 export interface IpcError {
   /** Human-readable, sanitized description. */

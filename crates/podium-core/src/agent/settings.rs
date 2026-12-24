@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::assistant::{AssistantPolling, AssistantSettings, AutonomyMode};
 use crate::error::{CoreError, CoreResult};
+use crate::trust::Colleague;
 
 const LOCK_POISONED: &str = "agent settings store lock poisoned";
 
@@ -288,6 +289,15 @@ impl AgentSettingsStore {
         inner.settings.assistant.sweep_scope = polling.scope;
         save(&inner)?;
         Ok(inner.settings.clone())
+    }
+
+    /// Change the list of trusted colleagues. A change that cannot be saved is
+    /// not made: someone taken off would be back after a restart.
+    pub fn edit_colleagues(&self, change: impl FnOnce(&mut Vec<Colleague>)) -> CoreResult<()> {
+        let mut inner = self.inner.lock().expect(LOCK_POISONED);
+        let before = inner.settings.assistant.colleagues.clone();
+        change(&mut inner.settings.assistant.colleagues);
+        save(&inner).inspect_err(|_| inner.settings.assistant.colleagues = before)
     }
 
     /// Set (or clear) the global default adapter; returns the updated settings.

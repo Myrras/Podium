@@ -27,7 +27,7 @@ use crate::error::{CoreError, CoreResult};
 use crate::events::{EventBus, PodiumEvent};
 use crate::ids::{CommentId, JobId, LinkId, TodoId};
 use crate::ids::{PendingId, ProcessId, ProjectId, ProposalId, ResponseId, ScratchpadId};
-use crate::jobs::{JobAgent, JobState, JobStore};
+use crate::jobs::{JobAgent, JobOrigin, JobState, JobStore};
 use crate::platform::WslBackend;
 use crate::process::pty::{ExitCallback, PtyProcess, TermChunk};
 use crate::process::scrollback::{OutputActivity, ScrollbackBuffer};
@@ -50,6 +50,7 @@ mod intake;
 mod jobs;
 mod lifecycle;
 mod office;
+mod trust;
 
 pub use delivery::Delivery;
 pub use lifecycle::JobWatchConfig;
@@ -201,6 +202,8 @@ struct ManagedProcess {
     /// For an agent: the secret its MCP config carries (see
     /// [`Orchestrator::process_for_caller`]). A restart keeps the config.
     caller_key: Option<String>,
+    /// For an agent on a colleague's job: started so that it can only read.
+    only_reads: bool,
 }
 
 /// An agent's CLI session: the commands a restart picks from
@@ -1998,6 +2001,9 @@ impl Orchestrator {
                 }
                 Some(job)
             }
+            // Its rights came from a job that is gone, and without one it
+            // would get them all.
+            None if entry.only_reads => return Ok(()),
             None => None,
         };
         // A worktree the agent already made under the requested name is not
@@ -2027,7 +2033,7 @@ impl Orchestrator {
                 suggest_worktree: !made,
                 subagent: None,
                 subagent_lean: false,
-                job: None,
+                job: job.as_ref().map(|j| j.id),
                 color: job
                     .as_ref()
                     .and_then(|j| j.agent.as_ref())
@@ -3038,11 +3044,21 @@ impl Orchestrator {
             args_override,
             resume_session_id,
             suggest_worktree,
-            subagent,
-            subagent_lean,
+            mut subagent,
+            mut subagent_lean,
             job,
             color,
         } = req;
+        // Whoever asks decides what it may do. Read from the job here, so no
+        // way to start an agent can forget it.
+        let job_now = job.map(|id| self.jobs.get(id)).transpose()?;
+        let job_now = job_now.map(|job| job.summary);
+        let from_colleague = job_now.as_ref().is_some_and(|j| j.origin != JobOrigin::You);
+        let only_reads = job_now.is_some_and(|job| job.only_reads());
+        if only_reads {
+            subagent = subagent.map(|_| SubagentKind::Lookup);
+            subagent_lean = true;
+        }
         let (root, wsl, agents, existing_names, session_color) = {
             let inner = self.inner.lock().expect(LOCK_POISONED);
             let (root, wsl, agents) = match subagent {
@@ -3082,6 +3098,9 @@ impl Orchestrator {
         // then the built-in fallback.
         let global = self.agent_settings.get();
         let adapter_id = adapter_id
+            // The one CLI that Podium can hold to reading.
+            .filter(|_| !only_reads)
+            .or_else(|| only_reads.then(|| crate::agent::CLAUDE_CODE.id.to_string()))
             .or_else(|| agents.default_adapter.clone())
             .or_else(|| global.default_adapter.clone())
             .unwrap_or_else(|| DEFAULT_ADAPTER_ID.to_string());
@@ -3155,6 +3174,20 @@ impl Orchestrator {
             ),
         };
         let mcp = self.mcp.lock().expect(LOCK_POISONED).clone();
+        // Part of what holds it to reading comes with the connection.
+        if only_reads && mcp.is_none() {
+            return Err(CoreError::InvalidInput(
+                "Podium's MCP server is not running".to_string(),
+            ));
+        }
+        let root = match job {
+            Some(job) if from_colleague && subagent.is_some() => {
+                let folder = office::colleague_folder(&root, job);
+                std::fs::create_dir_all(&folder)?;
+                folder
+            }
+            _ => root,
+        };
         let process_id = ProcessId::new();
         // To-dos seed a context-rich prompt; failing that, scratchpads;
         // otherwise use the raw one.
@@ -3189,8 +3222,10 @@ impl Orchestrator {
         // default looks at the line so far and at the user's default args,
         // whose `--model` still counts when this spawn's own args replaced
         // them.
-        if let Some(kind) = subagent {
-            let user_defaults = ov.map(|o| o.default_args.as_slice()).unwrap_or(&[]);
+        let user_defaults = ov.map(|o| o.default_args.as_slice()).unwrap_or(&[]);
+        if only_reads {
+            merged_args = crate::subagent::only_read_args(subagent, &merged_args, user_defaults);
+        } else if let Some(kind) = subagent {
             let extra = crate::subagent::launch_args(
                 kind,
                 subagent_lean,
@@ -3201,6 +3236,16 @@ impl Orchestrator {
             merged_args.extend(extra);
         }
         let command_override = ov.and_then(|o| o.command.as_deref());
+        if only_reads && command_override.is_none() {
+            let adapter = Arc::clone(&adapter);
+            let there = tokio::task::spawn_blocking(move || adapter.is_available(wsl)).await;
+            if !there.unwrap_or(false) {
+                return Err(CoreError::InvalidInput(
+                    "an agent on a colleague's job runs on Claude Code, which was not found"
+                        .to_string(),
+                ));
+            }
+        }
         // The agent's secret for the MCP server to know its calls by; the
         // per-run bearer token is shared by every session.
         let caller_key = format!(
@@ -3223,7 +3268,8 @@ impl Orchestrator {
             suggest_worktree: global.suggest_worktree && suggest_worktree && !worktree,
             subagent,
             subagent_lean,
-            subagent_on_job: job.is_some(),
+            on_job: job.is_some(),
+            only_reads,
             caller_key: Some(&caller_key),
         })?;
         // A sub-agent is never restarted (Podium refuses it) nor remembered,
@@ -3309,6 +3355,7 @@ impl Orchestrator {
                 p.spawn_worktree = worktree;
                 p.spawn_worktree_name = worktree_name.clone();
                 p.caller_key = Some(caller_key.clone());
+                p.only_reads = only_reads;
             }
             // Admitted under the same lock as the insert, so two spawns
             // racing for the last slot cannot both take it.
@@ -4011,21 +4058,28 @@ impl Orchestrator {
              it again:\n\n",
         );
         prompt.push_str(answer);
+        let job = self.job_by_process(process_id);
         let fresh = self
-            .spawn_agent(
+            .spawn_agent_inner(AgentSpawn {
                 project_id,
-                Some(adapter_id),
-                None,
-                Some(prompt),
+                adapter_id: Some(adapter_id),
+                name: None,
+                prompt: Some(prompt),
                 todo_ids,
-                Vec::new(),
-                false,
-                None,
-                None,
-            )
+                scratchpad_ids: Vec::new(),
+                worktree: false,
+                worktree_name: None,
+                args_override: None,
+                resume_session_id: None,
+                suggest_worktree: true,
+                subagent: None,
+                subagent_lean: false,
+                job,
+                color: None,
+            })
             .await?;
         // The job goes along, or its next message would wake the old one.
-        if let Some(job) = self.job_by_process(process_id) {
+        if let Some(job) = job {
             self.link_agent(job, fresh, &[]);
             self.jobs.gave_work(job);
             self.post_to_agent(job, fresh);
@@ -4307,6 +4361,7 @@ impl Orchestrator {
                             todo_ids: owned_by(&inner.todo_assignments, *id),
                             scratchpad_ids: owned_by(&inner.scratchpad_assignments, *id),
                             args: p.spawn_args.clone(),
+                            only_reads: p.only_reads,
                             worktree: p.spawn_worktree,
                             worktree_name: p.spawn_worktree_name.clone(),
                         },
@@ -4362,7 +4417,8 @@ struct AgentSpawn {
     /// A sub-agent started lean ([`crate::subagent::launch_args`]); ignored
     /// for a project agent.
     subagent_lean: bool,
-    /// The job a sub-agent works on, if any.
+    /// The job it works on, if any. That decides its rights: see
+    /// [`JobSummary::only_reads`].
     job: Option<JobId>,
     /// Its colour; picked when `None`.
     color: Option<String>,
@@ -5372,6 +5428,7 @@ fn insert_process(
             seq,
             session: None,
             caller_key: None,
+            only_reads: false,
         },
     );
 }
@@ -7047,6 +7104,7 @@ mod tests {
             todo_ids: Vec::new(),
             scratchpad_ids: Vec::new(),
             args: None,
+            only_reads: false,
             worktree: false,
             worktree_name: None,
         }
@@ -7555,6 +7613,7 @@ mod tests {
             .remember(
                 &root,
                 RememberedSession {
+                    only_reads: false,
                     worktree: true,
                     worktree_name: Some("Fictional WT".to_string()),
                     ..remembered(SESS_1, Utc::now())

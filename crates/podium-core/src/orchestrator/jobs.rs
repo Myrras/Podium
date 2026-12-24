@@ -154,9 +154,23 @@ impl Orchestrator {
                 self.pass_answer_on(id, ThreadFrom::You, updated, waiting)
                     .await
             }
-            Some(Decision::Ignore) => self.back_to_work(id),
+            Some(Decision::Ignore) => self.back_to_work(id).await,
             Some(Decision::GoOn) => self.resume_job_agent(id).await,
+            Some(Decision::Always) => {
+                let trusted = self.trust_colleague(id);
+                self.resume_job_agent(id).await?;
+                trusted.map(|_| ())
+            }
         }
+    }
+
+    /// Let the agent on a colleague's job do what one on the user's own jobs
+    /// may do: it goes on, on the same session, with those rights. Only for
+    /// the user: nothing an agent can call leads here.
+    pub async fn job_allow_changes(&self, id: JobId) -> CoreResult<()> {
+        let updated = self.jobs.allow_changes(id)?;
+        self.end_wait(updated.closed);
+        self.resume_job_agent(id).await
     }
 
     /// The user looked at the job: a `ready` one is `done`.

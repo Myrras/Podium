@@ -559,13 +559,18 @@ impl PodiumTools {
         self.orchestrator.process_for_caller(caller_key(context)?)
     }
 
-    /// Whether `caller` is a sub-agent that works on a job.
-    fn on_job(&self, caller: Option<ProcessId>) -> bool {
-        caller.is_some_and(|id| self.orchestrator.subagent_on_job(id))
+    /// Whether `agent` is a sub-agent that works on a job, or any agent on a
+    /// colleague's: the ones that hand in with the job tools alone.
+    fn on_job(&self, agent: Option<ProcessId>) -> bool {
+        agent.is_some_and(|id| {
+            self.orchestrator.subagent_on_job(id) || self.orchestrator.only_reads(id)
+        })
     }
 
     /// What this route refuses before anything runs (or is proposed):
     ///
+    /// - from an agent on a colleague's job, on any route, whatever changes
+    ///   something: only the user widens what it may do;
     /// - from a sub-agent on a job, the tools that speak to the assistant's
     ///   chat;
     /// - on the lookup route, every tool but its own read-only set;
@@ -575,18 +580,28 @@ impl PodiumTools {
     /// - on the agent and lookup routes, a stop of one of the assistant's
     ///   sub-agents by anyone but itself: those are the assistant's (gated)
     ///   and the user's to stop.
-    fn refuse(&self, request: &CallToolRequestParams, caller: Option<ProcessId>) -> Option<String> {
+    fn refuse(
+        &self,
+        request: &CallToolRequestParams,
+        caller: Option<ProcessId>,
+        agent: Option<ProcessId>,
+    ) -> Option<String> {
         let tool = request.name.as_ref();
-        let on_job = self.on_job(caller);
+        let on_job = self.on_job(agent);
         if on_job && crate::subagent::CHAT_TOOLS.contains(&tool) {
             return Some(
                 "you are on a job: hand in its result with job_done and ask with job_ask"
                     .to_string(),
             );
         }
-        if self.route == Route::Lookup
-            && !crate::subagent::unprompted_podium_tools(on_job).contains(&tool)
-        {
+        let reads = crate::subagent::unprompted_podium_tools(on_job).contains(&tool);
+        if !reads && agent.is_some_and(|id| self.orchestrator.only_reads(id)) {
+            return Some(format!(
+                "{tool} is not available: on a colleague's job you can only read. When the work \
+                 needs more, ask the user to allow changes with job_ask"
+            ));
+        }
+        if !reads && self.route == Route::Lookup {
             return Some(format!(
                 "{tool} is not available to a lookup sub-agent: it only reads, and reports its own result"
             ));
@@ -1502,7 +1517,8 @@ impl ServerHandler for PodiumTools {
     ) -> Result<CallToolResult, McpError> {
         // Before the gate, so a refused call is never parked as a proposal.
         let caller = self.caller(&context);
-        if let Some(reason) = self.refuse(&request, caller) {
+        let agent = self.calling_process(&context);
+        if let Some(reason) = self.refuse(&request, caller, agent) {
             return Err(McpError::invalid_params(reason, None));
         }
         // A waiting sub-agent calling its tools again has gone on (the user
@@ -1546,15 +1562,18 @@ impl ServerHandler for PodiumTools {
         self.tool_router.call(tcc).await
     }
 
-    /// The route's tools; on the lookup route only those of the caller.
+    /// The route's tools; for one that only reads just those it has.
     async fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
         let mut tools = self.tool_router.list_all();
-        if self.route == Route::Lookup {
-            let own = crate::subagent::unprompted_podium_tools(self.on_job(self.caller(&context)));
+        let agent = self.calling_process(&context);
+        let only_reads = agent.is_some_and(|id| self.orchestrator.only_reads(id));
+        if only_reads || self.route == Route::Lookup {
+            let on_job = self.on_job(agent);
+            let own = crate::subagent::unprompted_podium_tools(on_job);
             tools.retain(|tool| own.contains(&tool.name.as_ref()));
         }
         Ok(ListToolsResult::with_all_items(tools))

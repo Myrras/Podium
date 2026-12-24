@@ -2,7 +2,7 @@
  * App settings dialog with four tabs: General (appearance, terminal, and on
  * Windows the WSL backend), Agents
  * (per-adapter command override + default arguments, the argument merge
- * mode, and when exited agents are removed), Assistant (autonomy mode, desktop notifications, external polling), and
+ * mode, and when exited agents are removed), Assistant (autonomy mode, desktop notifications, external polling, trusted colleagues), and
  * MCP (one-click registration of the stdio bridge with external clients like
  * Claude Code and Auggie).
  */
@@ -23,6 +23,10 @@ import { AUTONOMY_LABELS } from "./AssistantPane";
 import { isWindows } from "../lib/platform";
 import { chatSubagents, isSubagentLive } from "../lib/subagents";
 import {
+  assistantColleagueAutoAnswer,
+  assistantColleagueRemove,
+  assistantColleaguesGet,
+  assistantColleagueTrust,
   agentSettingsGet,
   agentSettingsSetAdapter,
   agentSettingsSetDefaultAdapter,
@@ -46,6 +50,7 @@ import type {
   AgentSettingsDto,
   AutonomyMode,
   BackendSettingsDto,
+  Colleagues,
   McpClientInfo,
   MergeMode,
   SweepScopeEntry,
@@ -418,7 +423,8 @@ const POLLING_INTERVALS = [0, 5, 10, 15, 30, 60];
 /**
  * Assistant tab: the same autonomy setting the chat panel's header exposes
  * (both mirror the one persisted value), desktop notifications, and the
- * external-source (Slack/Teams) check's interval and what it reads.
+ * external-source (Slack/Teams) check's interval and what it reads, and the
+ * colleagues whose requests start by themselves.
  */
 function AssistantTab() {
   const autonomy = useAssistantStore((s) => s.autonomy);
@@ -552,6 +558,8 @@ function AssistantTab() {
         />
       </section>
 
+      <ColleaguesSection />
+
       <section className={styles.section}>
         <h3 className={styles.sectionLabel}>Conversation</h3>
         <small className={styles.rowHelp}>
@@ -599,6 +607,107 @@ function AssistantTab() {
         )}
       </section>
     </>
+  );
+}
+
+const SOURCE_LABELS: Record<string, string> = {
+  slack: "Slack",
+  teams: "Teams",
+};
+
+/**
+ * The colleagues the user trusts. Only someone who wrote before can be added,
+ * by the job they asked for: an id is never typed.
+ */
+function ColleaguesSection() {
+  const [list, setList] = useState<Colleagues | null>(null);
+  const [adding, setAdding] = useState("");
+
+  const run = (change: Promise<Colleagues>) =>
+    void change
+      .then((next) => {
+        setList(next);
+        setAdding("");
+      })
+      .catch((e) => toastError(toIpcError(e).message));
+
+  useEffect(() => run(assistantColleaguesGet()), []);
+
+  const { trusted, known } = list ?? { trusted: [], known: [] };
+  return (
+    <section className={styles.section}>
+      <h3 className={styles.sectionLabel}>Colleagues</h3>
+      <small className={styles.rowHelp}>
+        An agent starts at once on what these colleagues ask, and you are asked
+        first for everyone else. Either way it can only read until you allow
+        changes on the job.
+      </small>
+      {trusted.map((c) => {
+        const source = SOURCE_LABELS[c.source] ?? c.source;
+        return (
+          <div
+            key={`${c.source} ${c.id}`}
+            className={styles.clientCard}
+            role="group"
+            aria-label={`${c.name} (${source})`}
+          >
+            <div className={styles.clientHeader}>
+              <span className={styles.clientName}>{c.name}</span>
+              <span className={styles.clientBadge}>{source}</span>
+              <div className={`${styles.clientActions} ${styles.pushRight}`}>
+                <button
+                  type="button"
+                  aria-label={`Remove ${c.name}`}
+                  onClick={() => run(assistantColleagueRemove(c.source, c.id))}
+                >
+                  Remove
+                </button>
+              </div>
+            </div>
+            <SettingToggle
+              label="Answers go out by themselves"
+              help="Only in the conversation where you started trusting them."
+              value={c.autoAnswer}
+              onChange={(enabled) =>
+                run(assistantColleagueAutoAnswer(c.source, c.id, enabled))
+              }
+            />
+          </div>
+        );
+      })}
+      {known.length > 0 ? (
+        <form
+          className={styles.clientCommandRow}
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (adding) run(assistantColleagueTrust(adding));
+          }}
+        >
+          <select
+            aria-label="Colleague who wrote before"
+            value={adding}
+            onChange={(e) => setAdding(e.target.value)}
+          >
+            <option value="">Someone who wrote before…</option>
+            {known.map((k) => (
+              <option key={k.job} value={k.job}>
+                {`${k.name} (${k.source}): ${k.title}`}
+              </option>
+            ))}
+          </select>
+          <button type="submit" disabled={!adding}>
+            Add
+          </button>
+        </form>
+      ) : (
+        list &&
+        trusted.length === 0 && (
+          <small className={styles.rowHelp}>
+            Nobody has written yet. You can add someone once they have.
+          </small>
+        )
+      )}
+    </section>
   );
 }
 

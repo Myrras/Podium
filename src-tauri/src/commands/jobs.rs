@@ -56,6 +56,12 @@ pub async fn job_answer(
         .await?)
 }
 
+/// Let the agent on a colleague's job change things from now on.
+#[tauri::command]
+pub async fn job_allow_changes(state: State<'_, AppState>, id: JobId) -> Result<(), IpcError> {
+    Ok(state.orchestrator.job_allow_changes(id).await?)
+}
+
 /// The user looked at the job: a `ready` one becomes `done`.
 #[tauri::command]
 pub async fn job_seen(state: State<'_, AppState>, id: JobId) -> Result<(), IpcError> {

@@ -81,6 +81,7 @@ function Thread({ id, onClose, defaultTab = "thread", onShowHere }: Props) {
   const loadThread = useJobStore((s) => s.loadThread);
   const seen = useJobStore((s) => s.seen);
   const reopen = useJobStore((s) => s.reopen);
+  const allowChanges = useJobStore((s) => s.allowChanges);
   const [tab, setTab] = useState(defaultTab);
 
   const exists = !!job;
@@ -140,6 +141,8 @@ function Thread({ id, onClose, defaultTab = "thread", onShowHere }: Props) {
   }
 
   const finished = job.state === "ready" || job.state === "done";
+  const onlyReads =
+    job.origin.type === "colleague" && !!job.agent && !job.changesAllowed;
   const panel = (name: JobTab) => ({
     role: "tabpanel",
     id: `job-${id}-${name}`,
@@ -207,8 +210,16 @@ function Thread({ id, onClose, defaultTab = "thread", onShowHere }: Props) {
             <p className={styles.note}>{job.question.text}</p>
           )}
         </div>
+        {onlyReads && (
+          <div className={styles.bar}>
+            <p>This agent can only read.</p>
+            <button type="button" onClick={() => void allowChanges(id)}>
+              Allow changes
+            </button>
+          </div>
+        )}
         {finished && (
-          <div className={styles.finished}>
+          <div className={styles.bar}>
             <p>Send a message and the same agent comes back.</p>
             <button type="button" onClick={() => void reopen(id)}>
               Reopen

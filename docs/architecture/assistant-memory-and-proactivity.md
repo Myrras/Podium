@@ -298,4 +298,4 @@ in an atomic, preset when the settings path is set, so startup honours it too.
 
 **Settings → Assistant → Notifications** holds the "Desktop notifications" toggle (`proactive`); **Settings → Assistant** holds the autonomy mode
 (the chat header keeps its own autonomy picker — both mirror the one stored
-value).
+value) and the trusted colleagues ([Who asks](jobs.md#who-asks)).

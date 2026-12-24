@@ -27,6 +27,10 @@ while there is no MCP server (the result only comes back over MCP).
 win. `args` is `--model`/`--effort` only. Both flags, the `--effort` levels and
 the CLI's `Task`→`Agent` alias were checked against Claude Code 2.1.301.
 
+On a colleague's job a sub-agent only reads, with stricter args and settings than
+a lookup's and a folder of its own: see [Who asks](jobs.md#who-asks). On any
+other job a `full` one also gets the rules on pushes, merges and tags.
+
 Both kinds load **only the user's own settings** (`--setting-sources user`):
 no project or local settings files (hooks, permissions), no project/local
 `CLAUDE.md` or `.claude/rules` (the CLI's walk up the parent dirs included) and
@@ -53,7 +57,7 @@ watches, so questions go through `ask_assistant` (see
 [Questions](#questions)).
 
 Both kinds' `--settings` allow `ask_assistant` and `report_to_assistant`
-unprompted. A sub-agent never gets the go-ahead push rules or
+unprompted. A sub-agent is never allowed to push unprompted, nor gets
 `crossSessionInbound`. It has its own identity prompt and, unless it is on a
 job, no session (`AgentSession`): never restarted, never remembered by session
 memory. The prompt says:
