@@ -6,7 +6,7 @@ Podium manages. It is rmcp streamable-HTTP nested in axum on `127.0.0.1:0`
 
 ## Tools
 
-43 tools: 37 on the assistant route, 37 on the agents' route, 36 on the
+43 tools: 37 on the assistant route, 36 on the agents' route, 35 on the
 external route, 11 on the lookup route, or 12 for a lookup on a job (see
 [Routes](#routes)).
 
@@ -15,8 +15,8 @@ external route, 11 on the lookup route, or 12 for a lookup on a job (see
 | Tool | Meaning |
 | ---- | ------- |
 | `list_projects` | List projects. |
-| `list_processes` | List processes. |
-| `get_process_status` | Status of one process. |
+| `list_processes` | List processes. An agent comes without its `command`, which holds its whole prompt; so it does from every tool that returns a process. |
+| `get_process_status` | Status of one process, a sub-agent's without its task. |
 | `get_process_output` | Tail, ANSI-stripped, default 100 / max 2000 lines. |
 | `spawn_agent` | Its `args` param sets the model/reasoning effort for that agent, e.g. `["--model", "opus"]`. |
 | `start_process` | Start a process. |
@@ -63,7 +63,7 @@ external route, 11 on the lookup route, or 12 for a lookup on a job (see
 
 | Tool | Meaning |
 | ---- | ------- |
-| `update_assistant_memory` | The personal assistant rewriting its own long-term memory. |
+| `update_assistant_memory` | The personal assistant rewriting its own long-term memory, which also goes into the prompts of agents on a job. Assistant route only. |
 | `report_to_assistant` | A finished or blocked agent handing the assistant a short summary of its own work, routed to `Orchestrator::assistant_nudge` so it gets the same live-or-queued delivery, cap and proactivity switch as any other nudge. |
 | `verify_sender` | See [Cross-session messaging](cross-session-messaging.md). |
 | `add_response` | The assistant filing a Responses item (see [Personal assistant](assistant.md)). Only the assistant route lists or runs it. |
@@ -121,10 +121,10 @@ bearer token; the bridge has another (`server.json`).
 
 | Route | For | Behaviour |
 | ----- | --- | --------- |
-| agents' route | spawned agents | 37 tools. |
+| agents' route | spawned agents | 36 tools. |
 | `/mcp-assistant` (`mcp::ASSISTANT_PATH`) | the personal assistant | 37 tools. That route is its identity, and `PodiumTools::call_tool` puts calls arriving there through the autonomy gate (see [Personal assistant](assistant.md)). |
 | `/mcp-lookup` (`mcp::LOOKUP_PATH`) | a *lookup* sub-agent | 11 or 12 tools. It lists and runs only `subagent::unprompted_podium_tools(on_job)`: the 9 read-only tools (without `add_response`/`list_subagents`), plus `report_to_assistant` and `ask_assistant`, or for a lookup [on a job](jobs.md#office) the three job tools instead. Which, goes by the caller's key on every request (`PodiumTools::list_tools`, `refuse`); without one it is 11. |
-| `/mcp-external` (`mcp::EXTERNAL_PATH`) | external apps, through the stdio bridge | 36 tools: the agents' ones without the job tools, plus `message_assistant` and `read_assistant`. Takes only the bridge's token. |
+| `/mcp-external` (`mcp::EXTERNAL_PATH`) | external apps, through the stdio bridge | 35 tools: the agents' ones without the job tools, plus `message_assistant` and `read_assistant`. Takes only the bridge's token. |
 
 ### Who may speak to the assistant as the user
 

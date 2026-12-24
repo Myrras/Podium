@@ -12,7 +12,8 @@ The watcher lives in `proactivity.rs`; its setting `proactive` sits in the
 **Memory** is a separate `assistant-memory.md` in the same dir: free-form
 markdown appended to the identity prompt at spawn under `# Your memory`, so it
 survives new conversations. The assistant maintains it itself through the
-`update_assistant_memory` MCP tool (full replace — an empty string clears it),
+`update_assistant_memory` MCP tool (full replace — an empty string clears it;
+only on its own route),
 and the user can read, edit or clear it in the panel's memory view. It is read
 fresh from disk on every spawn, so hand-editing the file works. A change
 reaches a *running* session only on its next spawn.
