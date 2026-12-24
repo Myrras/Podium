@@ -12,15 +12,13 @@ use podium_core::mcp::tools::{
     ScratchpadTagParams, SetScratchpadArchivedParams, SpawnAgentParams, UpdateScratchpadParams,
     UpdateTodoParams,
 };
-use podium_core::mcp::tools::{ReportToAssistantParams, SpawnSubagentParams};
 use podium_core::mcp::{self, McpServer, LOOKUP_PATH};
 use podium_core::{
-    AdapterRegistry, AgentAdapter, AgentLaunchCtx, AssistantEvent, CoreError, CoreResult,
-    LaunchPlan, Orchestrator, PodiumEvent, ProcessId, ProcessKind, ProcessSpec, ProcessStatus,
-    ProjectId, RestartCommands, RestartPolicy, SubagentConfig, SubagentKind, SubagentPhase, TodoId,
+    AdapterRegistry, AgentAdapter, AgentLaunchCtx, AssistantEvent, CoreError, CoreResult, JobAgent,
+    JobOrigin, LaunchPlan, OnJob, Orchestrator, PodiumEvent, ProcessId, ProcessKind, ProcessSpec,
+    ProcessStatus, ProjectId, RestartCommands, RestartPolicy, SubagentConfig, SubagentKind,
+    SubagentPhase, SubagentSpawned, TodoId,
 };
-// Only the `#[cfg(unix)]` report_to_assistant tests (fake shell-script CLI) use this.
-#[cfg(unix)]
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::CallToolResult;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -314,12 +312,18 @@ async fn tools_list_includes_scratchpad_tools() {
             "{name} missing from tools/list: {tools:?}"
         );
     }
-    // The assistant's own tools: only its route lists them.
-    for name in ["spawn_subagent", "list_subagents", "answer_subagent"] {
-        assert!(!tools.contains(&name), "{name}: {tools:?}");
-    }
-    // A full sub-agent's question, on this route like its report.
-    assert!(tools.contains(&"ask_assistant"), "{tools:?}");
+    // A tool that is gone, called by an agent an older version started.
+    let request = tools_call_request(9, "a_tool_that_is_gone", serde_json::json!({}));
+    let (status, response) = http_post_mcp_with_session(
+        server.url(),
+        Some(server.token()),
+        Some(&session_id),
+        &request,
+    )
+    .await;
+    assert_eq!(status, 200);
+    let body = extract_json_body(&response);
+    assert_eq!(body["error"]["message"], "tool not found", "{body}");
     server.stop();
 }
 
@@ -414,15 +418,8 @@ async fn an_agents_prompt_is_not_shown_to_other_sessions() {
         )
         .await
         .expect("spawn agent");
-    let helper = orch
-        .spawn_subagent(
-            SubagentKind::Full,
-            "sleep 30 # SECRET",
-            Some("helper".to_string()),
-            None,
-        )
+    let helper = start_helper(&orch, SubagentKind::Full, "sleep 30 # SECRET")
         .await
-        .expect("spawn sub-agent")
         .process_id;
 
     let listed = tools
@@ -1241,63 +1238,6 @@ fn finished(
     ignore = "spawns a fake agent binary; see FakeAgentAdapter's comment"
 )]
 #[tokio::test(flavor = "multi_thread")]
-async fn an_agent_that_reports_is_announced_unless_the_user_looks_at_it() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let orch = Arc::new(
-        Orchestrator::new().with_adapters(AdapterRegistry::new(vec![Arc::new(FakeAgentAdapter)])),
-    );
-    let project_id = orch
-        .open_project(dir.path().to_path_buf())
-        .await
-        .expect("open project");
-    let tools = PodiumTools::new(Arc::clone(&orch));
-    let spawn = |name: &str| {
-        orch.spawn_agent(
-            project_id,
-            Some("fake".to_string()),
-            Some(name.to_string()),
-            None,
-            vec![],
-            vec![],
-            false,
-            None,
-            None,
-        )
-    };
-    let agent = spawn("Login bug agent").await.expect("spawn agent");
-    let viewed = spawn("Viewed agent").await.expect("spawn agent");
-    let mut events = orch.subscribe_events();
-    let report = |id: ProcessId, summary: &str| {
-        tools.report_to_assistant(Parameters(ReportToAssistantParams {
-            process_id: id.to_string(),
-            summary: summary.to_string(),
-        }))
-    };
-
-    report(agent, "Fixed the redirect; tests green.")
-        .await
-        .expect("report_to_assistant");
-    let told = (agent, "Fixed the redirect; tests green.".to_string());
-    assert_eq!(finished(&mut events), [told]);
-
-    // The viewed agent: success, but nothing to tell.
-    orch.set_viewing(Some(viewed));
-    report(viewed, "Done.").await.expect("report_to_assistant");
-    assert_eq!(finished(&mut events), []);
-
-    // An unknown process cannot claim to be another agent.
-    assert!(report(ProcessId::new(), "impersonation attempt")
-        .await
-        .is_err());
-
-    orch.shutdown().await;
-}
-
-#[cfg_attr(
-    windows,
-    ignore = "spawns a fake agent binary; see FakeAgentAdapter's comment"
-)]
-#[tokio::test(flavor = "multi_thread")]
 async fn an_agent_completing_its_todo_is_announced() {
     let dir = tempfile::tempdir().expect("tempdir");
     let orch = Arc::new(
@@ -1338,58 +1278,6 @@ async fn an_agent_completing_its_todo_is_announced() {
     complete(owned.id).await.expect("complete");
     let told = (agent, "Completed to-do: wire up OAuth".to_string());
     assert_eq!(finished(&mut events), [told]);
-
-    orch.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn report_and_spawn_subagent_say_the_assistant_is_off_and_do_nothing() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let orch = Arc::new(
-        Orchestrator::new().with_adapters(AdapterRegistry::new(vec![Arc::new(FakeAgentAdapter)])),
-    );
-    let project_id = orch
-        .open_project(dir.path().to_path_buf())
-        .await
-        .expect("open project");
-    let tools = PodiumTools::new(Arc::clone(&orch));
-    let agent = orch
-        .spawn_agent(
-            project_id,
-            Some("fake".to_string()),
-            Some("Login bug agent".to_string()),
-            None,
-            vec![],
-            vec![],
-            false,
-            None,
-            None,
-        )
-        .await
-        .expect("spawn agent");
-    orch.set_assistant_enabled(false).expect("off");
-
-    let report = tools
-        .report_to_assistant(Parameters(ReportToAssistantParams {
-            process_id: agent.to_string(),
-            summary: "Done.".to_string(),
-        }))
-        .await
-        .expect("report_to_assistant");
-    assert!(first_text(&report).contains("turned off"));
-
-    let spawned = tools
-        .spawn_subagent(Parameters(SpawnSubagentParams {
-            kind: SubagentKind::Lookup,
-            task: "look something up".to_string(),
-            name: None,
-            args: None,
-            lean: None,
-        }))
-        .await
-        .expect("spawn_subagent");
-    assert!(first_text(&spawned).contains("turned off"));
-    assert!(orch.list_subagents().is_empty(), "no sub-agent may start");
 
     orch.shutdown().await;
 }
@@ -3114,7 +3002,7 @@ async fn board_tools_read_the_cache_and_refuse_bad_moves() {
 }
 
 // ---------------------------------------------------------------------------
-// The assistant's sub-agents
+// Helpers
 // ---------------------------------------------------------------------------
 
 /// Sub-agent launches by task: one starting with "crash" exits 3 at once, one
@@ -3201,8 +3089,33 @@ async fn subagent_server(
     (orch, server, adapter)
 }
 
+/// A helper on a job of its own.
+async fn start_helper(orch: &Orchestrator, kind: SubagentKind, task: &str) -> SubagentSpawned {
+    let job = orch
+        .job_create("A sample request", None, JobOrigin::You, Vec::new())
+        .await
+        .expect("create job");
+    let on = OnJob {
+        job: job.id,
+        session: None,
+        color: None,
+    };
+    let spawned = orch
+        .start_subagent(kind, task, Some("helper".to_string()), on)
+        .await
+        .expect("start helper");
+    let agent = JobAgent {
+        process_id: Some(spawned.process_id),
+        session_id: None,
+        name: "helper".to_string(),
+        color: None,
+    };
+    orch.job_set_agent(job.id, agent).expect("link");
+    spawned
+}
+
 fn subagent_phase(orch: &Orchestrator, id: ProcessId) -> Option<SubagentPhase> {
-    orch.list_subagents()
+    orch.helpers()
         .into_iter()
         .find(|s| s.id == id)
         .map(|s| s.phase)
@@ -3247,15 +3160,8 @@ async fn a_fifth_sub_agent_is_queued_and_starts_when_one_of_the_four_ends() {
     let (orch, server, _) = subagent_server(dir.path()).await;
     let mut ids = Vec::new();
     for n in 0..5 {
-        let spawned = orch
-            .spawn_subagent(
-                SubagentKind::Full,
-                &format!("check repository {n}"),
-                None,
-                None,
-            )
-            .await
-            .expect("spawn");
+        let task = format!("check repository {n}");
+        let spawned = start_helper(&orch, SubagentKind::Full, &task).await;
         let expected = if n < 4 {
             SubagentPhase::Running
         } else {
@@ -3270,14 +3176,7 @@ async fn a_fifth_sub_agent_is_queued_and_starts_when_one_of_the_four_ends() {
     assert!(orch.has_active_agents_or_terminals());
 
     // One of the four reports back: its slot goes to the fifth.
-    let tools = PodiumTools::new(Arc::clone(&orch));
-    tools
-        .report_to_assistant(Parameters(
-            podium_core::mcp::tools::ReportToAssistantParams {
-                process_id: ids[1].to_string(),
-                summary: "Repository 1 is clean.".to_string(),
-            },
-        ))
+    orch.report_subagent_result(ids[1], "Repository 1 is clean.")
         .await
         .expect("report");
     assert_eq!(subagent_phase(&orch, ids[1]), Some(SubagentPhase::Done));
@@ -3290,7 +3189,7 @@ async fn a_fifth_sub_agent_is_queued_and_starts_when_one_of_the_four_ends() {
     })
     .await;
     assert_eq!(
-        orch.list_subagents()
+        orch.helpers()
             .iter()
             .filter(|s| s.phase == SubagentPhase::Running)
             .count(),
@@ -3303,106 +3202,11 @@ async fn a_fifth_sub_agent_is_queued_and_starts_when_one_of_the_four_ends() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_sub_agents_report_ends_it_done() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (orch, server, _) = subagent_server(dir.path()).await;
-    let spawned = orch
-        .spawn_subagent(
-            SubagentKind::Lookup,
-            "Find the release thread in Slack",
-            Some("release-thread".to_string()),
-            None,
-        )
-        .await
-        .expect("spawn sub-agent");
-    let id = spawned.process_id;
-
-    // The sub-agent reports over its own (agent) route, like any agent.
-    let tools = PodiumTools::new(Arc::clone(&orch));
-    let answer = tools
-        .report_to_assistant(Parameters(ReportToAssistantParams {
-            process_id: id.to_string(),
-            summary: "QA signs off on Friday. Follow-up: update the Webshop changelog.".to_string(),
-        }))
-        .await
-        .expect("report");
-    assert!(first_text(&answer).contains("Your task is done"));
-    let info = orch
-        .list_subagents()
-        .into_iter()
-        .find(|s| s.id == id)
-        .expect("listed");
-    assert_eq!(info.phase, SubagentPhase::Done);
-    assert_eq!(
-        info.result.as_deref(),
-        Some("QA signs off on Friday. Follow-up: update the Webshop changelog.")
-    );
-
-    // Podium ends its session; the sub-agent stays done.
-    wait_for("the sub-agent's session to end", || {
-        matches!(
-            orch.process_info(id).map(|p| p.status),
-            Some(ProcessStatus::Exited { stopped: true, .. })
-        )
-    })
-    .await;
-    assert_eq!(subagent_phase(&orch, id), Some(SubagentPhase::Done));
-
-    server.stop();
-    orch.shutdown().await;
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread")]
-async fn a_crashed_sub_agent_fails_and_says_why() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (orch, server, _) = subagent_server(dir.path()).await;
-    let id = orch
-        .spawn_subagent(SubagentKind::Full, "crash while checking", None, None)
-        .await
-        .expect("spawn sub-agent")
-        .process_id;
-    wait_for("the crash to fail it", || {
-        subagent_phase(&orch, id) == Some(SubagentPhase::Failed)
-    })
-    .await;
-    let info = orch.list_subagents().into_iter().find(|s| s.id == id);
-    let error = info.and_then(|i| i.error).expect("a reason");
-    assert!(error.contains("exit code 3"), "{error}");
-
-    server.stop();
-    orch.shutdown().await;
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread")]
-async fn a_user_stop_ends_a_sub_agent_as_stopped() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (orch, server, _) = subagent_server(dir.path()).await;
-    let id = orch
-        .spawn_subagent(SubagentKind::Full, "a long check", None, None)
-        .await
-        .expect("spawn sub-agent")
-        .process_id;
-    orch.stop_subagent(id).await.expect("user stop");
-    wait_for("the stop to end it", || {
-        subagent_phase(&orch, id) == Some(SubagentPhase::Stopped)
-    })
-    .await;
-
-    server.stop();
-    orch.shutdown().await;
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread")]
 async fn a_sub_agent_on_the_folder_trust_dialog_is_reported_and_never_answered() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (orch, server, _) = subagent_server(dir.path()).await;
-    let id = orch
-        .spawn_subagent(SubagentKind::Lookup, "trust me", None, None)
+    let id = start_helper(&orch, SubagentKind::Lookup, "trust me")
         .await
-        .expect("spawn sub-agent")
         .process_id;
     // Flagged as waiting on the user, like a prompt seen on screen…
     wait_for("the trust dialog to be reported", || {
@@ -3424,10 +3228,8 @@ async fn a_sub_agent_on_the_folder_trust_dialog_is_reported_and_never_answered()
 async fn a_permission_prompt_beside_the_trust_words_is_not_reported_as_one() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (orch, server, _) = subagent_server(dir.path()).await;
-    let id = orch
-        .spawn_subagent(SubagentKind::Full, "trust-and-ask", None, None)
+    let id = start_helper(&orch, SubagentKind::Full, "trust-and-ask")
         .await
-        .expect("spawn sub-agent")
         .process_id;
     timeout(TEST_TIMEOUT, async {
         while !orch
@@ -3486,22 +3288,18 @@ fn refusal(body: &serde_json::Value) -> String {
     ignore = "spawns a fake agent binary; see FakeAgentAdapter's comment"
 )]
 #[tokio::test(flavor = "multi_thread")]
-async fn the_lookup_route_serves_only_reads_and_the_callers_own_report() {
+async fn the_lookup_route_serves_only_reads_and_the_callers_own_job() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (orch, server, adapter) = subagent_server(dir.path()).await;
-    let id = orch
-        .spawn_subagent(SubagentKind::Lookup, "look it up", None, None)
+    let id = start_helper(&orch, SubagentKind::Lookup, "look it up")
         .await
-        .expect("spawn")
         .process_id;
     let key = adapter.launches.lock().unwrap()[0]
         .2
         .clone()
         .expect("a sub-agent has a caller key");
-    let other = orch
-        .spawn_subagent(SubagentKind::Lookup, "another one", None, None)
+    let other = start_helper(&orch, SubagentKind::Lookup, "another one")
         .await
-        .expect("spawn")
         .process_id;
     let lookup = open_session(&server, LOOKUP_PATH).await;
 
@@ -3516,9 +3314,8 @@ async fn the_lookup_route_serves_only_reads_and_the_callers_own_report() {
         "list_scratchpads",
         "list_todos",
         "list_worktrees",
-        "report_to_assistant",
-        "ask_assistant",
     ];
+    // Without its key, so without the tools for its job.
     expected.sort_unstable();
     assert_eq!(listed, expected);
 
@@ -3539,46 +3336,32 @@ async fn the_lookup_route_serves_only_reads_and_the_callers_own_report() {
     ] {
         let body = call_as(&server, LOOKUP_PATH, &lookup, Some(&key), tool, args).await;
         assert!(
-            refusal(&body).contains("not available to a lookup sub-agent"),
+            refusal(&body).contains("not available to a lookup"),
             "{tool}: {body}"
         );
     }
     assert_eq!(subagent_phase(&orch, other), Some(SubagentPhase::Running));
 
-    // A report for another sub-agent, or with no key at all, is refused…
-    let report = |pid: ProcessId| serde_json::json!({ "process_id": pid.to_string(), "summary": "Found it." });
-    for (caller, target) in [(Some(key.as_str()), other), (None, id)] {
-        let body = call_as(
+    // A result from nobody in particular lands nowhere…
+    let done = serde_json::json!({ "result": "Found it." });
+    let hand_in = async |caller| {
+        call_as(
             &server,
             LOOKUP_PATH,
             &lookup,
             caller,
-            "report_to_assistant",
-            report(target),
+            "job_done",
+            done.clone(),
         )
-        .await;
-        assert!(
-            refusal(&body).contains("only be reported by that sub-agent"),
-            "{body}"
-        );
-    }
+        .await
+    };
+    let body = hand_in(None).await;
+    assert!(refusal(&body).contains("not on a job"), "{body}");
     assert_eq!(subagent_phase(&orch, id), Some(SubagentPhase::Running));
-    // …its own goes through and ends it done.
-    let body = call_as(
-        &server,
-        LOOKUP_PATH,
-        &lookup,
-        Some(&key),
-        "report_to_assistant",
-        report(id),
-    )
-    .await;
-    assert!(
-        body["result"]["content"][0]["text"]
-            .as_str()
-            .is_some_and(|t| t.contains("Reported")),
-        "{body}"
-    );
+    // …its own ends it done, and no other.
+    let body = hand_in(Some(&key)).await;
+    assert!(body.get("error").is_none(), "{body}");
+    assert_eq!(subagent_phase(&orch, other), Some(SubagentPhase::Running));
     assert_eq!(subagent_phase(&orch, id), Some(SubagentPhase::Done));
 
     server.stop();
@@ -3590,13 +3373,11 @@ async fn the_lookup_route_serves_only_reads_and_the_callers_own_report() {
     ignore = "spawns a fake agent binary; see FakeAgentAdapter's comment"
 )]
 #[tokio::test(flavor = "multi_thread")]
-async fn an_agent_can_neither_report_for_nor_stop_a_sub_agent() {
+async fn an_agent_cannot_stop_a_helper() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (orch, server, adapter) = subagent_server(dir.path()).await;
-    let id = orch
-        .spawn_subagent(SubagentKind::Full, "a long check", None, None)
+    let id = start_helper(&orch, SubagentKind::Full, "a long check")
         .await
-        .expect("spawn")
         .process_id;
     let key = adapter.launches.lock().unwrap()[0]
         .2
@@ -3605,20 +3386,7 @@ async fn an_agent_can_neither_report_for_nor_stop_a_sub_agent() {
     let agent = open_session(&server, "/mcp").await;
     let process = serde_json::json!({ "process_id": id.to_string() });
 
-    // Without its key: no forged result, no stop.
-    let body = call_as(
-        &server,
-        "/mcp",
-        &agent,
-        None,
-        "report_to_assistant",
-        serde_json::json!({ "process_id": id.to_string(), "summary": "All clear." }),
-    )
-    .await;
-    assert!(
-        refusal(&body).contains("only be reported by that sub-agent"),
-        "{body}"
-    );
+    // Without its key: no stop.
     let body = call_as(
         &server,
         "/mcp",
@@ -3629,7 +3397,7 @@ async fn an_agent_can_neither_report_for_nor_stop_a_sub_agent() {
     )
     .await;
     assert!(
-        refusal(&body).contains("stopped by the assistant or the user"),
+        refusal(&body).contains("stopped by Podium or the user"),
         "{body}"
     );
     assert_eq!(subagent_phase(&orch, id), Some(SubagentPhase::Running));

@@ -986,7 +986,7 @@ async fn an_office_agent_ends_with_its_result_and_comes_back_for_a_message() {
             assert_eq!(count(prompt, said), 1, "{said}: {prompt}");
         }
     }
-    assert_eq!(rig.orch.list_subagents().len(), 1);
+    assert_eq!(rig.orch.helpers().len(), 1);
     rig.stop().await;
 }
 

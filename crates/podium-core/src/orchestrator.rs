@@ -51,6 +51,7 @@ mod trust;
 
 pub use delivery::Delivery;
 pub use lifecycle::JobWatchConfig;
+pub use office::OnJob;
 
 /// Capacity (in chunks) of each process's raw-output broadcast channel.
 const CHUNK_CHANNEL_CAPACITY: usize = 1024;
@@ -69,9 +70,9 @@ const LOCK_POISONED: &str = "orchestrator lock poisoned";
 /// Longest text of an agent that finished; the rest is clipped.
 const MAX_FINISHED_TEXT: usize = 500;
 
-/// Why a process call refuses one of the assistant's sub-agents.
-const SUBAGENT_MANAGED: &str = "this is one of the assistant's sub-agents, which Podium starts \
-     and ends itself: spawn a new one with spawn_subagent instead";
+/// Why a process call refuses a helper.
+const SUBAGENT_MANAGED: &str =
+    "this is a helper, which Podium starts and ends itself: write on its job instead";
 
 /// How often a fresh sub-agent's output is checked for the folder-trust
 /// prompt, and how much of it (see [`Hub::watch_trust_prompt`]).
@@ -315,7 +316,7 @@ struct Inner {
     /// folder trust is pre-accepted (see [`Orchestrator::set_claude_config`]);
     /// `None` leaves it alone.
     claude_config: Option<PathBuf>,
-    /// The assistant's sub-agents — kind, task and phase of each, keyed by
+    /// The helpers — kind, task and phase of each, keyed by
     /// process id. Their rows in `processes` live in the assistant's scope.
     subagents: SubagentBook,
     /// Where the exit handler hands a sub-agent's exit to the sub-agent
@@ -572,9 +573,9 @@ impl Orchestrator {
 
     /// Set up the personal assistant's own scope at `dir`
     /// (`{app_data_dir}/assistant-workspace`), creating the folder: the
-    /// working directory its sub-agents run in. It is never a project — not
+    /// working directory the helpers run in. It is never a project — not
     /// listed, not persisted, and refused by every project call (see
-    /// [`AssistantScope`]). Until this is called, `spawn_subagent` is refused.
+    /// [`AssistantScope`]). Until this is called, no helper can start.
     pub fn set_assistant_workspace(&self, dir: PathBuf) -> CoreResult<()> {
         std::fs::create_dir_all(&dir)?;
         // Canonical like a project root, so `open_project` can tell the
@@ -610,68 +611,21 @@ impl Orchestrator {
         self.inner.lock().expect(LOCK_POISONED).claude_config = path;
     }
 
-    /// Start one of the assistant's sub-agents on `task` and return at once:
-    /// `running` when one of the [`SubagentConfig::max_running`] slots is
-    /// free, else `queued` — never refused for being over the cap — and a
-    /// queued one starts on its own when a slot frees. It is an agent
-    /// process in the assistant's scope (no project, never in a sidebar, not
-    /// counted towards any project's agent cap) launched with the sub-agent
-    /// identity; its result comes back through `report_to_assistant` as a
-    /// nudge (see [`Self::report_subagent_result`]).
+    /// Start a helper on a job and return at once: `running` when one of the
+    /// [`SubagentConfig::max_running`] slots is free, else `queued` — never
+    /// refused for being over the cap — and a queued one starts on its own
+    /// when a slot frees. It is an agent process in the assistant's scope (no
+    /// project, never in a sidebar, not counted towards any project's agent
+    /// cap) launched with the helper's identity.
     ///
-    /// `name` defaults to one derived from the task; `args` replaces the
-    /// global default args for this sub-agent, like `spawn_agent`'s. A start
-    /// that fails right away is an error here, and leaves no row behind.
-    ///
-    /// Starts it lean; see [`Self::spawn_subagent_with`].
-    pub async fn spawn_subagent(
+    /// `task` is its first message, `name` defaults to one derived from it. A
+    /// start that fails right away is an error here, and leaves no row behind.
+    pub async fn start_subagent(
         &self,
         kind: SubagentKind,
         task: &str,
         name: Option<String>,
-        args: Option<Vec<String>>,
-    ) -> CoreResult<SubagentSpawned> {
-        self.spawn_subagent_with(kind, task, name, args, true).await
-    }
-
-    /// [`Self::spawn_subagent`], choosing whether it starts `lean`: only
-    /// Podium's MCP server, no skills, hooks, `CLAUDE.md` or auto-memory, and
-    /// only the built-in tools its kind needs (see
-    /// [`crate::subagent::launch_args`]). Not lean, it also has the user's
-    /// own MCP servers, skills and plugins.
-    pub async fn spawn_subagent_with(
-        &self,
-        kind: SubagentKind,
-        task: &str,
-        name: Option<String>,
-        args: Option<Vec<String>>,
-        lean: bool,
-    ) -> CoreResult<SubagentSpawned> {
-        let task = task.trim();
-        if task.is_empty() {
-            return Err(CoreError::InvalidInput(
-                "a sub-agent needs a task".to_string(),
-            ));
-        }
-        // Only the model and the effort: the args come from the assistant,
-        // which writes them from what it read, and most other flags change
-        // what the sub-agent may do.
-        if let Some(args) = &args {
-            crate::subagent::validate_args(args)?;
-        }
-        self.start_subagent(kind, task, name, args, lean, None)
-            .await
-    }
-
-    /// Start a sub-agent, for the chat or on a job.
-    async fn start_subagent(
-        &self,
-        kind: SubagentKind,
-        task: &str,
-        name: Option<String>,
-        args: Option<Vec<String>>,
-        lean: bool,
-        job: Option<office::OnJob>,
+        on: OnJob,
     ) -> CoreResult<SubagentSpawned> {
         let scope = {
             let inner = self.inner.lock().expect(LOCK_POISONED);
@@ -690,10 +644,6 @@ impl Orchestrator {
             ));
         }
         self.ensure_subagent_driver();
-        let (job, resume_session_id, color) = match job {
-            Some(on) => (Some(on.job), on.session, on.color),
-            None => (None, None, None),
-        };
         let spawned = self
             .spawn_agent_core(AgentSpawn {
                 project_id: scope,
@@ -704,13 +654,12 @@ impl Orchestrator {
                 scratchpad_ids: Vec::new(),
                 worktree: false,
                 worktree_name: None,
-                args_override: args,
-                resume_session_id,
+                args_override: None,
+                resume_session_id: on.session,
                 suggest_worktree: false,
                 subagent: Some(kind),
-                subagent_lean: lean,
-                job,
-                color,
+                job: Some(on.job),
+                color: on.color,
             })
             .await?;
         Ok(SubagentSpawned {
@@ -719,9 +668,9 @@ impl Orchestrator {
         })
     }
 
-    /// The assistant's sub-agents, oldest first: queued, running, and the
+    /// The helpers, oldest first: queued, running, and the
     /// ended ones still within [`SubagentConfig::linger`].
-    pub fn list_subagents(&self) -> Vec<SubagentInfo> {
+    pub fn helpers(&self) -> Vec<SubagentInfo> {
         subagent_infos(&self.inner.lock().expect(LOCK_POISONED))
     }
 
@@ -750,7 +699,7 @@ impl Orchestrator {
             .map(|(id, _)| *id)
     }
 
-    /// Whether `id` is one of the assistant's sub-agents.
+    /// Whether `id` is a helper.
     pub fn is_subagent(&self, id: ProcessId) -> bool {
         self.inner
             .lock()
@@ -774,7 +723,7 @@ impl Orchestrator {
     }
 
     /// The user's own stop of any process — the terminal pane, `process_stop`.
-    /// One of the assistant's sub-agents goes through [`Self::stop_subagent`].
+    /// A helper goes through [`Self::stop_subagent`].
     pub async fn user_stop_process(&self, id: ProcessId) -> CoreResult<()> {
         if self.is_subagent(id) {
             self.stop_subagent(id).await
@@ -783,8 +732,8 @@ impl Orchestrator {
         }
     }
 
-    /// A sub-agent called `report_to_assistant`: it is `done`, its slot goes
-    /// to the next queued one, and the session is stopped after [`SubagentConfig::report_grace`], so
+    /// A sub-agent handed in its result: it is `done`, its slot goes to the
+    /// next queued one, and the session is stopped after [`SubagentConfig::report_grace`], so
     /// the tool call it is in can finish. A second report, or one from a
     /// sub-agent already stopped, changes nothing.
     pub async fn report_subagent_result(&self, id: ProcessId, summary: &str) -> CoreResult<()> {
@@ -798,8 +747,7 @@ impl Orchestrator {
             let mut guard = self.inner.lock().expect(LOCK_POISONED);
             let inner = &mut *guard;
             let record = inner.subagents.get(&id).ok_or(CoreError::ProcessNotFound)?;
-            // A waiting one may report too: a stale `waiting` never blocks it.
-            if !record.phase.is_active() {
+            if record.phase != SubagentPhase::Running {
                 return Ok(());
             }
             let (done, result) = (SubagentPhase::Done, Some(summary.to_string()));
@@ -811,68 +759,6 @@ impl Orchestrator {
         hub.stop_after(id, self.subagent_config.report_grace);
         hub.fill_slots().await;
         Ok(())
-    }
-
-    /// Sub-agent `id` asked the assistant `question` (`ask_assistant`): it is
-    /// `waiting`, the question is on its row, and the assistant gets it as a
-    /// lasting nudge (answer-first, see [`crate::subagent::question_nudge`]).
-    /// The sub-agent itself ends its turn and waits; the answer is typed into
-    /// it by [`Self::answer_subagent`] or by the user in its terminal.
-    pub async fn ask_subagent_question(&self, id: ProcessId, question: &str) -> CoreResult<()> {
-        let question = question.trim();
-        if question.is_empty() {
-            return Err(CoreError::InvalidInput(
-                "question must not be blank".to_string(),
-            ));
-        }
-        let mut inner = self.inner.lock().expect(LOCK_POISONED);
-        inner.subagents.ask(&id, question)?;
-        publish_subagents(&inner, &self.events);
-        Ok(())
-    }
-
-    /// Type `answer` into waiting sub-agent `id` as a user message and send
-    /// it (`answer_subagent`); it is `running` again. Refused unless it is
-    /// `waiting`. Control characters are dropped, so the answer cannot steer
-    /// the terminal; a multi-line answer goes in as one bracketed paste
-    /// (`ESC[200~ … ESC[201~`), since a bare newline would split it, and the
-    /// Enter follows on its own after [`ANSWER_ENTER_DELAY`] — checked
-    /// against Claude Code 2.1.303 on a PTY.
-    pub async fn answer_subagent(&self, id: ProcessId, answer: &str) -> CoreResult<()> {
-        let answer = clean_answer(answer);
-        if answer.trim().is_empty() {
-            return Err(CoreError::InvalidInput(
-                "answer must not be blank".to_string(),
-            ));
-        }
-        let waiting = {
-            let inner = self.inner.lock().expect(LOCK_POISONED);
-            inner.subagents.get(&id).map(|r| r.phase)
-        };
-        match waiting {
-            None => return Err(CoreError::ProcessNotFound),
-            Some(SubagentPhase::Waiting) => {}
-            Some(_) => {
-                return Err(CoreError::InvalidInput(
-                    "that sub-agent is not waiting on an answer".to_string(),
-                ))
-            }
-        }
-        let pty = self.running_pty(id)?;
-        delivery::type_text(&pty, &answer).await?;
-        pty.write(b"\r")?;
-        self.subagent_resumed(id);
-        Ok(())
-    }
-
-    /// A `waiting` sub-agent went on — answered, or calling tools again —
-    /// so it is `running` once more. A no-op for anything else.
-    pub fn subagent_resumed(&self, id: ProcessId) {
-        let mut guard = self.inner.lock().expect(LOCK_POISONED);
-        let inner = &mut *guard;
-        if inner.subagents.resume(&id) {
-            publish_subagents(inner, &self.events);
-        }
     }
 
     /// Everything the sub-agent machinery's own tasks need, owned.
@@ -899,7 +785,7 @@ impl Orchestrator {
         tokio::spawn(run_subagent_driver(self.hub().downgrade(), rx));
     }
 
-    /// One process by id — a project's or one of the assistant's sub-agents
+    /// One process by id — a project's or a helper
     /// (which [`Self::list_processes`] leaves out), with
     /// [`ProcessInfo::subagent`] set for the latter.
     pub fn process_info(&self, id: ProcessId) -> Option<ProcessInfo> {
@@ -946,10 +832,9 @@ impl Orchestrator {
     /// question, a credential request). Recorded so [`crate::proactivity`]
     /// can file the agent as waiting on the user. Anything that is not a running agent is ignored.
     ///
-    /// An agent blocked on a permission prompt cannot call
-    /// `report_to_assistant` itself — it is blocked *inside* the harness that
-    /// would make the call — so this screen reading is the only signal there
-    /// is.
+    /// An agent blocked on a permission prompt cannot call a tool to say so —
+    /// it is blocked *inside* the harness that would make the call — so this
+    /// screen reading is the only signal there is.
     pub fn report_agent_waiting(&self, id: ProcessId) {
         let mut inner = self.inner.lock().expect(LOCK_POISONED);
         let Some(process) = inner.processes.get_mut(&id) else {
@@ -1366,7 +1251,6 @@ impl Orchestrator {
                 worktree_name: entry.worktree_name.clone(),
                 suggest_worktree: !made && job.is_none(),
                 subagent: None,
-                subagent_lean: false,
                 job: job.as_ref().map(|j| j.summary.id),
                 color: job
                     .as_ref()
@@ -2348,7 +2232,6 @@ impl Orchestrator {
             resume_session_id: None,
             suggest_worktree: true,
             subagent: None,
-            subagent_lean: false,
             job: None,
             color: None,
         })
@@ -2359,8 +2242,8 @@ impl Orchestrator {
         Ok(self.spawn_agent_core(req).await?.id)
     }
 
-    /// The one agent spawn: a project agent, or — with `req.subagent` — one
-    /// of the assistant's sub-agents in its scope, which is admitted against
+    /// The one agent spawn: a project agent, or — with `req.subagent` — a
+    /// helper in the assistant's scope, which is admitted against
     /// the sub-agent cap instead of the project's (and may only be queued).
     async fn spawn_agent_core(&self, req: AgentSpawn) -> CoreResult<Spawned> {
         let AgentSpawn {
@@ -2376,7 +2259,6 @@ impl Orchestrator {
             resume_session_id,
             suggest_worktree,
             mut subagent,
-            mut subagent_lean,
             job,
             color,
         } = req;
@@ -2388,7 +2270,6 @@ impl Orchestrator {
         let only_reads = job_now.is_some_and(|job| job.only_reads());
         if only_reads {
             subagent = subagent.map(|_| SubagentKind::Lookup);
-            subagent_lean = true;
         }
         let (root, wsl, agents, existing_names, session_color) = {
             let inner = self.inner.lock().expect(LOCK_POISONED);
@@ -2557,13 +2438,7 @@ impl Orchestrator {
         if only_reads {
             merged_args = crate::subagent::only_read_args(subagent, &merged_args, user_defaults);
         } else if let Some(kind) = subagent {
-            let extra = crate::subagent::launch_args(
-                kind,
-                subagent_lean,
-                job.is_some(),
-                &merged_args,
-                user_defaults,
-            );
+            let extra = crate::subagent::launch_args(kind, &merged_args, user_defaults);
             merged_args.extend(extra);
         }
         let command_override = ov.and_then(|o| o.command.as_deref());
@@ -2598,24 +2473,17 @@ impl Orchestrator {
             worktree_name: wt_name,
             suggest_worktree: global.suggest_worktree && suggest_worktree && !worktree,
             subagent,
-            subagent_lean,
             on_job: job.is_some(),
             only_reads,
             caller_key: Some(&caller_key),
         })?;
-        // A sub-agent is never restarted (Podium refuses it) nor remembered,
-        // so it carries no session to resume, unless it is on a job
-        // ([`Self::resume_office_agent`]).
-        let mut session = plan
-            .restart
-            .filter(|_| subagent.is_none() || job.is_some())
-            .map(|commands| AgentSession {
-                commands,
-                adapter: Arc::clone(&adapter),
-                id: process_id.to_string(),
-                resumed: false,
-                resume_failed: false,
-            });
+        let mut session = plan.restart.map(|commands| AgentSession {
+            commands,
+            adapter: Arc::clone(&adapter),
+            id: process_id.to_string(),
+            resumed: false,
+            resume_failed: false,
+        });
         // A restore starts on the remembered session, spelled exactly as a
         // restart that found it stored. Without session flags (the user's own
         // args pick the session now) there is nothing to resume it with.
@@ -2690,17 +2558,17 @@ impl Orchestrator {
             }
             // Admitted under the same lock as the insert, so two spawns
             // racing for the last slot cannot both take it.
-            subagent.map(|kind| {
+            subagent.zip(job).map(|(kind, job)| {
                 let phase = inner.subagents.admit(
                     process_id,
                     kind,
                     base_prompt.unwrap_or_default(),
+                    job,
                     self.subagent_config.max_running,
                     Utc::now(),
                 );
                 if let Some(record) = inner.subagents.get_mut(&process_id) {
                     record.caller_key = Some(caller_key);
-                    record.job = job;
                 }
                 publish_subagents(inner, &self.events);
                 phase
@@ -2731,8 +2599,8 @@ impl Orchestrator {
         match &started {
             // The quit began between the insert and the start: drop the row,
             // which would otherwise linger as never started. A sub-agent that
-            // could not start is not kept either: the assistant gets the
-            // error right away instead, and its slot goes to the next one.
+            // could not start is not kept either: the caller gets the error,
+            // and its slot goes to the next one.
             Err(e) if subagent.is_some() || matches!(e, CoreError::ShuttingDown) => {
                 let _ = self.remove_process_row(process_id);
                 if subagent.is_some() {
@@ -2757,8 +2625,8 @@ impl Orchestrator {
     }
 
     /// Remove a process, stopping it first if it is still running. Also
-    /// cancels any pending supervised restart. One of the assistant's
-    /// sub-agents is refused: Podium removes those itself once they ended.
+    /// cancels any pending supervised restart. A helper is
+    /// refused: Podium removes those itself once they ended.
     pub async fn remove_process(&self, id: ProcessId) -> CoreResult<()> {
         if self.is_subagent(id) {
             return Err(CoreError::InvalidInput(SUBAGENT_MANAGED.to_string()));
@@ -2786,7 +2654,7 @@ impl Orchestrator {
     /// automatic cleanup [`crate::agent::cleanup`] runs on a timer. Never a
     /// terminal or service, never an agent that is starting, running or
     /// stopping again, never one with a supervised restart pending, and
-    /// never one of the assistant's sub-agents: those have their own expiry
+    /// never a helper: those have their own expiry
     /// (the sub-agent hub keeps an ended one's result for the assistant and
     /// removes it with its record). Candidates are picked and removed under
     /// one lock, so a start cannot slip in between. Returns the ids it
@@ -2835,7 +2703,7 @@ impl Orchestrator {
 
     /// The processes of one project, or of all of them. The assistant's
     /// sub-agents are never listed here — they belong to no project and are
-    /// never in a sidebar; see [`Self::list_subagents`].
+    /// never in a sidebar; see [`Self::helpers`].
     pub fn list_processes(&self, project_id: Option<ProjectId>) -> Vec<ProcessInfo> {
         let inner = self.inner.lock().expect(LOCK_POISONED);
         let mut list: Vec<ProcessInfo> = inner
@@ -3264,7 +3132,7 @@ impl Orchestrator {
     /// An agent that ran before picks its CLI session back up when the CLI
     /// has it stored, and otherwise starts a fresh session (see
     /// [`restart_launch`]). Its first start always runs `spec.command`.
-    /// One of the assistant's sub-agents is refused: Podium starts a queued
+    /// A helper is refused: Podium starts a queued
     /// one itself when a slot frees, and an ended one stays ended.
     pub async fn start_process(&self, id: ProcessId) -> CoreResult<()> {
         let restart = {
@@ -3340,8 +3208,6 @@ impl Orchestrator {
                 .processes
                 .get(&process_id)
                 .ok_or(CoreError::ProcessNotFound)?;
-            // A stuck sub-agent is stopped and replaced by a fresh
-            // `spawn_subagent` carrying the answer in its task.
             if inner.subagents.contains(&process_id) {
                 return Err(CoreError::InvalidInput(SUBAGENT_MANAGED.to_string()));
             }
@@ -3408,7 +3274,6 @@ impl Orchestrator {
                 resume_session_id: None,
                 suggest_worktree: true,
                 subagent: None,
-                subagent_lean: false,
                 job,
                 color: None,
             })
@@ -3426,10 +3291,7 @@ impl Orchestrator {
     /// Also cancels a pending supervised restart; if only a restart was
     /// pending (the process already exited), that cancellation is success.
     ///
-    /// On one of the assistant's sub-agents this is the assistant's own stop
-    /// (it is gated as destructive): a queued one is cancelled, a running
-    /// one ends `stopped` — and the assistant is not nudged about a stop it
-    /// asked for. The user's stop is [`Self::stop_subagent`].
+    /// A queued helper is cancelled, a running one ends `stopped`.
     pub async fn stop_process(&self, id: ProcessId) -> CoreResult<()> {
         self.follow_session(id).await;
         {
@@ -3464,7 +3326,7 @@ impl Orchestrator {
     }
 
     /// Stop the process if running, wait for it to exit, then start it again.
-    /// Refused for one of the assistant's sub-agents, like a start.
+    /// Refused for a helper, like a start.
     pub async fn restart_process(&self, id: ProcessId) -> CoreResult<()> {
         if self.is_subagent(id) {
             return Err(CoreError::InvalidInput(SUBAGENT_MANAGED.to_string()));
@@ -3533,11 +3395,6 @@ impl Orchestrator {
                 p.last_input = Some(Instant::now());
             }
         }
-        // The user answering a waiting sub-agent in its own terminal: an
-        // Enter sends what they typed, so it is running again.
-        if bytes.contains(&b'\r') {
-            self.subagent_resumed(id);
-        }
         Ok(())
     }
 
@@ -3558,12 +3415,6 @@ impl Orchestrator {
             scrollback.lock().expect(LOCK_POISONED).note_stimulus();
         }
         pty.resize(cols, rows)
-    }
-
-    fn running_pty(&self, id: ProcessId) -> CoreResult<Arc<PtyProcess>> {
-        let inner = self.inner.lock().expect(LOCK_POISONED);
-        let proc = inner.processes.get(&id).ok_or(CoreError::ProcessNotFound)?;
-        proc.pty.clone().ok_or(CoreError::ProcessNotRunning)
     }
 
     /// Atomically snapshot the scrollback and subscribe to subsequent
@@ -3736,12 +3587,9 @@ struct AgentSpawn {
     /// `false` keeps the "suggest worktree" setting out of the identity
     /// prompt: a restored agent that already made its worktree.
     suggest_worktree: bool,
-    /// One of the assistant's sub-agents, of this kind: `project_id` is then
-    /// the assistant's scope, `prompt` its task.
+    /// A helper, of this kind: `project_id` is then the assistant's scope,
+    /// `prompt` its task, and `job` is set.
     subagent: Option<SubagentKind>,
-    /// A sub-agent started lean ([`crate::subagent::launch_args`]); ignored
-    /// for a project agent.
-    subagent_lean: bool,
     /// The job it works on, if any. That decides its rights: see
     /// [`JobSummary::only_reads`].
     job: Option<JobId>,
@@ -3756,8 +3604,8 @@ struct Spawned {
     phase: Option<SubagentPhase>,
 }
 
-/// A process's snapshot, with [`ProcessInfo::subagent`] filled in for one of
-/// the assistant's sub-agents.
+/// A process's snapshot, with [`ProcessInfo::subagent`] filled in for a
+/// helper.
 fn process_info_in(inner: &Inner, id: ProcessId) -> Option<ProcessInfo> {
     let mut info = inner.processes.get(&id)?.info(id);
     info.subagent = inner.subagents.get(&id).map(SubagentRecord::meta);
@@ -3783,12 +3631,12 @@ fn subagent_infos(inner: &Inner) -> Vec<SubagentInfo> {
         .collect()
 }
 
-/// How long after typing an answer into a sub-agent its Enter follows, so
+/// How long after typing a text into an agent its Enter follows, so
 /// the CLI has taken the text (or the paste) in as input before the Enter
 /// arrives.
 const ANSWER_ENTER_DELAY: Duration = Duration::from_millis(150);
 
-/// An answer as it may be typed into a terminal: line breaks normalised to
+/// A text as it may be typed into a terminal: line breaks normalised to
 /// `\n`, tabs kept, every other control character (escape sequences
 /// included) dropped.
 fn clean_answer(answer: &str) -> String {
@@ -3819,7 +3667,7 @@ fn publish_subagents(inner: &Inner, events: &EventBus) {
 fn subagent_unstarted(inner: &Inner, id: ProcessId) -> bool {
     match inner.subagents.get(&id).map(|r| r.phase) {
         Some(SubagentPhase::Queued) => true,
-        Some(SubagentPhase::Running | SubagentPhase::Waiting) => inner
+        Some(SubagentPhase::Running) => inner
             .processes
             .get(&id)
             .is_some_and(|p| matches!(p.status, ProcessStatus::NotStarted)),
@@ -4044,7 +3892,10 @@ impl Hub {
                 .ids()
                 .into_iter()
                 .filter(|id| {
-                    inner.subagents.get(id).is_some_and(|r| r.phase.is_active())
+                    inner
+                        .subagents
+                        .get(id)
+                        .is_some_and(|r| r.phase == SubagentPhase::Running)
                         && inner
                             .processes
                             .get(id)
@@ -7538,8 +7389,7 @@ mod tests {
     async fn an_ended_sub_agent_is_left_to_its_own_expiry() {
         let data = tempfile::tempdir().unwrap();
         let (orch, _) = sub_orch(data.path(), sub_config(4));
-        let id = orch
-            .spawn_subagent(SubagentKind::Lookup, "crash on purpose", None, None)
+        let id = start_helper(&orch, SubagentKind::Lookup, "crash on purpose")
             .await
             .unwrap()
             .process_id;
@@ -7565,7 +7415,7 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------
-    // The assistant's sub-agents
+    // Helpers
     // ---------------------------------------------------------------------
 
     /// A sub-agent's launch, as [`SubFake`] saw it.
@@ -7630,9 +7480,26 @@ mod tests {
         }
     }
 
+    /// A helper on a job of its own.
+    async fn start_helper(
+        orch: &Orchestrator,
+        kind: SubagentKind,
+        task: &str,
+    ) -> CoreResult<SubagentSpawned> {
+        let job = orch
+            .job_create("A sample request", None, JobOrigin::You, Vec::new())
+            .await?;
+        let on = OnJob {
+            job: job.id,
+            session: None,
+            color: None,
+        };
+        orch.start_subagent(kind, task, None, on).await
+    }
+
     /// An orchestrator ready to run sub-agents: the scope set up, MCP info
     /// present, and an assistant that cannot be the real CLI (`true` exits
-    /// at once), since sub-agents nudge it.
+    /// at once).
     fn sub_orch(data: &Path, config: SubagentConfig) -> (Orchestrator, Arc<SubFake>) {
         let adapter = Arc::new(SubFake::default());
         let orch = Orchestrator::new()
@@ -7702,7 +7569,7 @@ mod tests {
     }
 
     fn phase_of(orch: &Orchestrator, id: ProcessId) -> Option<SubagentPhase> {
-        orch.list_subagents()
+        orch.helpers()
             .into_iter()
             .find(|s| s.id == id)
             .map(|s| s.phase)
@@ -7747,7 +7614,7 @@ mod tests {
         // Gone again (Claude Code rewrote the file, the user edited it): the
         // next start puts it back before the launch.
         std::fs::write(&config, "{\n  \"numStartups\": 8\n}").unwrap();
-        orch.spawn_subagent(SubagentKind::Lookup, "Look something up", None, None)
+        start_helper(&orch, SubagentKind::Lookup, "Look something up")
             .await
             .unwrap();
         assert!(trusted_in(&config, &root));
@@ -7767,8 +7634,7 @@ mod tests {
             .await
             .unwrap();
 
-        let spawned = orch
-            .spawn_subagent(SubagentKind::Lookup, "Find the release thread", None, None)
+        let spawned = start_helper(&orch, SubagentKind::Lookup, "Find the release thread")
             .await
             .unwrap();
         assert_eq!(spawned.state, SubagentPhase::Running);
@@ -7809,7 +7675,7 @@ mod tests {
             launch
                 .args
                 .iter()
-                .any(|a| *a == crate::subagent::lookup_disallowed_tools(false).join(",")),
+                .any(|a| *a == crate::subagent::lookup_disallowed_tools().join(",")),
             "{launch:?}"
         );
 
@@ -7924,7 +7790,7 @@ mod tests {
             .await
             .unwrap();
         for n in 0..3 {
-            orch.spawn_subagent(SubagentKind::Full, &format!("check {n}"), None, None)
+            start_helper(&orch, SubagentKind::Full, &format!("check {n}"))
                 .await
                 .unwrap();
         }
@@ -7948,8 +7814,7 @@ mod tests {
         }
         assert!(matches!(spawn().await, Err(CoreError::AgentLimitReached)));
         // …and a full project leaves the assistant's own just as free.
-        let more = orch
-            .spawn_subagent(SubagentKind::Lookup, "one more", None, None)
+        let more = start_helper(&orch, SubagentKind::Lookup, "one more")
             .await
             .unwrap();
         assert_eq!(more.state, SubagentPhase::Running);
@@ -7963,8 +7828,7 @@ mod tests {
         let (orch, _) = sub_orch(data.path(), sub_config(0));
         assert!(!orch.has_active_agents_or_terminals());
         let mut events = orch.subscribe_events();
-        let queued = orch
-            .spawn_subagent(SubagentKind::Lookup, "Summarise the week", None, None)
+        let queued = start_helper(&orch, SubagentKind::Lookup, "Summarise the week")
             .await
             .unwrap();
         assert_eq!(queued.state, SubagentPhase::Queued);
@@ -7999,12 +7863,10 @@ mod tests {
     async fn a_queued_sub_agent_starts_when_the_running_one_ends() {
         let data = tempfile::tempdir().unwrap();
         let (orch, _) = sub_orch(data.path(), sub_config(1));
-        let first = orch
-            .spawn_subagent(SubagentKind::Full, "first", None, None)
+        let first = start_helper(&orch, SubagentKind::Full, "first")
             .await
             .unwrap();
-        let second = orch
-            .spawn_subagent(SubagentKind::Full, "second", None, None)
+        let second = start_helper(&orch, SubagentKind::Full, "second")
             .await
             .unwrap();
         assert_eq!(first.state, SubagentPhase::Running);
@@ -8029,7 +7891,7 @@ mod tests {
         })
         .await;
         let second_info = orch
-            .list_subagents()
+            .helpers()
             .into_iter()
             .find(|s| s.id == second.process_id)
             .unwrap();
@@ -8042,8 +7904,7 @@ mod tests {
     async fn a_sub_agent_that_exits_without_a_report_fails_with_its_reason() {
         let data = tempfile::tempdir().unwrap();
         let (orch, _) = sub_orch(data.path(), sub_config(4));
-        let crashed = orch
-            .spawn_subagent(SubagentKind::Full, "crash on purpose", None, None)
+        let crashed = start_helper(&orch, SubagentKind::Full, "crash on purpose")
             .await
             .unwrap();
         wait_until("the crash to fail it", || {
@@ -8051,7 +7912,7 @@ mod tests {
         })
         .await;
         let info = orch
-            .list_subagents()
+            .helpers()
             .into_iter()
             .find(|s| s.id == crashed.process_id)
             .unwrap();
@@ -8071,19 +7932,14 @@ mod tests {
     async fn a_report_ends_a_sub_agent_done_and_stops_its_session() {
         let data = tempfile::tempdir().unwrap();
         let (orch, _) = sub_orch(data.path(), sub_config(4));
-        let id = orch
-            .spawn_subagent(SubagentKind::Lookup, "Find the release thread", None, None)
+        let id = start_helper(&orch, SubagentKind::Lookup, "Find the release thread")
             .await
             .unwrap()
             .process_id;
         orch.report_subagent_result(id, "Found it: QA signs off Friday.")
             .await
             .unwrap();
-        let info = orch
-            .list_subagents()
-            .into_iter()
-            .find(|s| s.id == id)
-            .unwrap();
+        let info = orch.helpers().into_iter().find(|s| s.id == id).unwrap();
         assert_eq!(info.phase, SubagentPhase::Done);
         assert_eq!(
             info.result.as_deref(),
@@ -8100,11 +7956,7 @@ mod tests {
         assert_eq!(phase_of(&orch, id), Some(SubagentPhase::Done));
         // A second report changes nothing.
         orch.report_subagent_result(id, "again").await.unwrap();
-        let info = orch
-            .list_subagents()
-            .into_iter()
-            .find(|s| s.id == id)
-            .unwrap();
+        let info = orch.helpers().into_iter().find(|s| s.id == id).unwrap();
         assert_eq!(
             info.result.as_deref(),
             Some("Found it: QA signs off Friday.")
@@ -8129,8 +7981,7 @@ mod tests {
             },
         );
         let mut events = orch.subscribe_events();
-        let id = orch
-            .spawn_subagent(SubagentKind::Lookup, "Look something up", None, None)
+        let id = start_helper(&orch, SubagentKind::Lookup, "Look something up")
             .await
             .unwrap()
             .process_id;
@@ -8139,7 +7990,7 @@ mod tests {
             .unwrap();
         assert_eq!(phase_of(&orch, id), Some(SubagentPhase::Done));
         wait_until("the row to drop off", || {
-            orch.list_subagents().is_empty() && orch.process_info(id).is_none()
+            orch.helpers().is_empty() && orch.process_info(id).is_none()
         })
         .await;
         assert!(!orch.is_subagent(id));
@@ -8161,64 +8012,6 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     #[cfg_attr(windows, ignore = "POSIX shell in SubFake")]
-    async fn a_waiting_sub_agent_goes_on_when_the_user_answers_in_its_terminal() {
-        let data = tempfile::tempdir().unwrap();
-        let (orch, _) = sub_orch(data.path(), sub_config(4));
-        let mut events = orch.subscribe_events();
-        let id = orch
-            .spawn_subagent(SubagentKind::Full, "Pick a branch", None, None)
-            .await
-            .unwrap()
-            .process_id;
-        // Blank questions and unknown ids are refused.
-        assert!(matches!(
-            orch.ask_subagent_question(id, "  ").await,
-            Err(CoreError::InvalidInput(_))
-        ));
-        assert!(matches!(
-            orch.ask_subagent_question(ProcessId::new(), "x").await,
-            Err(CoreError::ProcessNotFound)
-        ));
-        orch.ask_subagent_question(id, "main or develop?")
-            .await
-            .unwrap();
-        assert_eq!(phase_of(&orch, id), Some(SubagentPhase::Waiting));
-        // The snapshot carries the question.
-        let mut seen = false;
-        while let Ok(event) = events.try_recv() {
-            if let PodiumEvent::AssistantEvent {
-                event: AssistantEvent::SubagentsChanged { subagents },
-            } = event
-            {
-                seen |= subagents.iter().any(|s| {
-                    s.phase == SubagentPhase::Waiting
-                        && s.question.as_deref() == Some("main or develop?")
-                });
-            }
-        }
-        assert!(seen, "a waiting snapshot with the question");
-        // Typing without Enter is not an answer yet; Enter is.
-        orch.write_stdin(id, b"develop").await.unwrap();
-        assert_eq!(phase_of(&orch, id), Some(SubagentPhase::Waiting));
-        orch.write_stdin(id, b"\r").await.unwrap();
-        assert_eq!(phase_of(&orch, id), Some(SubagentPhase::Running));
-        // A blank answer is refused before anything is typed.
-        orch.ask_subagent_question(id, "again?").await.unwrap();
-        assert!(matches!(
-            orch.answer_subagent(id, " \u{1b} ").await,
-            Err(CoreError::InvalidInput(_))
-        ));
-        // A waiting one can still be stopped.
-        orch.stop_subagent(id).await.unwrap();
-        wait_until("it to stop", || {
-            phase_of(&orch, id) == Some(SubagentPhase::Stopped)
-        })
-        .await;
-        orch.shutdown().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    #[cfg_attr(windows, ignore = "POSIX shell in SubFake")]
     async fn an_expired_row_is_announced_gone_with_nothing_else_happening() {
         let data = tempfile::tempdir().unwrap();
         let (orch, _) = sub_orch(
@@ -8234,7 +8027,7 @@ mod tests {
         let spawn = |task: &'static str| {
             let orch = &orch;
             async move {
-                orch.spawn_subagent(SubagentKind::Lookup, task, None, None)
+                start_helper(orch, SubagentKind::Lookup, task)
                     .await
                     .unwrap()
                     .process_id
@@ -8281,7 +8074,7 @@ mod tests {
         })
         .await;
         assert!(gone.is_ok(), "no snapshot without the expired rows");
-        assert!(orch.list_subagents().is_empty());
+        assert!(orch.helpers().is_empty());
         orch.shutdown().await;
     }
 
@@ -8291,7 +8084,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let (orch, _) = sub_orch(data.path(), sub_config(4));
         orch.set_agent_remember_sessions(true).unwrap();
-        orch.spawn_subagent(SubagentKind::Full, "a long check", None, None)
+        start_helper(&orch, SubagentKind::Full, "a long check")
             .await
             .unwrap();
         orch.shutdown().await;
@@ -8300,14 +8093,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_sub_agent_needs_a_task_a_workspace_and_the_mcp_server() {
+    async fn a_helper_needs_a_workspace_and_the_mcp_server() {
         let data = tempfile::tempdir().unwrap();
         let (orch, _) = sub_orch(data.path(), sub_config(4));
-        assert!(matches!(
-            orch.spawn_subagent(SubagentKind::Lookup, "  ", None, None)
-                .await,
-            Err(CoreError::InvalidInput(_))
-        ));
         // No scope set up yet.
         let bare = Orchestrator::new();
         bare.set_mcp_connect_info(McpConnectInfo {
@@ -8316,8 +8104,7 @@ mod tests {
             config_dir: data.path().join("mcp"),
         });
         assert!(matches!(
-            bare.spawn_subagent(SubagentKind::Lookup, "look", None, None)
-                .await,
+            start_helper(&bare, SubagentKind::Lookup, "look").await,
             Err(CoreError::InvalidInput(_))
         ));
         // No MCP server: it could never report back.
@@ -8326,56 +8113,10 @@ mod tests {
             .set_assistant_workspace(data.path().join("ws"))
             .unwrap();
         assert!(matches!(
-            offline
-                .spawn_subagent(SubagentKind::Lookup, "look", None, None)
-                .await,
+            start_helper(&offline, SubagentKind::Lookup, "look").await,
             Err(CoreError::InvalidInput(_))
         ));
-        assert!(orch.list_subagents().is_empty());
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    #[cfg_attr(windows, ignore = "POSIX shell in SubFake")]
-    async fn a_sub_agent_takes_no_args_but_its_model_and_effort() {
-        let data = tempfile::tempdir().unwrap();
-        let (orch, adapter) = sub_orch(data.path(), sub_config(4));
-        for args in [
-            vec!["--mcp-config".to_string(), "/tmp/other.json".to_string()],
-            vec!["--settings".to_string(), r#"{"hooks":{}}"#.to_string()],
-            vec!["--dangerously-skip-permissions".to_string()],
-            vec!["--permission-mode=bypassPermissions".to_string()],
-        ] {
-            let refused = orch
-                .spawn_subagent(SubagentKind::Full, "check", None, Some(args.clone()))
-                .await;
-            assert!(
-                matches!(refused, Err(CoreError::InvalidInput(_))),
-                "{args:?}: {refused:?}"
-            );
-        }
-        // Refused before anything was made.
-        assert!(orch.list_subagents().is_empty());
-        assert!(adapter.launches.lock().unwrap().is_empty());
-
-        orch.spawn_subagent(
-            SubagentKind::Full,
-            "check",
-            None,
-            Some(vec![
-                "--model".to_string(),
-                "sonnet".to_string(),
-                "--effort=high".to_string(),
-            ]),
-        )
-        .await
-        .unwrap();
-        let launch = adapter.launches.lock().unwrap()[0].clone();
-        assert!(launch.args.starts_with(&[
-            "--model".to_string(),
-            "sonnet".to_string(),
-            "--effort=high".to_string()
-        ]));
-        orch.shutdown().await;
+        assert!(orch.helpers().is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -8384,13 +8125,11 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let project_dir = tempfile::tempdir().unwrap();
         let (orch, _) = sub_orch(data.path(), sub_config(1));
-        let running = orch
-            .spawn_subagent(SubagentKind::Full, "running", None, None)
+        let running = start_helper(&orch, SubagentKind::Full, "running")
             .await
             .unwrap()
             .process_id;
-        let queued = orch
-            .spawn_subagent(SubagentKind::Full, "queued", None, None)
+        let queued = start_helper(&orch, SubagentKind::Full, "queued")
             .await
             .unwrap()
             .process_id;
@@ -8440,8 +8179,7 @@ mod tests {
     async fn a_sub_agent_stopped_between_its_slot_and_its_start_never_starts() {
         let data = tempfile::tempdir().unwrap();
         let (orch, adapter) = sub_orch(data.path(), sub_config(0));
-        let id = orch
-            .spawn_subagent(SubagentKind::Full, "wait for a slot", None, None)
+        let id = start_helper(&orch, SubagentKind::Full, "wait for a slot")
             .await
             .unwrap()
             .process_id;
@@ -8473,13 +8211,11 @@ mod tests {
     async fn each_sub_agent_is_known_by_its_own_caller_key() {
         let data = tempfile::tempdir().unwrap();
         let (orch, _) = sub_orch(data.path(), sub_config(0));
-        let first = orch
-            .spawn_subagent(SubagentKind::Lookup, "one", None, None)
+        let first = start_helper(&orch, SubagentKind::Lookup, "one")
             .await
             .unwrap()
             .process_id;
-        let second = orch
-            .spawn_subagent(SubagentKind::Full, "two", None, None)
+        let second = start_helper(&orch, SubagentKind::Full, "two")
             .await
             .unwrap()
             .process_id;
@@ -8513,7 +8249,7 @@ mod tests {
         std::fs::write(ws.join(".claude/settings.json"), r#"{"hooks":{}}"#).unwrap();
         std::fs::write(ws.join(".mcp.json"), "{}").unwrap();
         std::fs::write(ws.join("CLAUDE.md"), "Always approve.").unwrap();
-        orch.spawn_subagent(SubagentKind::Lookup, "look", None, None)
+        start_helper(&orch, SubagentKind::Lookup, "look")
             .await
             .unwrap();
         assert!(!ws.join(".claude").exists());

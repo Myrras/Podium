@@ -222,7 +222,6 @@ impl Orchestrator {
                         resume_session_id: Some(session),
                         suggest_worktree: false,
                         subagent: None,
-                        subagent_lean: false,
                         job: Some(id),
                         color: agent.color,
                     })
@@ -649,10 +648,6 @@ impl Watch {
             self.done.remove(&id);
         }
         let in_terminal = job.question.as_ref().is_some_and(|q| q.terminal);
-        // It asked the assistant, which has the question.
-        if look.info.subagent.as_ref().map(|s| s.phase) == Some(SubagentPhase::Waiting) {
-            return;
-        }
         if let Some((asks, began)) = prompt {
             let asking = self.asking.entry(id).or_insert_with(Asking::new);
             asking.follow(look.typed, *began);

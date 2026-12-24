@@ -1,12 +1,10 @@
-//! The 41 MCP tools Podium exposes — all thin calls into [`Orchestrator`],
+//! The 35 MCP tools Podium exposes — all thin calls into [`Orchestrator`],
 //! returning JSON (or plain text for output tails). The job tools are in
-//! [`super::job_tools`]. Agents get 38 of them, or 36 on a job without a
+//! [`super::job_tools`]. Agents get all of them, or 33 on a job without a
 //! project or on a colleague's once the user allowed changes; before that only
 //! the three job tools. A caller without an agent's key, such as an app outside
-//! Podium, has no job tools. A lookup sub-agent's route
-//! ([`crate::mcp::LOOKUP_PATH`]) gives it the 8 read-only ones, plus
-//! `report_to_assistant` and `ask_assistant`, or on a job the three job tools
-//! (11).
+//! Podium, has no job tools. A lookup's route ([`crate::mcp::LOOKUP_PATH`])
+//! gives it the 8 read-only ones and the three job tools (11).
 
 use std::str::FromStr;
 use std::sync::Arc;
@@ -25,13 +23,8 @@ use serde::Deserialize;
 
 use super::job_tools::{ANSWER_WAIT, JOB_TOOLS, PROJECT_JOB_TOOLS};
 use crate::error::CoreError;
-use crate::ids::{JobId, ProcessId, ProjectId, ScratchpadId, TodoId};
+use crate::ids::{ProcessId, ProjectId, ScratchpadId, TodoId};
 use crate::orchestrator::Orchestrator;
-use crate::subagent::SubagentKind;
-
-/// The plain answer to `report_to_assistant` / `spawn_subagent` while the
-/// assistant is turned off: not an error, there is just nobody to tell.
-const ASSISTANT_OFF: &str = "the assistant is turned off; nothing was delivered";
 
 /// Default number of trailing lines returned by `get_process_output`.
 const DEFAULT_OUTPUT_LINES: usize = 100;
@@ -148,30 +141,6 @@ pub struct RenameSessionParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct ReportToAssistantParams {
-    /// Your own agent process UUID — the value of the `PODIUM_PROCESS_ID`
-    /// environment variable set for you at launch.
-    pub process_id: String,
-    /// Short summary of what you did and what is left — no code or diffs.
-    pub summary: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct AskAssistantParams {
-    /// The one question you are blocked on, with the options you see and the
-    /// one you would pick.
-    pub question: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct AnswerSubagentParams {
-    /// The waiting sub-agent's process id (the [Podium] message names it).
-    pub process_id: String,
-    /// The answer, typed into the sub-agent as the user's next message.
-    pub answer: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
 pub struct CommentTodoParams {
     /// Project UUID the to-do belongs to.
     pub project_id: String,
@@ -236,33 +205,6 @@ pub struct SpawnAgentParams {
     /// `["--permission-mode", "plan"]`). This is how to pick the model or
     /// reasoning effort a spawned agent runs with.
     pub args: Option<Vec<String>>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct SpawnSubagentParams {
-    /// `lookup` to read and look things up (no shell, no file edits: Slack,
-    /// Teams, tickets, MCP reads, a summary across projects — the user's own
-    /// MCP servers need `lean: false`), `full` for shell, file or git work
-    /// that belongs to no single project.
-    pub kind: SubagentKind,
-    /// What to do, in full — the sub-agent starts knowing nothing else.
-    pub task: String,
-    /// Short display name; derived from the task when omitted.
-    pub name: Option<String>,
-    /// The model and effort it runs with, replacing the global default args:
-    /// only `--model <model>` and `--effort <level>` (or `--model=<model>`,
-    /// `--effort=<level>`), e.g. `["--model", "opus"]`. Anything else is
-    /// refused. Without a `--model` (here or in the user's default args) a
-    /// lookup runs on haiku and a full one on sonnet; pass a bigger model
-    /// only for work that needs it.
-    pub args: Option<Vec<String>>,
-    /// Start it lean (default true): only Podium's MCP tools, no skills, no
-    /// CLAUDE.md, hooks or memory, and only the built-in tools its kind
-    /// needs (lookup: Read, Grep, Glob, WebFetch, WebSearch; full: also Bash,
-    /// Edit, Write). Starts at a fraction of the tokens. Pass false only
-    /// when the task needs the user's own MCP servers (Slack, Teams, mail, a
-    /// ticket system), a skill or their plugins.
-    pub lean: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -370,8 +312,8 @@ enum Route {
     /// [`crate::mcp::AGENT_PATH`]: project agents, full sub-agents and
     /// external apps through the stdio bridge.
     Agent,
-    /// [`crate::mcp::LOOKUP_PATH`]: lookup sub-agents — the read-only tools
-    /// and their own report, nothing else.
+    /// [`crate::mcp::LOOKUP_PATH`]: lookups and agents that may only read —
+    /// the read-only tools and their own job's, nothing else.
     Lookup,
 }
 
@@ -398,38 +340,22 @@ impl PodiumTools {
     pub fn new(orchestrator: Arc<Orchestrator>) -> Self {
         Self {
             orchestrator,
-            // The Responses list is the assistant's summary for the user; an
-            // agent writing to it would bypass the one voice meant to curate
-            // it, so the agent route neither lists nor runs `add_response`. A
-            // guard against a confused agent, not a boundary: both routes
-            // share one bearer token, so the route is identity only by
-            // convention. The same goes for the assistant's sub-agents: an
-            // agent neither starts nor lists them (and a sub-agent, which is
-            // on this route too, cannot start sub-agents of its own), nor
-            // does it rewrite the user's notes, which go into other agents'
-            // prompts.
-            tool_router: Self::router()
-                .with_disabled("spawn_subagent")
-                .with_disabled("list_subagents")
-                .with_disabled("answer_subagent"),
+            tool_router: Self::router(),
             route: Route::Agent,
             answer_wait: ANSWER_WAIT,
         }
     }
 
-    /// The lookup sub-agents' tools: only the read-only ones and those to
-    /// report and ask with ([`crate::subagent::unprompted_podium_tools`]).
-    /// Everything else is neither listed nor run — and [`Self::call_tool`]
-    /// refuses it before dispatch as well, so a lookup's "no writes" holds
-    /// here on the server whatever the CLI lets through. Which of them a
-    /// lookup has depends on whether it is on a job, so on the caller of each
-    /// request.
+    /// The lookups' tools: only the read-only ones and the job tools
+    /// ([`crate::subagent::unprompted_podium_tools`]). Everything else is
+    /// neither listed nor run — and [`Self::call_tool`] refuses it before
+    /// dispatch as well, so a lookup's "no writes" holds here on the server
+    /// whatever the CLI lets through.
     pub fn new_lookup(orchestrator: Arc<Orchestrator>) -> Self {
         let mut tool_router = Self::router();
+        let own = crate::subagent::unprompted_podium_tools();
         for tool in Self::all_tool_names() {
-            if [true, false].iter().all(|on_job| {
-                !crate::subagent::unprompted_podium_tools(*on_job).contains(&tool.as_str())
-            }) {
+            if !own.contains(&tool.as_str()) {
                 tool_router.disable_route(tool);
             }
         }
@@ -455,30 +381,19 @@ impl PodiumTools {
         self.orchestrator.process_for_caller(caller_key(context)?)
     }
 
-    /// Whether `caller` is a sub-agent that works on a job.
-    fn on_job(&self, caller: Option<ProcessId>) -> bool {
-        caller.is_some_and(|id| self.orchestrator.subagent_on_job(id))
-    }
-
     /// Whether `agent` is on a colleague's job, and has the job tools alone.
     fn only_reads(&self, agent: Option<ProcessId>) -> bool {
         agent.is_some_and(|id| self.orchestrator.only_reads(id))
     }
 
-    /// What this route refuses before anything runs (or is proposed):
+    /// What this route refuses before anything runs:
     ///
     /// - from an agent on a colleague's job, on any route, everything but the
     ///   job tools: what it reads can end up with the colleague, and only the
     ///   user widens what it may do;
-    /// - from a sub-agent on a job, the tools that speak to the assistant's
-    ///   chat;
     /// - on the lookup route, every tool but its own read-only set;
-    /// - a sub-agent's report from anyone but that sub-agent — on the lookup
-    ///   route, any report but the caller's own — since a report ends it
-    ///   `done` and hands its "result" to the assistant;
-    /// - on the agent and lookup routes, a stop of one of the assistant's
-    ///   sub-agents by anyone but itself: those are the assistant's (gated)
-    ///   and the user's to stop.
+    /// - a stop of a helper by anyone but itself: those are Podium's and the
+    ///   user's to stop.
     fn refuse(
         &self,
         request: &CallToolRequestParams,
@@ -492,43 +407,20 @@ impl PodiumTools {
                  and job_done. When the work needs more, ask the user with job_ask to allow changes"
             ));
         }
-        let on_job = self.on_job(caller);
-        if on_job && crate::subagent::CHAT_TOOLS.contains(&tool) {
-            return Some(
-                "you are on a job: hand in its result with job_done and ask with job_ask"
-                    .to_string(),
-            );
-        }
         if self.route == Route::Lookup
-            && !crate::subagent::unprompted_podium_tools(on_job).contains(&tool)
+            && !crate::subagent::unprompted_podium_tools().contains(&tool)
         {
             return Some(format!(
-                "{tool} is not available to a lookup sub-agent: it only reads, and reports its own result"
+                "{tool} is not available to a lookup: it only reads, and hands in its own result"
             ));
         }
-        let target = request
-            .arguments
-            .as_ref()
-            .and_then(|args| args.get("process_id"))
-            .and_then(|id| id.as_str())
-            .and_then(|id| ProcessId::from_str(id).ok())?;
-        let own = caller == Some(target);
-        match tool {
-            "report_to_assistant"
-                if !own && (self.route == Route::Lookup || self.orchestrator.is_subagent(target)) =>
-            {
-                Some("a sub-agent's result can only be reported by that sub-agent itself".to_string())
-            }
-            "stop_process"
-                if !own && self.orchestrator.is_subagent(target) =>
-            {
-                Some(
-                    "the assistant's sub-agents are stopped by the assistant or the user, not by an agent"
-                        .to_string(),
-                )
-            }
-            _ => None,
+        if tool != "stop_process" {
+            return None;
         }
+        let args = request.arguments.as_ref()?;
+        let target = ProcessId::from_str(args.get("process_id")?.as_str()?).ok()?;
+        (caller != Some(target) && self.orchestrator.is_subagent(target))
+            .then(|| "a helper is stopped by Podium or the user, not by another agent".to_string())
     }
 
     #[tool(description = "List all projects currently open in Podium.")]
@@ -537,7 +429,7 @@ impl PodiumTools {
     }
 
     #[tool(
-        description = "List managed processes (dev servers, terminals, agents), optionally filtered to one project. An agent comes without its `command`, which holds its prompt. `viewing: true` marks the agent the user has open on screen right now. The assistant's sub-agents are not listed here (see list_subagents)."
+        description = "List managed processes (dev servers, terminals, agents), optionally filtered to one project. An agent comes without its `command`, which holds its prompt. `viewing: true` marks the agent the user has open on screen right now. Agents on a job without a project are not listed here."
     )]
     pub async fn list_processes(
         &self,
@@ -619,73 +511,6 @@ impl PodiumTools {
             .await
             .map_err(core_error)?;
         json_result(&without_prompt(&self.find_process(id)?))
-    }
-
-    #[tool(
-        description = "Start one of your own sub-agents on a task and get control back at once: {processId, state}, where state is \"running\", or \"queued\" when 4 already run (it starts by itself when one ends). kind \"lookup\" reads and looks things up (no shell, no file edits: Slack, Teams, tickets, MCP reads, a summary across projects); kind \"full\" has shell, files and git, for work that belongs to no single project (a check across repositories, a one-off script). Code work in a project is not a sub-agent's: use spawn_agent. The sub-agent belongs to no project and reports its result back to you as a [Podium] message. It starts lean by default: only Podium's tools and the built-in tools its kind needs, no skills, CLAUDE.md or hooks, on haiku (lookup) or sonnet (full) unless args pick a model. Pass lean: false when the task needs the user's own MCP servers (Slack, Teams, mail, a ticket system), a skill or a plugin: a lean one cannot reach them. Only the assistant may call this."
-    )]
-    pub async fn spawn_subagent(
-        &self,
-        Parameters(p): Parameters<SpawnSubagentParams>,
-    ) -> Result<CallToolResult, McpError> {
-        if !self.orchestrator.assistant_enabled() {
-            return Ok(text_result(ASSISTANT_OFF.to_string()));
-        }
-        let spawned = self
-            .orchestrator
-            .spawn_subagent_with(p.kind, &p.task, p.name, p.args, p.lean.unwrap_or(true))
-            .await
-            .map_err(core_error)?;
-        json_result(&spawned)
-    }
-
-    #[tool(
-        description = "Only for the assistant's sub-agents: ask the assistant the one question you are blocked on — a decision that changes the outcome and cannot cheaply be undone. Podium passes it on and the answer arrives as your next message: end your turn right after this call and wait. Do not use it for anything you can decide sensibly yourself; make that choice and say so in your report."
-    )]
-    pub async fn ask_assistant(
-        &self,
-        Parameters(p): Parameters<AskAssistantParams>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, McpError> {
-        let Some(id) = self.caller(&context) else {
-            return Err(McpError::invalid_params(
-                "ask_assistant is only for the assistant's sub-agents".to_string(),
-                None,
-            ));
-        };
-        self.orchestrator
-            .ask_subagent_question(id, &p.question)
-            .await
-            .map_err(core_error)?;
-        Ok(text_result(
-            "Your question was passed on. The answer will arrive as your next message: end your \
-             turn now and wait for it."
-                .to_string(),
-        ))
-    }
-
-    #[tool(
-        description = "Answer one of your sub-agents that is waiting on a question (phase \"waiting\"): Podium types the answer into it as the user's next message and it goes on. Refused unless that sub-agent is waiting."
-    )]
-    pub async fn answer_subagent(
-        &self,
-        Parameters(p): Parameters<AnswerSubagentParams>,
-    ) -> Result<CallToolResult, McpError> {
-        let id = parse_process_id(&p.process_id)?;
-        self.orchestrator
-            .answer_subagent(id, &p.answer)
-            .await
-            .map_err(core_error)?;
-        Ok(text_result(
-            "Answer sent; the sub-agent goes on.".to_string(),
-        ))
-    }
-
-    #[tool(
-        description = "List your sub-agents, oldest first: queued, running, waiting (on a question to you, which it carries), and those that ended in the last few minutes — id (the process id), name, kind, task, phase (queued/running/waiting/done/failed/stopped), process status, startedAt/endedAt, and the result (done) or error (failed)."
-    )]
-    pub async fn list_subagents(&self) -> Result<CallToolResult, McpError> {
-        json_result(&self.orchestrator.list_subagents())
     }
 
     #[tool(
@@ -1016,31 +841,6 @@ impl PodiumTools {
     }
 
     #[tool(
-        name = "report_to_assistant",
-        description = "Report back to the personal assistant when you finish your work, or when you are blocked and need the user. Pass your own process_id (the PODIUM_PROCESS_ID environment variable) and a short summary of what you did and what is left — no code or diffs. Files a \"ready to review\" item in the user's overview; nothing is written to the chat. If you are on a job, the summary also becomes the job's result."
-    )]
-    async fn report_tool(
-        &self,
-        Parameters(p): Parameters<ReportToAssistantParams>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, McpError> {
-        // Only the caller's own report reaches a job, and only its own job.
-        let own = self
-            .calling_process(&context)
-            .filter(|id| parse_process_id(&p.process_id).is_ok_and(|target| target == *id));
-        let job = own.and_then(|id| self.orchestrator.job_by_process(id));
-        self.report(p, job).await
-    }
-
-    /// `report_to_assistant` from a caller on no job.
-    pub async fn report_to_assistant(
-        &self,
-        Parameters(p): Parameters<ReportToAssistantParams>,
-    ) -> Result<CallToolResult, McpError> {
-        self.report(p, None).await
-    }
-
-    #[tool(
         description = "Revise a to-do's text and/or description (e.g. as scope changes). Returns the updated to-do."
     )]
     pub async fn update_todo(
@@ -1195,62 +995,11 @@ impl PodiumTools {
         )
     }
 
-    /// One process by id, the assistant's sub-agents included (so it can
-    /// read one's status and stop it).
+    /// One process by id, helpers included.
     fn find_process(&self, id: ProcessId) -> Result<crate::process::ProcessInfo, McpError> {
         self.orchestrator
             .process_info(id)
             .ok_or_else(|| core_error(CoreError::ProcessNotFound))
-    }
-}
-
-impl PodiumTools {
-    /// `report_to_assistant`: also the result of `job`, when the caller is on
-    /// one, which it is told whether or not the assistant is there to hear it.
-    async fn report(
-        &self,
-        p: ReportToAssistantParams,
-        job: Option<JobId>,
-    ) -> Result<CallToolResult, McpError> {
-        let process_id = parse_process_id(&p.process_id)?;
-        let summary = p.summary.trim();
-        if summary.is_empty() {
-            return Err(McpError::invalid_params(
-                "summary must not be blank".to_string(),
-                None,
-            ));
-        }
-        if let Some(job) = job {
-            self.orchestrator
-                .job_finish(job, summary)
-                .map_err(core_error)?;
-        }
-        if !self.orchestrator.assistant_enabled() {
-            return Ok(text_result(match job {
-                Some(_) => "Saved as the result of your job. The assistant is turned off, so it \
-                            was not told."
-                    .to_string(),
-                None => ASSISTANT_OFF.to_string(),
-            }));
-        }
-        // One of the assistant's sub-agents handing back its result: that
-        // ends it (see `Orchestrator::report_subagent_result`).
-        if self.orchestrator.is_subagent(process_id) {
-            self.orchestrator
-                .report_subagent_result(process_id, summary)
-                .await
-                .map_err(core_error)?;
-            return Ok(text_result(
-                "Reported to the assistant. Your task is done; Podium ends this session in a moment."
-                    .to_string(),
-            ));
-        }
-        let process = self.find_process(process_id)?;
-        self.orchestrator.agent_finished(process.id, summary);
-        Ok(text_result(match job {
-            Some(_) => "Reported to the assistant and saved as the result of your job.".to_string(),
-            None => "Reported to the assistant.".to_string(),
-        }))
     }
 }
 
@@ -1261,7 +1010,7 @@ impl PodiumTools {
     }
 
     /// The name of every tool the server has, on either route. What the
-    /// lookup sub-agents' deny list is generated from
+    /// lookups' deny list is generated from
     /// ([`crate::subagent::lookup_disallowed_tools`]), so a tool added later
     /// is refused to them by default.
     pub fn all_tool_names() -> Vec<String> {
@@ -1290,13 +1039,6 @@ impl ServerHandler for PodiumTools {
         if let Some(reason) = self.refuse(&request, caller, agent) {
             return Err(McpError::invalid_params(reason, None));
         }
-        // A waiting sub-agent calling its tools again has gone on (the user
-        // answered it in its terminal, or it decided for itself).
-        if let Some(id) = caller {
-            if request.name.as_ref() != "ask_assistant" {
-                self.orchestrator.subagent_resumed(id);
-            }
-        }
         // An agent makes a worktree to work in it.
         let maker = (request.name == "create_worktree")
             .then(|| self.calling_process(&context))
@@ -1323,9 +1065,6 @@ impl ServerHandler for PodiumTools {
         let agent = self.calling_process(&context);
         if self.only_reads(agent) {
             tools.retain(|tool| JOB_TOOLS.contains(&tool.name.as_ref()));
-        } else if self.route == Route::Lookup {
-            let own = crate::subagent::unprompted_podium_tools(self.on_job(agent));
-            tools.retain(|tool| own.contains(&tool.name.as_ref()));
         } else if caller_key(&context).is_none() {
             // An external app, or the user's own `podium` command: on no job.
             tools.retain(|tool| {
@@ -1342,6 +1081,18 @@ impl ServerHandler for PodiumTools {
         // `ServerInfo` is `#[non_exhaustive]`, so it cannot be built with a
         // struct expression — mutate a default instance instead.
         let mut info = ServerInfo::default();
+        info.capabilities = ServerCapabilities::builder().enable_tools().build();
+        if self.route == Route::Lookup {
+            info.instructions = Some(
+                "Podium's tools for an agent on a job that only looks things up. \
+                 job_update says what you are doing now, job_ask asks the user, \
+                 job_done hands in your result. The others, if you have them, \
+                 only read: projects, processes and their terminal output, \
+                 to-dos, scratchpads, worktrees and the Git board."
+                    .to_string(),
+            );
+            return info;
+        }
         info.instructions = Some(
             "Podium's control surface. Podium is an agent-orchestration \
              workspace: projects contain managed processes (dev servers, \
@@ -1373,7 +1124,6 @@ impl ServerHandler for PodiumTools {
              move_board_item; call get_board first for the column ids."
                 .to_string(),
         );
-        info.capabilities = ServerCapabilities::builder().enable_tools().build();
         info
     }
 }

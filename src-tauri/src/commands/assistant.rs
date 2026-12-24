@@ -22,7 +22,7 @@ use crate::state::AppState;
 pub async fn assistant_subagents_list(
     state: State<'_, AppState>,
 ) -> Result<Vec<SubagentInfo>, IpcError> {
-    Ok(state.orchestrator.list_subagents())
+    Ok(state.orchestrator.helpers())
 }
 
 /// The user stopped one sub-agent from the panel: ungated (it is their own

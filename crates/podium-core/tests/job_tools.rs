@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use podium_core::mcp::{self, McpServer, CALLER_HEADER, LOOKUP_PATH};
 use podium_core::{
-    AdapterRegistry, AgentAdapter, AgentLaunchCtx, CoreResult, Job, JobAgent, JobId, JobOrigin,
-    JobState, LaunchPlan, Orchestrator, ProcessId, ProjectId, QuestionTo, SubagentConfig,
-    SubagentKind, ThreadFrom,
+    AdapterRegistry, AgentAdapter, AgentLaunchCtx, AssistantEvent, CoreResult, Job, JobAgent,
+    JobId, JobOrigin, JobState, LaunchPlan, OnJob, Orchestrator, PodiumEvent, ProcessId, ProjectId,
+    QuestionTo, SubagentConfig, SubagentKind, ThreadFrom,
 };
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -423,119 +423,86 @@ async fn no_agent_reaches_another_agents_job() {
         spoofed["job_id"] = json!(b.job.to_string());
         session.call(Some(&a.key), tool, spoofed).await.unwrap();
 
+        // An agent on no job may only say that it has finished.
         let (_, jobless) = rig.spawn().await;
-        for key in [None, Some("not-a-key"), Some(jobless.as_str())] {
+        let jobless = (tool != "job_done").then_some(jobless.as_str());
+        for key in [None, Some("not-a-key"), jobless] {
             let error = session.call(key, tool, args.clone()).await.unwrap_err();
-            assert!(error.contains("report_to_assistant"), "{error}");
+            assert!(error.contains("not on a job"), "{error}");
             assert!(!error.contains(&a.key) && !error.contains(&b.key));
         }
     }
-    // Nor does a report that names the other agent.
-    let report = json!({ "process_id": b.process.to_string(), "summary": "Not mine" });
-    session
-        .call(Some(&a.key), "report_to_assistant", report)
-        .await
-        .unwrap();
     assert_eq!(rig.job(b.job), before);
     rig.orch.shutdown().await;
 }
 
 #[cfg_attr(windows, ignore = "the fake agent runs `sleep`")]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_report_from_an_agent_on_a_job_is_its_result() {
+async fn an_agent_without_a_job_that_finished_is_announced_unless_the_user_looks_at_it() {
     let rig = Rig::new(TEST_TIMEOUT).await;
-    let agent = rig.agent().await;
     let session = rig.session().await;
-    let report = |process: ProcessId, summary: &str| json!({ "process_id": process.to_string(), "summary": summary });
+    let (agent, key) = rig.spawn().await;
+    let on_job = rig.agent().await;
+    let mut events = rig.orch.subscribe_events();
+    let mut told = || {
+        let mut told = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let PodiumEvent::AssistantEvent {
+                event: AssistantEvent::AgentFinished { process_id, text },
+            } = event
+            {
+                told.push((process_id, text));
+            }
+        }
+        told
+    };
+    let done = async |key: &str, result: &str| {
+        let result = json!({ "result": result });
+        session.call(Some(key), "job_done", result).await
+    };
 
-    let (jobless, jobless_key) = rig.spawn().await;
-    let reply = session
-        .call(
-            Some(&jobless_key),
-            "report_to_assistant",
-            report(jobless, "Looked at it."),
-        )
-        .await
-        .unwrap();
-    assert_eq!(reply, "Reported to the assistant.");
-
-    let reply = session
-        .call(
-            Some(&agent.key),
-            "report_to_assistant",
-            report(agent.process, "Fixed."),
-        )
-        .await
-        .unwrap();
     assert_eq!(
-        reply,
-        "Reported to the assistant and saved as the result of your job."
+        done(&key, "Looked at it.").await.unwrap(),
+        "The user is told."
     );
-    let job = rig.job(agent.job);
+    assert_eq!(told(), [(agent, "Looked at it.".to_string())]);
+    done(&key, " ").await.unwrap_err();
+    rig.orch.set_viewing(Some(agent));
+    done(&key, "Looked again.").await.unwrap();
+    // On a job the job says it.
+    done(&on_job.key, "Fixed.").await.unwrap();
+    assert_eq!(told(), []);
+    let job = rig.job(on_job.job);
     assert_eq!(job.summary.state, JobState::Ready);
     assert_eq!(job.thread.last().unwrap().text, "Fixed.");
-
-    rig.orch.set_assistant_enabled(false).unwrap();
-    let reply = session
-        .call(
-            Some(&agent.key),
-            "report_to_assistant",
-            report(agent.process, "Fixed the guests too."),
-        )
-        .await
-        .unwrap();
-    assert!(
-        reply.starts_with("Saved as the result of your job."),
-        "{reply}"
-    );
-    assert_eq!(
-        rig.job(agent.job).thread.last().unwrap().text,
-        "Fixed the guests too."
-    );
-    let reply = session
-        .call(
-            Some(&jobless_key),
-            "report_to_assistant",
-            report(jobless, "Nothing new."),
-        )
-        .await
-        .unwrap();
-    assert!(reply.contains("nothing was delivered"), "{reply}");
     rig.orch.shutdown().await;
 }
 
 #[cfg_attr(windows, ignore = "the fake agent runs `sleep`")]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_sub_agents_key_still_names_that_sub_agent_only() {
+async fn a_helpers_key_names_that_helper_only() {
     let rig = Rig::new(TEST_TIMEOUT).await;
-    let session = rig.session().await;
-    let sub = rig
+    let request = "Count the fixtures";
+    let job = rig
         .orch
-        .spawn_subagent(SubagentKind::Full, "Count the fixtures", None, None)
+        .job_create(request, None, JobOrigin::You, Vec::new())
+        .await
+        .unwrap()
+        .id;
+    let on = OnJob {
+        job,
+        session: None,
+        color: None,
+    };
+    let helper = rig
+        .orch
+        .start_subagent(SubagentKind::Full, request, None, on)
         .await
         .unwrap()
         .process_id;
-    let key = rig.key(sub);
-    assert_eq!(rig.orch.subagent_for_caller(&key), Some(sub));
+    assert_eq!(rig.orch.subagent_for_caller(&rig.key(helper)), Some(helper));
     let (agent, agent_key) = rig.spawn().await;
     assert_eq!(rig.orch.subagent_for_caller(&agent_key), None, "{agent}");
-
-    let error = session
-        .call(Some(&key), "job_done", json!({ "result": "Done" }))
-        .await
-        .unwrap_err();
-    assert!(error.contains("report_to_assistant"), "{error}");
-    // A project agent's key does not let it report for the sub-agent.
-    let report = json!({ "process_id": sub.to_string(), "summary": "Done" });
-    session
-        .call(Some(&agent_key), "report_to_assistant", report.clone())
-        .await
-        .unwrap_err();
-    let reply = session
-        .call(Some(&key), "report_to_assistant", report)
-        .await
-        .unwrap();
-    assert!(reply.contains("Your task is done"), "{reply}");
     rig.orch.shutdown().await;
 }
 

@@ -1,7 +1,7 @@
 //! The Front office: agents on a job without a project. They are the
 //! sub-agent machinery's processes ([`crate::subagent`]), so they share its
 //! cap and its line, but they belong to their job: its thread hears from them,
-//! the assistant does not, and they come back on their CLI session.
+//! and they come back on their CLI session.
 
 use std::path::{Path, PathBuf};
 
@@ -26,8 +26,8 @@ pub(super) fn colleague_folder(workspace: &Path, job: JobId) -> PathBuf {
     workspace.join("colleagues").join(job.to_string())
 }
 
-/// What a sub-agent on a job starts with, besides its task.
-pub(super) struct OnJob {
+/// What a helper starts with, besides its task.
+pub struct OnJob {
     pub job: JobId,
     /// The CLI session to go on with; a new one when `None`.
     pub session: Option<String>,
@@ -36,12 +36,6 @@ pub(super) struct OnJob {
 }
 
 impl Orchestrator {
-    /// Whether sub-agent `id` works on a job.
-    pub(crate) fn subagent_on_job(&self, id: ProcessId) -> bool {
-        let inner = self.inner.lock().expect(LOCK_POISONED);
-        inner.subagents.get(&id).is_some_and(|r| r.job.is_some())
-    }
-
     /// Whether the agent in this process was started so that it can only read:
     /// it is on a colleague's job, also before the job names the process.
     pub(crate) fn only_reads(&self, id: ProcessId) -> bool {
@@ -98,7 +92,7 @@ impl Orchestrator {
         };
         let name = Some(agent.name.clone());
         let spawned = match self
-            .start_subagent(kind, &job.summary.title, name, None, true, Some(on))
+            .start_subagent(kind, &job.summary.title, name, on)
             .await
         {
             // Another call was first.
@@ -139,7 +133,7 @@ impl Orchestrator {
     pub(super) fn office_agent_ended(&self, process: ProcessId) -> bool {
         let inner = self.inner.lock().expect(LOCK_POISONED);
         let status = inner.processes.get(&process).map(|p| &p.status);
-        let record = inner.subagents.get(&process).filter(|r| r.job.is_some());
+        let record = inner.subagents.get(&process);
         record.is_some_and(|r| {
             r.phase.is_ended()
                 || !matches!(
@@ -185,7 +179,7 @@ impl Hub {
             let record = inner.subagents.get(&id);
             record
                 .filter(|r| r.phase != SubagentPhase::Queued)
-                .and_then(|r| r.job)
+                .map(|r| r.job)
         };
         let Some(job) = job else { return };
         let cleared = self.jobs.edit(job, |job| {
@@ -413,7 +407,7 @@ pub(super) mod tests {
         }
 
         fn row(&self, process: ProcessId) -> Option<SubagentInfo> {
-            let rows = self.orch.list_subagents();
+            let rows = self.orch.helpers();
             rows.into_iter().find(|s| s.id == process)
         }
 
@@ -553,11 +547,6 @@ pub(super) mod tests {
             tools(&argv).await,
             sorted(&["job_ask", "job_done", "job_update"])
         );
-        let own = json!({ "process_id": process.to_string(), "summary": "x", "question": "x" });
-        for tool in ["report_to_assistant", "ask_assistant"] {
-            let refused = call(&argv, tool, own.clone()).await.unwrap_err();
-            assert!(refused.contains("job_done"), "{refused}");
-        }
         for tool in ["add_todo", "spawn_agent", "stop_process", "rename_session"] {
             let refused = call(&argv, tool, json!({})).await.unwrap_err();
             assert!(refused.contains("not available"), "{tool}: {refused}");
@@ -596,10 +585,8 @@ pub(super) mod tests {
         })
         .await;
         let listed = tools(&next_argv).await;
-        assert_eq!(listed.len(), 35, "{listed:?}");
+        assert_eq!(listed.len(), 33, "{listed:?}");
         assert!(listed.iter().any(|t| t == "job_done"));
-        let refused = call(&next_argv, "ask_assistant", own).await.unwrap_err();
-        assert!(refused.contains("job_ask"), "{refused}");
 
         // Two at once bring back one agent, which waits for the slot.
         rig.stored(&session);
@@ -712,7 +699,7 @@ pub(super) mod tests {
         assert_eq!(after(&argv, "--resume"), session);
         assert_eq!(
             after(&argv, "--disallowedTools"),
-            crate::subagent::lookup_disallowed_tools(true).join(",")
+            crate::subagent::lookup_disallowed_tools().join(",")
         );
         let expected = JobAgent {
             process_id: Some(back),

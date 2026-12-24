@@ -523,7 +523,6 @@ impl Orchestrator {
                         // Decided here, so nobody is asked.
                         suggest_worktree: false,
                         subagent: None,
-                        subagent_lean: false,
                         job: Some(id),
                         color,
                     })
@@ -537,9 +536,7 @@ impl Orchestrator {
                     session: None,
                     color,
                 };
-                let spawned = self
-                    .start_subagent(*kind, &prompt, name, None, true, Some(on))
-                    .await?;
+                let spawned = self.start_subagent(*kind, &prompt, name, on).await?;
                 let status = match spawned.state {
                     SubagentPhase::Queued => WAITING_IN_LINE,
                     _ => "",

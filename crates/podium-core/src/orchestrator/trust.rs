@@ -297,7 +297,6 @@ mod tests {
         let mcp = crate::agent::absolute_path_rule(&rig.dir.join("mcp").to_string_lossy());
         assert!(denied.contains(&format!("Read({mcp}/**)").as_str()));
         assert_eq!(settings["autoMemoryEnabled"], false);
-        assert!(settings.get("crossSessionInbound").is_none());
 
         let spec = rig.orch.process_info(process).unwrap();
         let folder = match office {

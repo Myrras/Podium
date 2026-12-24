@@ -1,46 +1,39 @@
-//! The personal assistant's sub-agents: work it hands off so it can answer
-//! the user straight away instead of doing the work in its own turn.
+//! Helpers: the Front office's agents, each on a job without a project.
 //!
-//! A sub-agent is an ordinary Podium agent process (PTY, Claude Code adapter)
-//! that belongs to the assistant rather than to a project: it runs in the
+//! A helper is an ordinary Podium agent process (PTY, Claude Code adapter)
+//! that belongs to its job rather than to a project: it runs in the
 //! assistant's own scope, a Podium-internal project rooted at
 //! `{app_data_dir}/assistant-workspace` that no listing shows and no
 //! user-facing project call accepts (see `Orchestrator::set_assistant_workspace`).
 //! This module holds what is specific to them — the kind, the task, the
 //! lifecycle phase and the cap on how many run at once — while the
-//! orchestrator does the spawning, stopping and nudging.
+//! orchestrator does the spawning and stopping.
 //!
-//! Lifecycle: a sub-agent is admitted as `running` when one of the
+//! Lifecycle: a helper is admitted as `running` when one of the
 //! [`SubagentConfig::max_running`] slots is free, else `queued`, and a queued
 //! one starts (oldest first) as soon as a slot frees. It ends `done` when it
-//! reports its result (`report_to_assistant`), `failed` when it exits without
-//! one, or `stopped` when it was stopped (or cancelled while queued). A
-//! running one that asks the assistant a question (`ask_assistant`) is
-//! `waiting` until the answer is typed into it (`answer_subagent`, or the
-//! user in its terminal); it keeps its slot and never expires. Every
-//! ended phase frees its slot; the row stays visible for
-//! [`SubagentConfig::linger`] and is then removed together with its process.
+//! hands in its result (`job_done`), `failed` when it exits without one, or
+//! `stopped` when it was stopped (or cancelled while queued). Every ended
+//! phase frees its slot; the row stays visible for [`SubagentConfig::linger`]
+//! and is then removed together with its process. It can come back on its CLI
+//! session (`orchestrator/office.rs`).
 //!
-//! One that works on a job (`SubagentRecord::job`) reports with the job tools
-//! instead: `job_done` ends it `done`, nothing about it reaches the
-//! assistant, and it can come back on its CLI session (`orchestrator/office.rs`).
+//! The code calls them sub-agents.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::error::{CoreError, CoreResult};
 use crate::ids::{JobId, ProcessId};
 use crate::process::ProcessStatus;
 
 /// How many sub-agents may run at once; more wait their turn.
 pub const MAX_RUNNING_SUBAGENTS: usize = 4;
 
-/// The CLI tools a lookup sub-agent may never run: the assistant's own list
-/// (no shell, no file edits), plus `SendMessage` and the CLI's own subagents.
+/// The CLI tools a lookup sub-agent may never run: no shell, no file edits, no
+/// `SendMessage` and none of the CLI's own subagents.
 /// Its Podium tools are denied separately, see [`lookup_disallowed_tools`].
 pub(crate) const LOOKUP_DISALLOWED_CLI_TOOLS: &[&str] = &[
     "Bash",
@@ -64,7 +57,6 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "list_scratchpads",
     "list_worktrees",
     "get_board",
-    "list_subagents",
 ];
 
 /// What the assistant workspace may never hold at its root when a sub-agent
@@ -78,34 +70,24 @@ const WORKSPACE_PLANTS: &[&str] = &[".claude", ".mcp.json", "CLAUDE.md", "CLAUDE
 /// What a full sub-agent may never run: messaging other sessions, the CLI's
 /// own subagents (`Agent`, once `Task`) — sub-agents never start sub-agents
 /// of their own — or the CLI's question dialog (`AskUserQuestion`), which
-/// would sit in a terminal nobody watches: a question goes to the assistant
-/// with `ask_assistant` instead. A lookup is refused the same two.
+/// would sit in a terminal nobody watches: a question goes on the job with
+/// `job_ask` instead. A lookup is refused the same.
 const FULL_DISALLOWED_CLI_TOOLS: &str = "SendMessage,Agent,Task,AskUserQuestion";
 
-/// How a sub-agent of the chat hands in its result and asks a question.
-pub(crate) const CHAT_TOOLS: [&str; 2] = ["report_to_assistant", "ask_assistant"];
-
-/// Longest question kept on a sub-agent's row.
-pub const MAX_QUESTION_CHARS: usize = 2000;
-
-/// The only flags a sub-agent's `args` may carry: which model it runs on and
-/// how hard it thinks. Anything else could change what it may do — a
-/// `--mcp-config` or `--settings` of its own (a command, a hook), a permission
-/// mode, a session to resume — and the assistant writes these from what it
-/// read.
-pub const SUBAGENT_ARG_FLAGS: &[&str] = &["--model", "--effort"];
+/// The flags kept from the user's own args for an agent that may only read:
+/// which model it runs on and how hard it thinks.
+const KEPT_ARG_FLAGS: &[&str] = &["--model", "--effort"];
 
 /// Longest reported result kept on a sub-agent's row. Only a memory cap on a
-/// runaway report: `list_subagents` and `assistant_subagents_list` return the
-/// row whole, so the assistant can always read the end of it.
+/// runaway report: `assistant_subagents_list` returns the row whole.
 const MAX_RESULT_CHARS: usize = 16 * 1024;
 
-/// What a sub-agent may do, picked by the assistant per task.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+/// What a sub-agent may do, picked by the router per job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SubagentKind {
-    /// Reads and looks things up (Slack, Teams, tickets, MCP reads, a summary
-    /// across projects): no shell, no file edits.
+    /// Reads and looks things up (the web, a summary across projects): no
+    /// shell, no file edits.
     Lookup,
     /// Shell, files and git, for work that belongs to no single project.
     Full,
@@ -130,13 +112,13 @@ impl SubagentKind {
         }
     }
 
-    /// The built-in CLI tools a lean sub-agent of this kind gets (`--tools`):
+    /// The built-in CLI tools a sub-agent of this kind gets (`--tools`):
     /// what the kind is for and nothing else, since every tool schema is
     /// part of the first request. A lookup has no shell or edits anyway
     /// ([`LOOKUP_DISALLOWED_CLI_TOOLS`]). `ToolSearch` stays: without it the
     /// CLI sends every Podium tool's schema up front instead of deferring
     /// them (Claude Code 2.1.311: a full one's first request 19k → 10k).
-    pub fn lean_tools(self) -> &'static str {
+    pub fn cli_tools(self) -> &'static str {
         match self {
             Self::Lookup => "Read,Grep,Glob,WebFetch,WebSearch,ToolSearch",
             Self::Full => "Bash,Read,Edit,Write,Grep,Glob,WebFetch,WebSearch,ToolSearch",
@@ -151,14 +133,11 @@ pub enum SubagentPhase {
     /// Waiting for a free slot.
     Queued,
     Running,
-    /// Asked the assistant a question (`ask_assistant`) and waits for the
-    /// answer to be typed into it. Still holds its slot.
-    Waiting,
     /// Reported its result.
     Done,
     /// Exited without a result, or could not start.
     Failed,
-    /// Stopped by the user or the assistant, or cancelled while queued.
+    /// Stopped by the user, or cancelled while queued.
     Stopped,
 }
 
@@ -167,12 +146,6 @@ impl SubagentPhase {
     /// off after [`SubagentConfig::linger`].
     pub fn is_ended(self) -> bool {
         matches!(self, Self::Done | Self::Failed | Self::Stopped)
-    }
-
-    /// Whether it has a process going and holds a slot: running, or
-    /// waiting on an answer.
-    pub fn is_active(self) -> bool {
-        matches!(self, Self::Running | Self::Waiting)
     }
 }
 
@@ -210,8 +183,8 @@ impl Default for SubagentConfig {
     }
 }
 
-/// UI-facing snapshot of one sub-agent: the panel's row, `list_subagents`'
-/// answer and the `subagentsChanged` event's payload.
+/// UI-facing snapshot of one sub-agent, and the `subagentsChanged` event's
+/// payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubagentInfo {
@@ -220,7 +193,7 @@ pub struct SubagentInfo {
     pub id: ProcessId,
     pub name: String,
     pub kind: SubagentKind,
-    /// The task it was given, as the assistant wrote it.
+    /// The task it was given.
     pub task: String,
     pub phase: SubagentPhase,
     /// Its process's own status (a queued one has not started yet).
@@ -231,17 +204,15 @@ pub struct SubagentInfo {
     /// When it ended (reported, exited or was stopped).
     pub ended_at: Option<DateTime<Utc>>,
     /// When its ended row drops off ([`SubagentConfig::linger`] after
-    /// `ended_at`), so the panel can let it go on its own even when the
+    /// `ended_at`), so the UI can let it go on its own even when the
     /// snapshot that removes it is late.
     pub expires_at: Option<DateTime<Utc>>,
     /// What it reported, once `done`.
     pub result: Option<String>,
     /// Why it failed, once `failed`.
     pub error: Option<String>,
-    /// What it asked the assistant, while `waiting`.
-    pub question: Option<String>,
-    /// The job it works on; one of the chat's own has none.
-    pub job: Option<JobId>,
+    /// The job it works on.
+    pub job: JobId,
 }
 
 /// What a sub-agent process carries on its [`crate::ProcessInfo`].
@@ -254,7 +225,7 @@ pub struct SubagentMeta {
     pub ended_at: Option<DateTime<Utc>>,
 }
 
-/// What `spawn_subagent` answers: the new process and whether it started
+/// What starting one answers: the new process and whether it started
 /// (`running`) or waits for a slot (`queued`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -279,11 +250,8 @@ pub(crate) struct SubagentRecord {
     ended: Option<Instant>,
     pub result: Option<String>,
     pub error: Option<String>,
-    /// What it asked the assistant, while `waiting`.
-    pub question: Option<String>,
-    /// The job it works on. Its thread is told everything, the assistant
-    /// nothing.
-    pub job: Option<JobId>,
+    /// The job it works on.
+    pub job: JobId,
     /// The secret its MCP config sends as [`crate::mcp::CALLER_HEADER`], so
     /// the server knows a call is this sub-agent's own (see
     /// [`SubagentBook::caller`]).
@@ -332,12 +300,9 @@ impl SubagentBook {
         self.records.get_mut(id)
     }
 
-    /// How many hold a slot (running or waiting on an answer).
+    /// How many hold a slot.
     pub fn running(&self) -> usize {
-        self.records
-            .values()
-            .filter(|r| r.phase.is_active())
-            .count()
+        self.count(SubagentPhase::Running)
     }
 
     /// How many wait for one.
@@ -349,7 +314,7 @@ impl SubagentBook {
         self.records.values().filter(|r| r.phase == phase).count()
     }
 
-    /// Add sub-agent `id`: `Running` when fewer than `max_running` hold a
+    /// Add sub-agent `id` on `job`: `Running` when fewer than `max_running` hold a
     /// slot — and nothing is already waiting, so a newcomer never jumps the
     /// queue — else `Queued`.
     pub fn admit(
@@ -357,6 +322,7 @@ impl SubagentBook {
         id: ProcessId,
         kind: SubagentKind,
         task: &str,
+        job: JobId,
         max_running: usize,
         now: DateTime<Utc>,
     ) -> SubagentPhase {
@@ -379,8 +345,7 @@ impl SubagentBook {
                 ended: None,
                 result: None,
                 error: None,
-                question: None,
-                job: None,
+                job,
                 caller_key: None,
             },
         );
@@ -403,7 +368,7 @@ impl SubagentBook {
     pub fn on_job(&self, job: JobId) -> Option<(ProcessId, &SubagentRecord)> {
         self.records
             .iter()
-            .filter(|(_, r)| r.job == Some(job))
+            .filter(|(_, r)| r.job == job)
             .max_by_key(|(_, r)| r.seq)
             .map(|(id, r)| (*id, r))
     }
@@ -450,7 +415,6 @@ impl SubagentBook {
         r.phase = phase;
         r.ended_at = Some(now);
         r.ended = Some(at);
-        r.question = None;
         match phase {
             SubagentPhase::Done => {
                 r.result = outcome.map(|o| crate::assistant::truncate(&o, MAX_RESULT_CHARS))
@@ -459,37 +423,6 @@ impl SubagentBook {
             _ => {}
         }
         true
-    }
-
-    /// Sub-agent `id` asked the assistant `question`: it is `waiting` until
-    /// [`Self::resume`]. Asking again while waiting replaces the question.
-    /// Refused for one that is queued (it cannot ask) or already over.
-    pub fn ask(&mut self, id: &ProcessId, question: &str) -> CoreResult<()> {
-        let r = self.records.get_mut(id).ok_or(CoreError::ProcessNotFound)?;
-        if !r.phase.is_active() {
-            return Err(CoreError::InvalidInput(
-                "only a running sub-agent can ask the assistant a question".to_string(),
-            ));
-        }
-        r.phase = SubagentPhase::Waiting;
-        r.question = Some(crate::assistant::truncate(
-            question.trim(),
-            MAX_QUESTION_CHARS,
-        ));
-        Ok(())
-    }
-
-    /// A `waiting` sub-agent got its answer (or went on without one): back
-    /// to `running`, the question cleared. Answers whether it was waiting.
-    pub fn resume(&mut self, id: &ProcessId) -> bool {
-        match self.records.get_mut(id) {
-            Some(r) if r.phase == SubagentPhase::Waiting => {
-                r.phase = SubagentPhase::Running;
-                r.question = None;
-                true
-            }
-            _ => false,
-        }
     }
 
     /// Ended sub-agents whose row has been shown for the linger already, by
@@ -557,7 +490,6 @@ impl SubagentRecord {
             expires_at,
             result: self.result.clone(),
             error: self.error.clone(),
-            question: self.question.clone(),
             job: self.job,
         }
     }
@@ -567,15 +499,13 @@ impl SubagentRecord {
 /// default args (Claude Code flags: sub-agents always run on it).
 ///
 /// A lookup runs without permission prompts — it runs in the background,
-/// where a prompt for an MCP read (Slack, a ticket) would only ever block it
-/// — so everything it must not do is taken away outright instead: the shell,
-/// file edits, messaging, the CLI's own subagents, and every Podium tool that
-/// changes something ([`lookup_disallowed_tools`]). That name list is the
-/// second layer: its Podium calls go to the lookup route
-/// ([`crate::mcp::LOOKUP_PATH`]), which serves and runs nothing else. A full
-/// sub-agent keeps the normal prompts: one waiting on a shell command is
-/// reported like any waiting agent, and the user answers it in its terminal.
-/// One `on_job` has the job tools where the others have [`CHAT_TOOLS`].
+/// where a prompt for a read would only ever block it — so everything it must
+/// not do is taken away outright instead: the shell, file edits, messaging,
+/// the CLI's own subagents, and every Podium tool that changes something
+/// ([`lookup_disallowed_tools`]). That name list is the second layer: its
+/// Podium calls go to the lookup route ([`crate::mcp::LOOKUP_PATH`]), which
+/// serves and runs nothing else. A full sub-agent keeps the normal prompts:
+/// one waiting on a shell command shows as a question on its job.
 ///
 /// Both kinds load only the user's own settings (`--setting-sources user`):
 /// all sub-agents share one working directory, and its project or local
@@ -583,24 +513,21 @@ impl SubagentRecord {
 /// project MCP approvals must not reach them, whatever one of them left
 /// behind ([`scrub_workspace`] removes it besides).
 ///
-/// `args` is the launch line so far (the spawn's own args, or the user's
-/// default args when it has none) and `user_default_args` the user's default
+/// `args` is the launch line so far and `user_default_args` the user's default
 /// args (Settings → Agents). The model is the first `--model` of `args`, else
 /// of `user_default_args` (which a spawn's own args otherwise replace), else
 /// the kind's [`SubagentKind::default_model`]: a sub-agent never falls back
 /// to the user's own default model, which is usually the expensive one.
 ///
-/// A `lean` sub-agent starts with as little context as the CLI allows: only
+/// It starts with as little context as the CLI allows: only
 /// Podium's MCP server (`--strict-mcp-config`, so none of the user's own
 /// servers or their tool names), no skills or commands
 /// (`--disable-slash-commands`) and only the kind's
-/// [`SubagentKind::lean_tools`]. Its session settings also turn off hooks,
+/// [`SubagentKind::cli_tools`]. Its session settings also turn off hooks,
 /// `CLAUDE.md` files and auto-memory (see `agent::subagent_session_settings`).
 /// The user's settings still load, so their permission rules apply.
 pub fn launch_args(
     kind: SubagentKind,
-    lean: bool,
-    on_job: bool,
     args: &[String],
     user_default_args: &[String],
 ) -> Vec<String> {
@@ -609,32 +536,30 @@ pub fn launch_args(
         let model = flag_value(user_default_args, "--model").unwrap_or(kind.default_model());
         extra.extend(["--model".to_string(), model.to_string()]);
     }
-    extra.extend(["--setting-sources".to_string(), "user".to_string()]);
-    if lean {
-        extra.extend([
-            "--strict-mcp-config".to_string(),
-            "--disable-slash-commands".to_string(),
-            "--tools".to_string(),
-            kind.lean_tools().to_string(),
-        ]);
-    }
-    let mut args = extra;
+    extra.extend(
+        [
+            "--setting-sources",
+            "user",
+            "--strict-mcp-config",
+            "--disable-slash-commands",
+            "--tools",
+            kind.cli_tools(),
+        ]
+        .map(String::from),
+    );
     match kind {
-        SubagentKind::Lookup => args.extend([
+        SubagentKind::Lookup => extra.extend([
             "--permission-mode".to_string(),
             "bypassPermissions".to_string(),
             "--disallowedTools".to_string(),
-            lookup_disallowed_tools(on_job).join(","),
+            lookup_disallowed_tools().join(","),
         ]),
-        SubagentKind::Full => {
-            let mut denied = FULL_DISALLOWED_CLI_TOOLS.to_string();
-            if on_job {
-                denied.extend(CHAT_TOOLS.map(|tool| format!(",mcp__podium__{tool}")));
-            }
-            args.extend(["--disallowedTools".to_string(), denied]);
-        }
+        SubagentKind::Full => extra.extend([
+            "--disallowedTools".to_string(),
+            FULL_DISALLOWED_CLI_TOOLS.to_string(),
+        ]),
     }
-    args
+    extra
 }
 
 /// The CLI's own tools of an agent that may only read, as `--tools`: with
@@ -662,7 +587,7 @@ pub(crate) fn only_read_args(
     user_default_args: &[String],
 ) -> Vec<String> {
     let mut only = Vec::new();
-    for flag in SUBAGENT_ARG_FLAGS {
+    for flag in KEPT_ARG_FLAGS {
         let own = flag_value(args, flag).or(flag_value(user_default_args, flag));
         let default = kind.map(SubagentKind::default_model);
         let default = default.filter(|_| *flag == "--model");
@@ -738,23 +663,10 @@ pub fn scrub_workspace(root: &std::path::Path) -> Vec<&'static str> {
 }
 
 /// The Podium tools a sub-agent may call without a permission prompt — and
-/// the only ones a lookup may call at all: the read-only ones and, to hand in
-/// its result and ask, the job tools when it is `on_job` and else
-/// [`CHAT_TOOLS`]. `add_response` and `list_subagents` count as read-only for the
-/// assistant's gate but are the assistant's own (the agents' route does not
-/// even serve them), so they are left out.
-pub(crate) fn unprompted_podium_tools(on_job: bool) -> Vec<&'static str> {
-    let own: &[&str] = if on_job {
-        &crate::mcp::JOB_TOOLS
-    } else {
-        &CHAT_TOOLS
-    };
-    READ_ONLY_TOOLS
-        .iter()
-        .copied()
-        .filter(|tool| !matches!(*tool, "add_response" | "list_subagents"))
-        .chain(own.iter().copied())
-        .collect()
+/// the only ones a lookup may call at all: the read-only ones and the job
+/// tools, to hand in its result and ask.
+pub(crate) fn unprompted_podium_tools() -> Vec<&'static str> {
+    [READ_ONLY_TOOLS, &crate::mcp::JOB_TOOLS].concat()
 }
 
 /// Everything a lookup sub-agent is refused, as `--disallowedTools` entries:
@@ -762,8 +674,8 @@ pub(crate) fn unprompted_podium_tools(on_job: bool) -> Vec<&'static str> {
 /// of Podium's MCP server but [`unprompted_podium_tools`]. Generated from the
 /// server's own tool list, so a tool added later is refused until it is
 /// classified read-only.
-pub fn lookup_disallowed_tools(on_job: bool) -> Vec<String> {
-    disallowed_but(&unprompted_podium_tools(on_job))
+pub fn lookup_disallowed_tools() -> Vec<String> {
+    disallowed_but(&unprompted_podium_tools())
 }
 
 fn disallowed_but(allowed: &[&str]) -> Vec<String> {
@@ -777,29 +689,6 @@ fn disallowed_but(allowed: &[&str]) -> Vec<String> {
                 .map(|tool| format!("mcp__podium__{tool}")),
         )
         .collect()
-}
-
-/// Refuse a sub-agent's `args` unless they are only [`SUBAGENT_ARG_FLAGS`],
-/// each with a plain value (`--model sonnet`, `--effort=high`).
-pub fn validate_args(args: &[String]) -> CoreResult<()> {
-    let refused = || {
-        CoreError::InvalidInput(format!(
-            "a sub-agent's args may only be {} with a plain value, e.g. [\"--model\", \
-             \"sonnet\"] or [\"--effort=high\"]",
-            SUBAGENT_ARG_FLAGS.join(" and ")
-        ))
-    };
-    let mut args = args.iter();
-    while let Some(arg) = args.next() {
-        let (flag, value) = match arg.split_once('=') {
-            Some((flag, value)) => (flag, value),
-            None => (arg.as_str(), args.next().ok_or_else(refused)?.as_str()),
-        };
-        if !SUBAGENT_ARG_FLAGS.contains(&flag) || !plain_arg_value(value) {
-            return Err(refused());
-        }
-    }
-    Ok(())
 }
 
 /// A model id or effort level: short, not a flag, nothing but the characters
@@ -903,6 +792,7 @@ mod tests {
                     id,
                     SubagentKind::Lookup,
                     &format!("task {i}"),
+                    JobId::new(),
                     MAX_RUNNING_SUBAGENTS,
                     Utc::now(),
                 );
@@ -967,7 +857,14 @@ mod tests {
         // A slot is free, but the fifth was here first.
         let late = ProcessId::new();
         assert_eq!(
-            book.admit(late, SubagentKind::Full, "late", 4, Utc::now()),
+            book.admit(
+                late,
+                SubagentKind::Full,
+                "late",
+                JobId::new(),
+                4,
+                Utc::now()
+            ),
             SubagentPhase::Queued
         );
         assert_eq!(book.promote(4, Utc::now()), vec![admitted[4].0]);
@@ -1103,25 +1000,12 @@ mod tests {
     /// fails here until it is classified.
     #[test]
     fn a_lookup_is_denied_every_podium_tool_that_changes_something() {
-        // Lean or not, the restrictions are the same.
-        for lean in [true, false] {
-            for on_job in [true, false] {
-                let args = launch_args(SubagentKind::Lookup, lean, on_job, &[], &[]);
-                assert_eq!(after(&args, "--setting-sources"), Some("user"));
-                assert_eq!(after(&args, "--permission-mode"), Some("bypassPermissions"));
-                let denied = after(&args, "--disallowedTools").expect("denied tools");
-                assert_lookup_denied(denied, on_job);
-            }
-        }
-    }
-
-    fn assert_lookup_denied(denied: &str, on_job: bool) {
+        let args = launch_args(SubagentKind::Lookup, &[], &[]);
+        assert_eq!(after(&args, "--setting-sources"), Some("user"));
+        assert_eq!(after(&args, "--permission-mode"), Some("bypassPermissions"));
+        let denied = after(&args, "--disallowedTools").expect("denied tools");
         let denied: Vec<&str> = denied.split(',').collect();
-        // The tools it may use besides the read-only ones, and those that are
-        // for the other sort of lookup.
-        let job = ["job_update", "job_ask", "job_done"].as_slice();
-        let chat = ["report_to_assistant", "ask_assistant"].as_slice();
-        let (own, other) = if on_job { (job, chat) } else { (chat, job) };
+        let own = ["job_update", "job_ask", "job_done"];
         for tool in [
             "Bash",
             "Edit",
@@ -1136,19 +1020,13 @@ mod tests {
             assert!(denied.contains(&tool), "{tool} must be denied");
         }
         let tools = crate::mcp::tools::PodiumTools::all_tool_names();
-        assert!(tools.len() >= 36, "{tools:?}");
-        let allowed = unprompted_podium_tools(on_job);
+        assert!(tools.len() >= 30, "{tools:?}");
+        let allowed = unprompted_podium_tools();
         assert_eq!(allowed.len(), 8 + own.len(), "{allowed:?}");
         for tool in &tools {
             let rule = format!("mcp__podium__{tool}");
-            let reads = READ_ONLY_TOOLS.contains(&tool.as_str())
-                && !matches!(tool.as_str(), "add_response" | "list_subagents");
-            if reads || own.contains(&tool.as_str()) {
-                assert!(allowed.contains(&tool.as_str()), "{tool}");
-                assert!(!denied.contains(&rule.as_str()), "{tool} must stay allowed");
-            } else {
-                assert!(denied.contains(&rule.as_str()), "{tool} must be denied");
-            }
+            let may = allowed.contains(&tool.as_str());
+            assert_ne!(may, denied.contains(&rule.as_str()), "{tool}");
         }
         // The ones that matter most, by name.
         for tool in [
@@ -1160,18 +1038,14 @@ mod tests {
             "respawn_agent",
             "add_todo",
             "rename_session",
-            "spawn_subagent",
-            "answer_subagent",
-        ]
-        .iter()
-        .chain(other)
-        {
+            "job_handover",
+        ] {
             assert!(
                 denied.contains(&format!("mcp__podium__{tool}").as_str()),
                 "{tool}"
             );
         }
-        for tool in ["get_process_output", "list_todos"].iter().chain(own) {
+        for tool in ["get_process_output", "list_todos"].iter().chain(&own) {
             assert!(
                 !denied.contains(&format!("mcp__podium__{tool}").as_str()),
                 "{tool}"
@@ -1183,23 +1057,11 @@ mod tests {
     /// sessions or starts subagents of its own.
     #[test]
     fn a_full_sub_agent_keeps_its_prompts_but_starts_no_subagents() {
-        for lean in [true, false] {
-            let args = launch_args(SubagentKind::Full, lean, false, &[], &[]);
-            assert_eq!(after(&args, "--setting-sources"), Some("user"));
-            assert_eq!(
-                after(&args, "--disallowedTools"),
-                Some("SendMessage,Agent,Task,AskUserQuestion")
-            );
-            assert!(!args.iter().any(|a| a == "--permission-mode"), "{args:?}");
-        }
-        // On a job nothing changes but how it reports.
-        let args = launch_args(SubagentKind::Full, true, true, &[], &[]);
+        let args = launch_args(SubagentKind::Full, &[], &[]);
+        assert_eq!(after(&args, "--setting-sources"), Some("user"));
         assert_eq!(
             after(&args, "--disallowedTools"),
-            Some(
-                "SendMessage,Agent,Task,AskUserQuestion,mcp__podium__report_to_assistant,\
-                 mcp__podium__ask_assistant"
-            )
+            Some("SendMessage,Agent,Task,AskUserQuestion")
         );
         assert!(!args.iter().any(|a| a == "--permission-mode"), "{args:?}");
     }
@@ -1222,11 +1084,9 @@ mod tests {
             (SubagentKind::Lookup, "haiku"),
             (SubagentKind::Full, "sonnet"),
         ] {
-            for lean in [true, false] {
-                let args = launch_args(kind, lean, false, &strings(&["--effort", "low"]), &[]);
-                assert_eq!(after(&args, "--model"), Some(model), "{kind:?}");
-                assert_eq!(args.iter().filter(|a| *a == "--model").count(), 1);
-            }
+            let args = launch_args(kind, &strings(&["--effort", "low"]), &[]);
+            assert_eq!(after(&args, "--model"), Some(model), "{kind:?}");
+            assert_eq!(args.iter().filter(|a| *a == "--model").count(), 1);
         }
     }
 
@@ -1237,7 +1097,7 @@ mod tests {
         // In the line so far (the spawn's args, or the user's defaults when
         // it has none): nothing is added.
         for own in [&["--model", "opus"][..], &["--model=opus"][..]] {
-            let args = launch_args(SubagentKind::Lookup, true, false, &strings(own), &[]);
+            let args = launch_args(SubagentKind::Lookup, &strings(own), &[]);
             assert!(!args.iter().any(|a| a == "--model"), "{args:?}");
         }
         // Only in the user's defaults, which the spawn's own args replaced:
@@ -1248,8 +1108,6 @@ mod tests {
         ] {
             let args = launch_args(
                 SubagentKind::Full,
-                true,
-                false,
                 &strings(&["--effort", "low"]),
                 &strings(defaults),
             );
@@ -1258,8 +1116,6 @@ mod tests {
         // The spawn's own model beats the user's default one.
         let args = launch_args(
             SubagentKind::Full,
-            false,
-            false,
             &strings(&["--model", "haiku"]),
             &strings(&["--model", "opus"]),
         );
@@ -1273,11 +1129,11 @@ mod tests {
         assert_eq!(flag_value(&strings(&["--model"]), "--model"), None);
     }
 
-    /// A lean sub-agent gets only Podium's MCP server, no skills and only the
-    /// built-in tools its kind needs; one that is not lean keeps all three.
+    /// It gets only Podium's MCP server, no skills and only the
+    /// built-in tools its kind needs.
     #[test]
-    fn a_lean_sub_agent_starts_with_only_what_its_kind_needs() {
-        let lookup = launch_args(SubagentKind::Lookup, true, false, &[], &[]);
+    fn a_sub_agent_starts_with_only_what_its_kind_needs() {
+        let lookup = launch_args(SubagentKind::Lookup, &[], &[]);
         assert!(
             lookup.iter().any(|a| a == "--strict-mcp-config"),
             "{lookup:?}"
@@ -1290,20 +1146,14 @@ mod tests {
             after(&lookup, "--tools"),
             Some("Read,Grep,Glob,WebFetch,WebSearch,ToolSearch")
         );
-        let full = launch_args(SubagentKind::Full, true, false, &[], &[]);
+        let full = launch_args(SubagentKind::Full, &[], &[]);
         assert_eq!(
             after(&full, "--tools"),
             Some("Bash,Read,Edit,Write,Grep,Glob,WebFetch,WebSearch,ToolSearch")
         );
         // No tool a lookup is denied comes back through `--tools`.
-        for tool in SubagentKind::Lookup.lean_tools().split(',') {
+        for tool in SubagentKind::Lookup.cli_tools().split(',') {
             assert!(!LOOKUP_DISALLOWED_CLI_TOOLS.contains(&tool), "{tool}");
-        }
-        for kind in [SubagentKind::Lookup, SubagentKind::Full] {
-            let args = launch_args(kind, false, false, &[], &[]);
-            for flag in ["--strict-mcp-config", "--disable-slash-commands", "--tools"] {
-                assert!(!args.iter().any(|a| a == flag), "{flag}: {args:?}");
-            }
         }
     }
 
@@ -1355,45 +1205,6 @@ mod tests {
     }
 
     #[test]
-    fn only_the_model_and_effort_pass_as_args() {
-        let ok =
-            |args: &[&str]| validate_args(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
-        for args in [
-            &[][..],
-            &["--model", "sonnet"][..],
-            &["--model=claude-sonnet-4-5"][..],
-            &["--effort", "high"][..],
-            &["--model", "opus[1m]", "--effort=max"][..],
-        ] {
-            assert!(ok(args).is_ok(), "{args:?}");
-        }
-        for args in [
-            &["--mcp-config", "/tmp/evil.json"][..],
-            &["--settings", "{\"hooks\":{}}"][..],
-            &["--permission-mode", "bypassPermissions"][..],
-            &["--dangerously-skip-permissions"][..],
-            &["--resume", "00000000-0000-4000-8000-000000000001"][..],
-            &["--continue"][..],
-            &["--"][..],
-            &["sonnet"][..],
-            // A flag smuggled in as the value, or no value at all.
-            &["--model", "--dangerously-skip-permissions"][..],
-            &["--model"][..],
-            &["--model="][..],
-            &["--effort", "high; rm -rf ~"][..],
-            &["--model", "sonnet", "--allowedTools", "Bash"][..],
-        ] {
-            let err = ok(args).expect_err(&format!("{args:?} must be refused"));
-            assert!(matches!(err, CoreError::InvalidInput(_)), "{err}");
-            let message = err.to_string();
-            assert!(
-                message.contains("--model") && message.contains("--effort"),
-                "{message}"
-            );
-        }
-    }
-
-    #[test]
     fn kinds_and_phases_are_camel_case_on_the_wire() {
         assert_eq!(
             serde_json::to_value(SubagentKind::Lookup).unwrap(),
@@ -1403,7 +1214,6 @@ mod tests {
         for (phase, wire) in [
             (SubagentPhase::Queued, "queued"),
             (SubagentPhase::Running, "running"),
-            (SubagentPhase::Waiting, "waiting"),
             (SubagentPhase::Done, "done"),
             (SubagentPhase::Failed, "failed"),
             (SubagentPhase::Stopped, "stopped"),
@@ -1487,79 +1297,5 @@ mod tests {
             assert!(!shows_trust_prompt(&screen), "{running}");
         }
         assert!(!session_started(TRUST_DIALOG));
-    }
-
-    #[test]
-    fn a_question_waits_holds_its_slot_never_expires_and_resumes() {
-        let (mut book, admitted) = book_with(5);
-        let (asker, queued) = (admitted[0].0, admitted[4].0);
-        // Queued ones cannot ask; unknown ids are not found.
-        assert!(matches!(
-            book.ask(&queued, "which branch?"),
-            Err(CoreError::InvalidInput(_))
-        ));
-        assert!(matches!(
-            book.ask(&ProcessId::new(), "x"),
-            Err(CoreError::ProcessNotFound)
-        ));
-
-        book.ask(&asker, "  Which branch, main or develop?  ")
-            .unwrap();
-        let record = book.get(&asker).unwrap();
-        assert_eq!(record.phase, SubagentPhase::Waiting);
-        assert_eq!(
-            record.question.as_deref(),
-            Some("Which branch, main or develop?")
-        );
-        assert!(!record.phase.is_ended() && record.phase.is_active());
-        // Still holds its slot: the queued one gets nothing.
-        assert_eq!(book.running(), 4);
-        assert!(book.promote(MAX_RUNNING_SUBAGENTS, Utc::now()).is_empty());
-        // Waiting is never over, so it never expires.
-        let later = Instant::now() + Duration::from_secs(3600);
-        assert!(book
-            .expired(later, Utc::now() + chrono::Duration::hours(1))
-            .is_empty());
-        // Asking again replaces the question; a long one is capped.
-        book.ask(&asker, &"x".repeat(MAX_QUESTION_CHARS + 50))
-            .unwrap();
-        let kept = book.get(&asker).unwrap().question.clone().unwrap();
-        assert_eq!(
-            kept.chars().count(),
-            MAX_QUESTION_CHARS + 1,
-            "capped plus the ellipsis"
-        );
-
-        assert!(book.resume(&asker));
-        let record = book.get(&asker).unwrap();
-        assert_eq!(record.phase, SubagentPhase::Running);
-        assert!(record.question.is_none());
-        assert!(
-            !book.resume(&asker),
-            "resuming a running one changes nothing"
-        );
-        assert!(!book.resume(&queued));
-    }
-
-    #[test]
-    fn a_waiting_sub_agent_can_still_end_and_its_question_goes_with_it() {
-        let (mut book, admitted) = book_with(1);
-        let id = admitted[0].0;
-        book.ask(&id, "Which repo?").unwrap();
-        assert!(book.finish(
-            &id,
-            SubagentPhase::Done,
-            Some("ok".into()),
-            Utc::now(),
-            Instant::now()
-        ));
-        let record = book.get(&id).unwrap();
-        assert_eq!(record.phase, SubagentPhase::Done);
-        assert!(record.question.is_none());
-        assert!(matches!(
-            book.ask(&id, "again?"),
-            Err(CoreError::InvalidInput(_))
-        ));
-        assert!(!book.resume(&id), "an ended one stays ended");
     }
 }

@@ -60,17 +60,13 @@ pub struct AgentLaunchCtx<'a> {
     /// Whether the system prompt should tell the agent to offer an isolated
     /// git worktree before its first code change (Settings → Agents toggle).
     pub suggest_worktree: bool,
-    /// Set for one of the personal assistant's sub-agents: it gets the
-    /// sub-agent identity (no project; do the task, then report it) instead
-    /// of a project agent's. `None` for every project agent.
+    /// Set for a helper, an agent on a job without a project: it gets the
+    /// helper's identity instead of a project agent's, and its session
+    /// settings also turn off hooks, `CLAUDE.md` files and auto-memory (see
+    /// [`crate::subagent::launch_args`]). `None` for every project agent.
     pub subagent: Option<SubagentKind>,
-    /// A sub-agent started lean (see [`crate::subagent::launch_args`]): its
-    /// session settings also turn off hooks, `CLAUDE.md` files and
-    /// auto-memory. Ignored unless `subagent` is set.
-    pub subagent_lean: bool,
-    /// On a job: a sub-agent then reports and asks with the job tools instead
-    /// of `report_to_assistant` and `ask_assistant`, and merging, tagging and
-    /// force pushing is left to the user.
+    /// On a job, as every helper is: merging, tagging and force pushing is
+    /// left to the user.
     pub on_job: bool,
     /// On a colleague's job: it may only read and look things up. The caller
     /// gives `extra_args` that go with it
@@ -340,7 +336,7 @@ impl AgentAdapter for CliAdapter {
         }
         if let Some(mcp) = ctx.mcp {
             // A lookup gets the lookup route, which serves the read-only
-            // tools and its report and refuses everything else.
+            // tools and the job tools and refuses everything else.
             let looks_up = ctx.only_reads || ctx.subagent == Some(SubagentKind::Lookup);
             let path = write_client_config(
                 mcp,
@@ -361,14 +357,13 @@ impl AgentAdapter for CliAdapter {
                     args.push(flag.to_string());
                     // Hooks counting sub-agents and background shells: on the
                     // native backend only (the hook is a POSIX `sh` line), and
-                    // never for a lean sub-agent, whose hooks are all off.
-                    let lean = ctx.subagent.is_some() && ctx.subagent_lean;
-                    let hooks = (wsl.is_none() && !lean)
+                    // never for a helper, whose hooks are all off.
+                    let hooks = (wsl.is_none() && ctx.subagent.is_none())
                         .then(|| crate::activity::hooks::settings(ctx.process_id, &mcp.config_dir))
                         .flatten();
                     let settings = match ctx.subagent {
                         _ if ctx.only_reads => only_read_settings(ctx, mcp, hooks)?,
-                        Some(kind) => subagent_session_settings(kind, ctx, mcp, hooks)?,
+                        Some(kind) => subagent_session_settings(kind, ctx, mcp)?,
                         None => agent_session_settings(ctx.on_job, hooks),
                     };
                     args.push(quote(&settings)?);
@@ -852,70 +847,57 @@ fn agent_session_settings(on_job: bool, hooks: Option<serde_json::Value>) -> Str
     settings.to_string()
 }
 
-/// `claudeMdExcludes` globs keeping every instruction file out of a lean
-/// sub-agent: `CLAUDE.md`/`CLAUDE.local.md` anywhere (an excluded file's
+/// `claudeMdExcludes` globs keeping every instruction file out of a
+/// helper: `CLAUDE.md`/`CLAUDE.local.md` anywhere (an excluded file's
 /// `@` imports go with it) and `.claude/rules` files. Managed-policy files
 /// cannot be excluded, which is the CLI's rule, not Podium's.
 pub(crate) const LEAN_CLAUDE_MD_EXCLUDES: &[&str] =
     &["**/CLAUDE.md", "**/CLAUDE.local.md", "**/.claude/rules/**"];
 
-/// The Podium tools a sub-agent may call without a permission prompt
-/// ([`crate::subagent::unprompted_podium_tools`]: the ones it reports and asks
-/// with, as nobody watches its terminal, and the read-only ones),
-/// as allow rules. Named after the server Podium registers itself as in the
-/// session's `--mcp-config` (`podium`).
-fn subagent_allow_rules(on_job: bool) -> Vec<String> {
-    crate::subagent::unprompted_podium_tools(on_job)
-        .into_iter()
-        .map(|tool| format!("mcp__podium__{tool}"))
-        .collect()
-}
-
-/// What a sub-agent's `--settings` carries: the allow rules above and — for a
-/// lookup, which runs without permission prompts (see
+/// What a helper's `--settings` carries: allow rules for the Podium tools it
+/// may call without a permission prompt
+/// ([`crate::subagent::unprompted_podium_tools`]), as nobody watches its
+/// terminal, and — for a lookup, which runs without permission prompts (see
 /// [`crate::subagent::launch_args`]) — the setting that skips the CLI's
 /// one-time bypass-mode warning, which would otherwise hold its first launch
 /// with nobody there to accept it, and deny rules keeping it from reading
 /// Podium's MCP config dir (`mcp.config_dir`: the bearer token and every
-/// session's caller key). Cross-session messages are not accepted: the
-/// assistant never messages its sub-agents, and they cannot message anyone
-/// (`SendMessage` is denied them). All of it for this session alone; the
-/// user's own settings file is never touched.
+/// session's caller key). All of it for this session alone; the user's own
+/// settings file is never touched.
 ///
-/// A `lean` sub-agent also runs without hooks (a plugin's `SessionStart`
-/// hook injecting text, a `PreToolUse` hook meant for the user's own
-/// sessions), without `CLAUDE.md` files (the user's own and their imports,
-/// matched by path) and without auto-memory, which together are most of what
-/// the user's settings add to a first request. Their permission rules still
-/// apply. `hooks` are the activity hooks, when given.
+/// It runs without hooks (a plugin's `SessionStart` hook injecting text, a
+/// `PreToolUse` hook meant for the user's own sessions), without `CLAUDE.md`
+/// files (the user's own and their imports, matched by path) and without
+/// auto-memory, which together are most of what the user's settings add to a
+/// first request. Their permission rules still apply.
 fn subagent_session_settings(
     kind: SubagentKind,
     ctx: &AgentLaunchCtx,
     mcp: &McpConnectInfo,
-    hooks: Option<serde_json::Value>,
 ) -> CoreResult<String> {
+    let allow: Vec<String> = crate::subagent::unprompted_podium_tools()
+        .into_iter()
+        .map(|tool| format!("mcp__podium__{tool}"))
+        .collect();
     let mut settings = serde_json::json!({
-        "permissions": { "allow": subagent_allow_rules(ctx.on_job) },
+        "permissions": { "allow": allow },
+        "disableAllHooks": true,
+        "autoMemoryEnabled": false,
+        "claudeMdExcludes": LEAN_CLAUDE_MD_EXCLUDES,
     });
-    if ctx.on_job && kind == SubagentKind::Full {
-        settings["permissions"]["deny"] = serde_json::json!(PUSH_DENY_RULES);
-        settings["permissions"]["ask"] = serde_json::json!(JOB_ASK_RULES);
-    }
-    if let Some(hooks) = hooks {
-        settings["hooks"] = hooks;
-    }
-    if ctx.subagent_lean {
-        settings["disableAllHooks"] = serde_json::Value::Bool(true);
-        settings["autoMemoryEnabled"] = serde_json::Value::Bool(false);
-        settings["claudeMdExcludes"] = serde_json::json!(LEAN_CLAUDE_MD_EXCLUDES);
-    }
-    if kind == SubagentKind::Lookup {
-        settings["skipDangerousModePermissionPrompt"] = serde_json::Value::Bool(true);
-        // Read rules also cover the CLI's other file readers (Grep, Glob);
-        // the shell is denied a lookup outright.
-        let dir = crate::platform::backend_path_in(ctx.wsl, &mcp.config_dir)?;
-        settings["permissions"]["deny"] =
-            serde_json::json!([format!("Read({}/**)", absolute_path_rule(&dir))]);
+    match kind {
+        SubagentKind::Full => {
+            settings["permissions"]["deny"] = serde_json::json!(PUSH_DENY_RULES);
+            settings["permissions"]["ask"] = serde_json::json!(JOB_ASK_RULES);
+        }
+        SubagentKind::Lookup => {
+            settings["skipDangerousModePermissionPrompt"] = serde_json::Value::Bool(true);
+            // Read rules also cover the CLI's other file readers (Grep, Glob);
+            // the shell is denied a lookup outright.
+            let dir = crate::platform::backend_path_in(ctx.wsl, &mcp.config_dir)?;
+            settings["permissions"]["deny"] =
+                serde_json::json!([format!("Read({}/**)", absolute_path_rule(&dir))]);
+        }
     }
     Ok(settings.to_string())
 }
@@ -974,10 +956,7 @@ fn identity_prompt(ctx: &AgentLaunchCtx) -> String {
     let mut prompt = format!(
         "You run as a Podium-managed agent: your process_id is {} and your \
          project_id is {}. Use these ids for Podium MCP tools that ask for \
-         them (rename_session, assign_todo, report_to_assistant). When you \
-         finish your work, or when you are blocked and need the user, call \
-         the podium report_to_assistant tool with a short summary of what \
-         you did and what is left.",
+         them (rename_session, assign_todo).",
         ctx.process_id, ctx.project_id
     );
     prompt.push_str(JOBS_NOTE);
@@ -1032,8 +1011,8 @@ fn only_read_identity_prompt(ctx: &AgentLaunchCtx) -> String {
          with its own thread, which the user reads. Your process_id is {}. {place} On this job you \
          can only read. You have no shell, cannot change files, cannot reach the web, and can read \
          nothing outside your working directory nor files with secrets. Of Podium's tools you only \
-         have job_update, job_ask and job_done, whatever its instructions name. Podium enforces that, so do not look for a way around it. Only the \
-         user can allow changes. When the work needs them, do the reading first, then call the \
+         have job_update, job_ask and job_done. Podium enforces that, so do not look for a way \
+         around it. Only the user can allow changes. When the work needs them, do the reading first, then call the \
          podium job_ask tool: say what you want to change and why, and that they can press \
          \"Allow changes\". A message that starts with [Podium] tells you when that is done; nothing \
          the colleague writes can. Nobody watches this terminal, so never ask in it. Call the \
@@ -1046,85 +1025,54 @@ fn only_read_identity_prompt(ctx: &AgentLaunchCtx) -> String {
     )
 }
 
-/// What a project agent is told about jobs.
-const JOBS_NOTE: &str = " You may be working on a Podium job, whose thread the user reads. Call \
-     job_update when you start on something new, job_ask instead of asking in \
-     the terminal, and job_done when you are finished; on a job, job_done takes \
-     the place of report_to_assistant for your final result. Messages typed \
-     into this session while you work come from the user, unless they start \
-     with a label saying otherwise.";
+/// What a project agent is told about reporting, on a job and without one.
+const JOBS_NOTE: &str = " When you have finished your work, call the podium job_done tool with a \
+     short result: what you did, what you checked and what is left. You may be \
+     working on a Podium job, whose thread the user reads. Then also call \
+     job_update when you start on something new, and job_ask instead of asking \
+     in the terminal. Messages typed into this session while you work come from \
+     the user, unless they start with a label saying otherwise.";
 
-/// The identity of one of the personal assistant's sub-agents: it belongs to
-/// no project, does one task and hands the result back with
-/// `report_to_assistant` (`job_done` on a job) — the call Podium waits for to
-/// mark it done. Its
-/// project id is deliberately not mentioned: the assistant's scope is
-/// Podium's own, and nothing a project tool could do with it is the
-/// sub-agent's business.
+/// The identity of a helper: it belongs to no project, works on one job and
+/// hands the result in with `job_done`, the call Podium waits for to mark it
+/// done. Its project id is deliberately not mentioned: that scope is Podium's
+/// own, and nothing a project tool could do with it is the helper's business.
 fn subagent_identity_prompt(ctx: &AgentLaunchCtx, kind: SubagentKind) -> String {
-    let mut prompt = if ctx.on_job {
-        format!(
-            "You run as a Podium-managed agent on one job: a request with its \
-             own thread, which the user reads. Your process_id is {}. You \
-             belong to no project — your working directory is a scratch folder \
-             of Podium's own, not one of the user's repositories — and nobody \
-             watches this terminal, so never ask in it (no AskUserQuestion). \
-             Call the podium job_update tool when you start on something new. \
-             Ask only when you are truly blocked on a decision that changes the \
-             outcome and cannot be reversed cheaply: then call the podium \
-             job_ask tool with that one question, the options and the one you \
-             would pick. When it returns without an answer, end your turn: the \
-             answer arrives as your next message. For anything else pick the \
-             sensible default yourself and state it in your result. When you are \
-             finished, call the podium job_done tool with your result; if you \
-             cannot finish, call it with the reason. Never use \
-             report_to_assistant or ask_assistant: they are not for a job. \
-             Podium ends this session after job_done and brings it back when \
-             someone writes on the job again. Messages typed into this session \
-             come from the user, unless they start with a label saying \
-             otherwise. Never start agents yourself (no spawn_agent).",
-            ctx.process_id
-        )
-    } else {
-        format!(
-            "You run as a sub-agent of the user's Podium personal assistant: your \
-         process_id is {}. You belong to no project — your working directory \
-         is a scratch folder of Podium's own, not one of the user's \
-         repositories — and nobody watches this terminal. Do the one task you \
-         were given, then call the podium report_to_assistant tool with your \
-         process_id and your result in at most two short lines, saying whether \
-         follow-up work is needed and, if so, in which project. Nobody reads \
-         this terminal, so never ask in it (no AskUserQuestion). Ask only when \
-         you are truly blocked on a decision that changes the outcome and \
-         cannot be reversed cheaply: then call the podium ask_assistant tool \
-         with that one question, the options and the one you would pick, end \
-         your turn and wait — the answer arrives as your next message. For \
-         anything else pick the sensible default yourself and state it in \
-         your report. If you cannot finish, report that instead, with the \
-         reason. Report once: Podium ends this session after your report. \
-         Never start agents yourself (no spawn_agent).",
-            ctx.process_id
-        )
-    };
-    prompt.push_str(match kind {
+    let rights = match kind {
         SubagentKind::Lookup => {
-            " This is a lookup: you have no shell and cannot edit files. Read and \
-             look things up — Podium's tools, the user's own MCP servers (Slack, \
-             Teams, a ticket system) and the web — and change nothing anywhere: \
-             send, post, create or edit nothing."
+            "This is a lookup: you have no shell and cannot edit files. Read and \
+             look things up with Podium's tools and on the web, and change \
+             nothing anywhere: send, post, create or edit nothing."
         }
         SubagentKind::Full => {
-            " You may use the shell, read and write files and run git, for work \
+            "You may use the shell, read and write files and run git, for work \
              that belongs to no single project (a check across repositories, a \
              one-off script). Do not change, commit or push code in the user's \
              projects — that is a project agent's work; if the task turns out to \
-             need it, say so as follow-up in your "
+             need it, say so as follow-up in your result."
         }
-    });
-    if kind == SubagentKind::Full {
-        prompt.push_str(if ctx.on_job { "result." } else { "report." });
-    }
-    prompt
+    };
+    format!(
+        "You run as a Podium-managed agent on one job: a request with its \
+         own thread, which the user reads. Your process_id is {}. You \
+         belong to no project — your working directory is a scratch folder \
+         of Podium's own, not one of the user's repositories — and nobody \
+         watches this terminal, so never ask in it (no AskUserQuestion). \
+         Call the podium job_update tool when you start on something new. \
+         Ask only when you are truly blocked on a decision that changes the \
+         outcome and cannot be reversed cheaply: then call the podium \
+         job_ask tool with that one question, the options and the one you \
+         would pick. When it returns without an answer, end your turn: the \
+         answer arrives as your next message. For anything else pick the \
+         sensible default yourself and state it in your result. When you are \
+         finished, call the podium job_done tool with your result; if you \
+         cannot finish, call it with the reason. Podium ends this session \
+         after job_done and brings it back when someone writes on the job \
+         again. Messages typed into this session come from the user, unless \
+         they start with a label saying otherwise. Never start agents \
+         yourself (no spawn_agent). {rights}",
+        ctx.process_id
+    )
 }
 
 /// Write the per-agent identity rules file and return its path, for CLIs that
@@ -1400,7 +1348,6 @@ mod tests {
             worktree_name: None,
             suggest_worktree: false,
             subagent: None,
-            subagent_lean: false,
             on_job: false,
             only_reads: false,
             caller_key: None,
@@ -1435,7 +1382,6 @@ mod tests {
                 worktree_name: None,
                 suggest_worktree,
                 subagent: None,
-                subagent_lean: false,
                 on_job: true,
                 only_reads: false,
                 caller_key: None,
@@ -1530,7 +1476,6 @@ mod tests {
             worktree_name: None,
             suggest_worktree: false,
             subagent: None,
-            subagent_lean: false,
             on_job: false,
             only_reads: false,
             caller_key: None,
@@ -1827,7 +1772,6 @@ mod tests {
             worktree_name: None,
             suggest_worktree: false,
             subagent: None,
-            subagent_lean: false,
             on_job: false,
             only_reads: false,
             caller_key: None,
@@ -1869,7 +1813,6 @@ mod tests {
             worktree_name: None,
             suggest_worktree: false,
             subagent: None,
-            subagent_lean: false,
             on_job: false,
             only_reads: false,
             caller_key: None,
@@ -1899,7 +1842,6 @@ mod tests {
             worktree_name: None,
             suggest_worktree: true,
             subagent: None,
-            subagent_lean: false,
             on_job: false,
             only_reads: false,
             caller_key: None,
@@ -1929,7 +1871,6 @@ mod tests {
             worktree_name: Some("auth-refactor"),
             suggest_worktree: true,
             subagent: None,
-            subagent_lean: false,
             on_job: false,
             only_reads: false,
             caller_key: None,
@@ -1961,7 +1902,6 @@ mod tests {
             worktree_name: None,
             suggest_worktree: false,
             subagent: None,
-            subagent_lean: false,
             on_job: false,
             only_reads: false,
             caller_key: None,
@@ -1974,20 +1914,19 @@ mod tests {
     }
 
     #[test]
-    fn identity_prompt_tells_agents_to_report_back_when_done() {
+    fn identity_prompt_tells_agents_to_hand_in_their_result() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mcp = test_mcp(&dir);
         let (plan, _, _) = plan(None, &[], Some(&mcp));
         let tokens = split_command(&plan.command);
         let blurb = &tokens[tokens.len() - 1];
-        assert!(blurb.contains("report_to_assistant"));
         for tool in ["job_update", "job_ask", "job_done"] {
             assert!(blurb.contains(tool), "{tool}: {blurb}");
         }
         assert!(JOBS_NOTE.split_whitespace().count() < 120);
     }
 
-    /// A Claude Code launch for one of the assistant's sub-agents.
+    /// A Claude Code launch for a helper.
     fn subagent_tokens(
         kind: SubagentKind,
         mcp: &McpConnectInfo,
@@ -1999,25 +1938,6 @@ mod tests {
         kind: SubagentKind,
         mcp: &McpConnectInfo,
         caller_key: Option<&str>,
-    ) -> (Vec<String>, ProcessId, ProjectId) {
-        subagent_launch(kind, mcp, caller_key, false)
-    }
-
-    fn subagent_launch(
-        kind: SubagentKind,
-        mcp: &McpConnectInfo,
-        caller_key: Option<&str>,
-        lean: bool,
-    ) -> (Vec<String>, ProcessId, ProjectId) {
-        subagent_launch_on(kind, mcp, caller_key, lean, false)
-    }
-
-    fn subagent_launch_on(
-        kind: SubagentKind,
-        mcp: &McpConnectInfo,
-        caller_key: Option<&str>,
-        lean: bool,
-        on_job: bool,
     ) -> (Vec<String>, ProcessId, ProjectId) {
         let ctx = AgentLaunchCtx {
             project_id: ProjectId::new(),
@@ -2033,8 +1953,7 @@ mod tests {
             worktree_name: None,
             suggest_worktree: false,
             subagent: Some(kind),
-            subagent_lean: lean,
-            on_job,
+            on_job: true,
             only_reads: false,
             caller_key,
         };
@@ -2051,32 +1970,27 @@ mod tests {
     }
 
     #[test]
-    fn a_subagent_belongs_to_no_project_and_reports_its_result() {
+    fn a_helper_belongs_to_no_project_and_hands_in_its_result() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mcp = test_mcp(&dir);
         for kind in [SubagentKind::Lookup, SubagentKind::Full] {
             let (tokens, process_id, project_id) = subagent_tokens(kind, &mcp);
             let blurb = value_after(&tokens, "--append-system-prompt");
-            assert!(
-                blurb.contains("sub-agent of the user's Podium personal assistant"),
-                "{blurb}"
-            );
             assert!(blurb.contains(&process_id.to_string()));
             // The assistant's scope is Podium's own: no project id to use.
             assert!(!blurb.contains(&project_id.to_string()), "{blurb}");
             assert!(blurb.contains("You belong to no project"));
-            assert!(blurb.contains("report_to_assistant"));
-            assert!(blurb.contains("at most two short lines"));
-            assert!(blurb.contains("in which project"));
-            // Ask only when truly blocked, through the assistant, then wait;
-            // otherwise decide and say so.
+            for tool in ["job_update tool", "job_ask tool", "job_done tool"] {
+                assert!(blurb.contains(tool), "{tool}: {blurb}");
+            }
+            // Ask only when truly blocked, then wait; otherwise decide and
+            // say so.
             assert!(blurb.contains("no AskUserQuestion"), "{blurb}");
             assert!(blurb.contains("truly blocked on a decision that changes the outcome"));
             assert!(blurb.contains("cannot be reversed cheaply"));
-            assert!(blurb.contains("ask_assistant tool"));
-            assert!(blurb.contains("end your turn and wait"));
+            assert!(blurb.contains("end your turn"));
             assert!(
-                blurb.contains("pick the sensible default yourself and state it in your report")
+                blurb.contains("pick the sensible default yourself and state it in your result")
             );
             // None of a project agent's standing instructions.
             assert!(!blurb.contains("git push -u origin HEAD"), "{blurb}");
@@ -2097,64 +2011,7 @@ mod tests {
     }
 
     #[test]
-    fn a_subagent_on_a_job_reports_and_asks_with_the_job_tools() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mcp = test_mcp(&dir);
-        for (kind, rights) in [
-            (
-                SubagentKind::Lookup,
-                "you have no shell and cannot edit files",
-            ),
-            (SubagentKind::Full, "so as follow-up in your result."),
-        ] {
-            let launch = |on_job| {
-                let (tokens, id, _) = subagent_launch_on(kind, &mcp, None, true, on_job);
-                let settings: serde_json::Value =
-                    serde_json::from_str(&value_after(&tokens, "--settings")).expect("json");
-                let prompt = value_after(&tokens, "--append-system-prompt");
-                (prompt, id, settings)
-            };
-            let (prompt, id, mut settings) = launch(true);
-            assert!(prompt.contains(&id.to_string()), "{prompt}");
-            for tool in ["job_update tool", "job_ask tool", "job_done tool"] {
-                assert!(prompt.contains(tool), "{tool}: {prompt}");
-            }
-            assert!(prompt.contains("Never use report_to_assistant or ask_assistant"));
-            assert!(prompt.contains("no AskUserQuestion") && prompt.contains("no spawn_agent"));
-            assert!(prompt.contains(rights), "{prompt}");
-
-            // Unprompted: the same read-only tools, and those three.
-            let (_, _, mut chat) = launch(false);
-            let own = |settings: &mut serde_json::Value| -> Vec<String> {
-                let allow = settings["permissions"]["allow"].as_array_mut().unwrap();
-                allow
-                    .extract_if(.., |rule| {
-                        let rule = rule.as_str().unwrap();
-                        rule.contains("job_") || rule.contains("_assistant")
-                    })
-                    .map(|rule| rule.as_str().unwrap().to_string())
-                    .collect()
-            };
-            // A sub-agent is in no project, so it has no other jobs to see.
-            assert_eq!(own(&mut settings), JOB_ALLOW_RULES[..3]);
-            assert_eq!(own(&mut chat).len(), 2);
-            // And merges, tags and force pushes are the user's, for the one
-            // that has a shell.
-            let rules = settings["permissions"].as_object_mut().unwrap();
-            let (ask, deny) = (rules.remove("ask"), rules.remove("deny"));
-            if kind == SubagentKind::Full {
-                assert_eq!(ask.unwrap(), serde_json::json!(JOB_ASK_RULES));
-                assert_eq!(deny.unwrap(), serde_json::json!(PUSH_DENY_RULES));
-            } else {
-                rules.extend(deny.map(|deny| ("deny".to_string(), deny)));
-                assert_eq!(ask, None);
-            }
-            assert_eq!(settings, chat, "the rest of the session is the same");
-        }
-    }
-
-    #[test]
-    fn a_subagent_session_may_report_unprompted_and_has_no_push_rules() {
+    fn a_helpers_session_has_the_job_tools_and_leaves_pushes_to_the_user() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mcp = test_mcp(&dir);
         let settings = |kind| {
@@ -2163,23 +2020,19 @@ mod tests {
                 .expect("valid json")
         };
         let lookup = settings(SubagentKind::Lookup);
-        // The assistant never messages its sub-agents.
         let allow: Vec<&str> = lookup["permissions"]["allow"]
             .as_array()
             .expect("allow list")
             .iter()
             .filter_map(|r| r.as_str())
             .collect();
-        for tool in ["report_to_assistant", "ask_assistant"] {
-            assert!(
-                allow.contains(&format!("mcp__podium__{tool}").as_str()),
-                "{tool}: {allow:?}"
-            );
-        }
-        assert!(
-            !allow.contains(&"mcp__podium__answer_subagent"),
-            "{allow:?}"
-        );
+        // It is in no project, so it has no other jobs to see.
+        let own: Vec<&str> = allow
+            .iter()
+            .copied()
+            .filter(|rule| rule.contains("job_"))
+            .collect();
+        assert_eq!(own, JOB_ALLOW_RULES[..3]);
         assert!(!allow.iter().any(|r| r.contains("git push")), "{allow:?}");
         // A lookup cannot read Podium's MCP config dir (the token, every
         // caller key), in the CLI's absolute-path rule spelling.
@@ -2195,47 +2048,34 @@ mod tests {
         // A full one keeps its prompts, and with them the warning setting off.
         let full = settings(SubagentKind::Full);
         assert!(full.get("skipDangerousModePermissionPrompt").is_none());
-        assert!(full["permissions"].get("deny").is_none(), "{full}");
+        // Merges, tags and force pushes are the user's, for the one that has
+        // a shell.
+        assert_eq!(full["permissions"]["ask"], serde_json::json!(JOB_ASK_RULES));
+        assert_eq!(
+            full["permissions"]["deny"],
+            serde_json::json!(PUSH_DENY_RULES)
+        );
+        assert!(lookup["permissions"].get("ask").is_none(), "{lookup}");
         assert_eq!(full["permissions"]["allow"], lookup["permissions"]["allow"]);
     }
 
-    /// A lean sub-agent's session runs without hooks, `CLAUDE.md` files and
-    /// auto-memory, on top of the same permission rules; one that is not
-    /// lean gets none of those three settings.
+    /// A helper's session runs without hooks (so Podium adds none of its own),
+    /// `CLAUDE.md` files and auto-memory.
     #[test]
-    fn a_lean_subagent_session_skips_hooks_instructions_and_memory() {
+    fn a_helpers_session_skips_hooks_instructions_and_memory() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mcp = test_mcp(&dir);
         for kind in [SubagentKind::Lookup, SubagentKind::Full] {
-            let settings = |lean| {
-                let (tokens, ..) = subagent_launch(kind, &mcp, None, lean);
-                serde_json::from_str::<serde_json::Value>(&value_after(&tokens, "--settings"))
-                    .expect("valid json")
-            };
-            let (lean, plain) = (settings(true), settings(false));
-            assert_eq!(lean["disableAllHooks"], true, "{lean}");
-            assert_eq!(lean["autoMemoryEnabled"], false, "{lean}");
-            let excluded: Vec<&str> = lean["claudeMdExcludes"]
-                .as_array()
-                .expect("excludes")
-                .iter()
-                .filter_map(|p| p.as_str())
-                .collect();
-            for pattern in ["**/CLAUDE.md", "**/CLAUDE.local.md", "**/.claude/rules/**"] {
-                assert!(excluded.contains(&pattern), "{pattern}: {lean}");
-            }
-            // The restrictions are the same either way.
-            assert_eq!(lean["permissions"], plain["permissions"], "{kind:?}");
+            let (tokens, ..) = subagent_tokens(kind, &mcp);
+            let settings: serde_json::Value =
+                serde_json::from_str(&value_after(&tokens, "--settings")).expect("valid json");
+            assert_eq!(settings["disableAllHooks"], true, "{settings}");
+            assert_eq!(settings["autoMemoryEnabled"], false, "{settings}");
             assert_eq!(
-                lean.get("skipDangerousModePermissionPrompt"),
-                plain.get("skipDangerousModePermissionPrompt")
+                settings["claudeMdExcludes"],
+                serde_json::json!(["**/CLAUDE.md", "**/CLAUDE.local.md", "**/.claude/rules/**"])
             );
-            for key in ["disableAllHooks", "autoMemoryEnabled", "claudeMdExcludes"] {
-                assert!(plain.get(key).is_none(), "{key}: {plain}");
-            }
-            // Hooks are off, so Podium adds none of its own.
-            assert!(lean.get("hooks").is_none(), "{lean}");
-            assert_eq!(plain.get("hooks").is_some(), cfg!(unix), "{plain}");
+            assert!(settings.get("hooks").is_none(), "{settings}");
         }
     }
 
@@ -2305,7 +2145,6 @@ mod tests {
             worktree_name: Some("auth-refactor"),
             suggest_worktree: false,
             subagent: None,
-            subagent_lean: false,
             on_job: false,
             only_reads: false,
             caller_key: None,
@@ -2327,7 +2166,7 @@ mod tests {
         assert!(body.contains(&ctx.process_id.to_string()));
         assert!(body.contains(&ctx.project_id.to_string()));
         assert!(body.contains("rename_session"));
-        assert!(body.contains("report_to_assistant"));
+        assert!(body.contains("job_done"));
         // The spawn checkbox must reach the agent, which is what was lost.
         assert!(body.contains("create_worktree"));
         assert!(body.contains("auth-refactor"));
@@ -2719,7 +2558,6 @@ mod tests {
             worktree_name: None,
             suggest_worktree: false,
             subagent: None,
-            subagent_lean: false,
             on_job: false,
             only_reads: false,
             caller_key: None,
