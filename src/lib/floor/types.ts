@@ -32,7 +32,7 @@ export interface RoomModel {
   agents: ProcessInfo[];
   terminals: ProcessInfo[]; // [] when sections.terminals is off
   services: ProcessInfo[];
-  needs: number; // agents that wait on the user
+  needs: number; // agents and terminals that wait on the user
   working: number; // agents at work
   crashed: number; // crashed agents + crashed services
   lit: boolean; // an agent is working or waiting

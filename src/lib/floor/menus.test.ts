@@ -375,7 +375,7 @@ describe("confirm steps", () => {
   it("carry the modal texts", () => {
     expect(pick(menu("agent", running), "Stop").confirm).toEqual({
       title: "Stop x?",
-      body: "The session ends. You can resume it later.",
+      body: "The session ends. You can resume it while its desk is still here.",
       action: "Stop",
     });
     expect(pick(menu("agent", exited), "Close agent").confirm).toEqual({

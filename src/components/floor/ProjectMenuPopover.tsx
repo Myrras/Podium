@@ -1,5 +1,5 @@
 /** The ⋯ menu of a room's nameplate: rename, colour, board, reload, remove. Worktrees have their own nameplate button. */
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { ProjectId } from "../../ipc/types";
 import { themeAccentHex } from "../../lib/color";
@@ -52,14 +52,18 @@ export function ProjectMenuPopover({
   };
 
   // Commit on the native `change` event: React's onChange fires on every drag tick.
-  // The input is keyed by `shown`, so it remounts with the current colour (e.g. after No colour).
-  // A callback ref gives every input instance exactly one listener.
+  // One input stays mounted: WebKit's open colour panel belongs to it, so the colour is set by ref.
   const color = project?.color ?? null;
   const shown = color ?? themeAccentHex(themeMode);
   const colorNow = useRef(color);
   colorNow.current = color;
+  const colorEl = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    if (colorEl.current) colorEl.current.value = shown;
+  }, [shown]);
   const colorInput = useCallback(
     (el: HTMLInputElement | null) => {
+      colorEl.current = el;
       if (!el) return;
       const commit = () => {
         if (el.value !== colorNow.current)
@@ -93,7 +97,11 @@ export function ProjectMenuPopover({
             }}
             onBlur={rename}
             onKeyDown={(e) => {
-              if (e.key === "Enter") e.currentTarget.blur();
+              // To the popover, not <body>, so Esc still closes it; the blur saves.
+              if (e.key === "Enter")
+                e.currentTarget
+                  .closest<HTMLElement>('[tabindex="-1"]')
+                  ?.focus({ preventScroll: true });
             }}
           />
         </label>
@@ -101,7 +109,6 @@ export function ProjectMenuPopover({
           <label className={styles.row}>
             <span>Colour</span>
             <input
-              key={shown}
               ref={colorInput}
               type="color"
               className={styles.colorInput}

@@ -155,6 +155,9 @@ buttons, so `FloorMap` never starts a pan on them.
   width through `--popover-w`. No fullscreen in a popover: the scratchpad pane
   offers it only outside one. The Commands popover (`CommandsFixturePopover`) lists commands
   with a search field (arrow keys, Enter) and has Edit commands in the header.
+- A terminal stalled on a prompt (state `needs`) counts as needing you like a
+  waiting agent: `?` on its desk, the room's `needs` and Next. It does not set
+  `lit`.
 - Stopped terminals: `Desk` greys the art and labels it "stopped". The terminal
   modal shows the state; × closes it (after a confirmation); the nameplate's Git board icon calls `openBoardInWorkArea` and its terminal icon calls
   `newTerminal` and opens the new terminal in the modal (`openTerminal`).
@@ -235,7 +238,7 @@ covered.
   modal. × closes the agent or
   terminal (Shift skips the confirm; services and sub-agents only hide); a click
   beside the card hides the modal and keeps the process running; `Next: <name>` opens the next
-  waiting agent. Stop and × (close) ask first in a confirm
+  waiting agent or terminal. Stop and × (close) ask first in a confirm
   dialog inside the card (Esc only cancels it).
 
 ## Not built

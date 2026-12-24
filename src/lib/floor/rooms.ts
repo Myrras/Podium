@@ -132,7 +132,8 @@ function buildRooms(
       terminals,
       services,
       size: roomSize(agents.length + terminals.length, fixtures),
-      needs: states.filter((s) => s === "needs").length,
+      needs: [...states, ...terminals.map(state)].filter((s) => s === "needs")
+        .length,
       working: states.filter((s) => s === "working").length,
       crashed:
         states.filter((s) => s === "crashed").length +

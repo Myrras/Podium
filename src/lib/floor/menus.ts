@@ -33,7 +33,7 @@ export function stopConfirm(process: ProcessInfo): MenuConfirm {
     title: `Stop ${process.name}?`,
     body:
       process.kind.kind === "agent"
-        ? "The session ends. You can resume it later."
+        ? "The session ends. You can resume it while its desk is still here."
         : "The process stops. You can start it again later.",
     action: "Stop",
   };

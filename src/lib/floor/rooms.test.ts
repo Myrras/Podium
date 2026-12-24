@@ -135,6 +135,16 @@ describe("rooms", () => {
     expect(r1.rect.x % 40).toBe(0);
   });
 
+  it("counts waiting terminals that have a desk as needing you", () => {
+    seed();
+    useAgentActivityStore.setState({
+      details: { t1: act1("waiting"), t2: act1("waiting") },
+    });
+    const [r1, r2] = getRooms();
+    expect(r1.needs).toBe(1);
+    expect(r2.needs).toBe(0);
+  });
+
   it("orders desks oldest first, then by the dragged order with new agents last", () => {
     const withSeq = (id: string, kind: "agent" | "terminal", seq: number) => ({
       ...proc(id, "p1", kind),

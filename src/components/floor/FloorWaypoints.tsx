@@ -67,8 +67,7 @@ export function FloorWaypoints() {
         )?.project;
         if (!project) return null;
         const label = [
-          m.needs > 0 &&
-            `${m.needs} ${m.needs === 1 ? "agent" : "agents"} waiting on you`,
+          m.needs > 0 && `${m.needs} waiting on you`,
           m.crashed > 0 && `${m.crashed} crashed`,
         ]
           .filter(Boolean)

@@ -51,6 +51,7 @@ import { useAssistantStore } from "../../state/assistantStore";
 import { useFloorStore } from "../../state/floorStore";
 import { useLayoutStore } from "../../state/layoutStore";
 import { useProcessStore } from "../../state/processStore";
+import { useProjectStore } from "../../state/projectStore";
 import type { TerminalPane } from "../TerminalPane";
 import { FloorTerminalModal } from "./FloorTerminalModal";
 
@@ -277,7 +278,7 @@ describe("FloorTerminalModal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Stop Fix login" }));
     expect(confirmDialog()).toHaveAccessibleName("Stop Fix login?");
     expect(confirmDialog()).toHaveAccessibleDescription(
-      "The session ends. You can resume it later.",
+      "The session ends. You can resume it while its desk is still here.",
     );
     expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
@@ -558,7 +559,10 @@ describe("FloorTerminalModal", () => {
     expect(names()).toEqual(["Start Web", "Hide Web"]);
   });
 
-  it("steps to the next agent that needs you, wrapping round", () => {
+  it("steps to the next one that needs you, wrapping round", () => {
+    useProjectStore.setState({
+      projects: [{ id: "proj-1", sections: { terminals: true } }],
+    } as never);
     seed(
       [
         proc("w0", "Write docs"),
@@ -577,8 +581,24 @@ describe("FloorTerminalModal", () => {
     expect(useFloorStore.getState().terminalId).toBe("w3");
     expect(setActiveProcess).toHaveBeenCalledWith("w3");
     expect(
-      screen.getByRole("button", { name: "Next: Write docs" }),
+      screen.getByRole("button", { name: "Next: Waiting shell" }),
     ).toBeInTheDocument();
+  });
+
+  it("skips a waiting terminal that has no desk", () => {
+    useProjectStore.setState({
+      projects: [{ id: "proj-1", sections: { terminals: false } }],
+    } as never);
+    seed(
+      [
+        proc("a1", "Fix login"),
+        proc("t4", "Waiting shell", RUNNING, { kind: "terminal" }),
+      ],
+      ["t4"],
+    );
+    render(<FloorTerminalModal />);
+    open("a1");
+    expect(screen.queryByRole("button", { name: /^Next/ })).toBeNull();
   });
 
   it("hides Next when nobody else needs you", () => {

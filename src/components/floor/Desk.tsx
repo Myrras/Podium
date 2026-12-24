@@ -62,13 +62,14 @@ export function Desk({
     terminal && (ps === "exited" || ps === "crashed" || ps === "notStarted");
   const menu = useContextMenu(followCamera);
   const since = formatSince(act.sinceMs, now);
-  const label = terminal
-    ? stopped
-      ? "stopped"
-      : "terminal"
-    : state === "ended" || state === "crashed"
-      ? state
-      : `${state === "needs" ? "waiting" : state}${since ? ` ${since}` : ""}`;
+  const label =
+    terminal && state !== "needs"
+      ? stopped
+        ? "stopped"
+        : "terminal"
+      : state === "ended" || state === "crashed"
+        ? state
+        : `${state === "needs" ? "waiting" : state}${since ? ` ${since}` : ""}`;
   // Counts are 0 for Windows, WSL and Auggie agents: nothing to show.
   const working = !terminal && state === "working";
 
@@ -122,7 +123,7 @@ export function Desk({
       <button
         type="button"
         className={styles.desk}
-        data-state={terminal ? "terminal" : state}
+        data-state={terminal && state !== "needs" ? "terminal" : state}
         data-working={working || undefined}
         data-active={active || undefined}
         data-stopped={stopped || undefined}
@@ -168,7 +169,7 @@ export function Desk({
               <i>Z</i>
             </span>
           )}
-          {state === "needs" && !terminal && (
+          {state === "needs" && (
             <span className={`${styles.mark} ${styles.ask}`} aria-hidden="true">
               ?
             </span>
