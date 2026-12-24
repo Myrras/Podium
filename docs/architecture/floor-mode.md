@@ -201,7 +201,9 @@ covered.
 - Key handlers sit on the surface, so focus must not end up on `<body>`.
   WebKit drops it there without a blur when the focused element is removed:
   `useKeepFocus` (popover, board card, terminal card, map viewport) then focuses
-  the surface again. A close calls its `release` before blurring a field.
+  the surface again. A `focusout` to nothing from an element still there a
+  microtask later means the user moved away: no refocus. A close calls its
+  `release` before blurring a field.
   `ContextMenu` and `Modal` give focus back to where it was (`returnFocus`),
   only if it is still inside them or on `<body>`. The terminal modal and the
   board do the same (`useReturnFocus`), with the map viewport
