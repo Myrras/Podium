@@ -127,7 +127,8 @@ impl Orchestrator {
     pub async fn job_send(&self, id: JobId, text: &str) -> CoreResult<()> {
         let updated = self.jobs.send(id, text)?;
         self.end_wait(updated.closed);
-        self.tell_job_agent(id, &updated.text).await
+        self.tell_job_agent(id, ThreadFrom::You, &updated.text)
+            .await
     }
 
     /// The user's answer to `question`, refused unless that is the job's open
@@ -139,7 +140,7 @@ impl Orchestrator {
         answer: &str,
     ) -> CoreResult<()> {
         let updated = self.jobs.answer(id, question, answer)?;
-        self.pass_answer_on(id, updated).await
+        self.pass_answer_on(id, ThreadFrom::You, updated).await
     }
 
     /// The user looked at the job: a `ready` one is `done`.
@@ -167,7 +168,12 @@ impl Orchestrator {
 
     /// Hand an answer to the call waiting for it, else to the agent as a
     /// message: exactly one of the two.
-    async fn pass_answer_on(&self, id: JobId, updated: Updated) -> CoreResult<()> {
+    async fn pass_answer_on(
+        &self,
+        id: JobId,
+        from: ThreadFrom,
+        updated: Updated,
+    ) -> CoreResult<()> {
         let sender = updated.closed.and_then(|question| {
             self.answer_waiters
                 .lock()
@@ -180,7 +186,7 @@ impl Orchestrator {
                 return Ok(());
             }
         }
-        self.tell_job_agent(id, &updated.text).await
+        self.tell_job_agent(id, from, &updated.text).await
     }
 
     /// End the call waiting for a question that closed without an answer.
@@ -194,18 +200,17 @@ impl Orchestrator {
     }
 
     /// Pass on a message: to the running agent, else by resuming it. A job
-    /// without an agent is still being dispatched, and its agent will start
-    /// from the thread.
-    async fn tell_job_agent(&self, id: JobId, text: &str) -> CoreResult<()> {
+    /// without an agent yet is the dispatcher's.
+    async fn tell_job_agent(&self, id: JobId, from: ThreadFrom, text: &str) -> CoreResult<()> {
         #[cfg(test)]
         tests::TOLD.with_borrow_mut(|told| told.push(text.to_string()));
         match self.jobs.get(id)?.summary.agent {
             Some(JobAgent {
                 process_id: Some(process),
                 ..
-            }) => self.deliver(process, text).await.map(|_| ()),
+            }) => self.deliver(process, from, text).await.map(|_| ()),
             Some(_) => self.resume_job_agent(id).await,
-            None => Ok(()),
+            None => self.dispatch_reply(id, text).await,
         }
     }
 }
@@ -274,7 +279,8 @@ impl Orchestrator {
     /// and passes the text on. A question for the user stays open.
     pub(crate) async fn job_colleague_reply(&self, id: JobId, text: &str) -> CoreResult<()> {
         let updated = self.jobs.colleague_reply(id, text)?;
-        self.pass_answer_on(id, updated).await
+        self.pass_answer_on(id, ThreadFrom::Colleague, updated)
+            .await
     }
 
     /// The agent's result: the job is `ready`.

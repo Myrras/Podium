@@ -18,4 +18,10 @@ impl Orchestrator {
     ) -> CoreResult<()> {
         Ok(())
     }
+
+    /// The user wrote on a job that has no agent yet: an answer to a question
+    /// of the dispatcher's own, or more context. It is already in the thread.
+    pub(crate) async fn dispatch_reply(&self, _id: JobId, _text: &str) -> CoreResult<()> {
+        Ok(())
+    }
 }
