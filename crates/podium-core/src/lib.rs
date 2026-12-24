@@ -15,6 +15,7 @@ pub mod boards;
 pub mod config;
 pub mod error;
 pub mod events;
+mod gate;
 pub mod ids;
 pub mod issues;
 pub mod jobs;

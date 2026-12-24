@@ -640,7 +640,7 @@ through the MCP servers of the user's own CLI, so each message is one
 `claude -p`. It has no built-in tools; its input is JSON with `\u0040` for `@`,
 so no `@path` is read. `permissions.ask: ["mcp__*"]` goes before every `allow` and
 holds in every permission mode, and `--permission-prompt-tool` sends the question
-to Podium (`/mcp-outbox`, with a key per attempt in a 0600 file). `may_post`
+to Podium (`gate.rs`, `/mcp-gate`, with a key per attempt in a 0600 file). `may_post`
 lets one call through: a tool in `SENDERS` in which every value is the
 conversation, the thread or the text, byte for byte. The user's hooks are off
 (`disableAllHooks`): one could change a call or answer in Podium's place. When

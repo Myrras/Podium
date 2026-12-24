@@ -50,7 +50,7 @@ mod intake;
 mod jobs;
 mod lifecycle;
 mod office;
-pub(crate) mod outbox;
+mod outbox;
 mod overlap;
 mod trust;
 
@@ -480,7 +480,16 @@ impl Orchestrator {
     /// Record how spawned agents reach the built-in MCP server. Until this
     /// is called, agents launch without MCP wiring.
     pub fn set_mcp_connect_info(&self, info: McpConnectInfo) {
+        self.sweep.set_mcp(info.clone());
         *self.mcp.lock().expect(LOCK_POISONED) = Some(info);
+    }
+
+    /// Whether the run with this key may make this call ([`crate::gate`]).
+    pub(crate) fn may_call(&self, key: &str, call: &serde_json::Value) -> Result<(), String> {
+        match self.sweep.may_read(key, call) {
+            Some(answer) => answer,
+            None => self.may_post(key, call),
+        }
     }
 
     /// Point the to-do store at its backing file (app data dir) and load it.
@@ -536,9 +545,11 @@ impl Orchestrator {
     /// (that tick is skipped) or after shutdown. See [`crate::sweep`]. The
     /// run announces itself ([`AssistantEvent::Sweeping`]) until it drops.
     pub fn begin_external_sweep(&self) -> Option<SweepRun> {
-        self.sweep
-            .begin()
-            .map(|run| run.announce(self.events.clone()))
+        let polling = self.assistant_polling();
+        self.sweep.begin().map(|run| {
+            run.reading(|source| !polling.listed_in(source).is_empty())
+                .announce(self.events.clone())
+        })
     }
 
     /// Send a chat turn to the personal assistant, spawning its session on

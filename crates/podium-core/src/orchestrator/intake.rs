@@ -278,6 +278,11 @@ mod tests {
         orch.configure_sweep(SweepConfig {
             command: dir.join("fake-claude").to_string_lossy().into_owned(),
             cwd: Some(dir.join("sweep-workspace")),
+            mcp: Some(crate::agent::McpConnectInfo {
+                url: "http://127.0.0.1:1".to_string(),
+                token: "t".to_string(),
+                config_dir: dir.to_path_buf(),
+            }),
             ..SweepConfig::default()
         });
         orch.start_dispatcher();
