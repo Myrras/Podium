@@ -4,8 +4,9 @@
 //! `add_response` and the sub-agent tools are the assistant's, and
 //! `message_assistant` and `read_assistant` are only on the external apps'
 //! route ([`crate::mcp::EXTERNAL_PATH`], 36, without the job tools). A lookup
-//! sub-agent's route ([`crate::mcp::LOOKUP_PATH`]) gets 11: the read-only
-//! ones, `report_to_assistant` and `ask_assistant`.
+//! sub-agent's route ([`crate::mcp::LOOKUP_PATH`]) gives it the 9 read-only
+//! ones, plus `report_to_assistant` and `ask_assistant` (11), or on a job the
+//! three job tools (12).
 //!
 //! The same surface serves the personal assistant, on its own endpoint
 //! ([`crate::mcp::ASSISTANT_PATH`], built via [`PodiumTools::new_assistant`]).
@@ -18,7 +19,10 @@ use std::sync::Arc;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolRequestParams, CallToolResult, Content, ServerCapabilities, ServerInfo};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResult, Content, ListToolsResult, PaginatedRequestParams,
+    ServerCapabilities, ServerInfo,
+};
 use rmcp::service::RequestContext;
 use rmcp::{tool, tool_handler, tool_router, ErrorData as McpError, RoleServer, ServerHandler};
 use schemars::JsonSchema;
@@ -514,16 +518,19 @@ impl PodiumTools {
         }
     }
 
-    /// The lookup sub-agents' tools: only the read-only ones and
-    /// `report_to_assistant` ([`crate::subagent::unprompted_podium_tools`]).
+    /// The lookup sub-agents' tools: only the read-only ones and those to
+    /// report and ask with ([`crate::subagent::unprompted_podium_tools`]).
     /// Everything else is neither listed nor run — and [`Self::call_tool`]
     /// refuses it before dispatch as well, so a lookup's "no writes" holds
-    /// here on the server whatever the CLI lets through.
+    /// here on the server whatever the CLI lets through. Which of them a
+    /// lookup has depends on whether it is on a job, so on the caller of each
+    /// request.
     pub fn new_lookup(orchestrator: Arc<Orchestrator>) -> Self {
-        let allowed = crate::subagent::unprompted_podium_tools();
         let mut tool_router = Self::router();
         for tool in Self::all_tool_names() {
-            if !allowed.contains(&tool.as_str()) {
+            if [true, false].iter().all(|on_job| {
+                !crate::subagent::unprompted_podium_tools(*on_job).contains(&tool.as_str())
+            }) {
                 tool_router.disable_route(tool);
             }
         }
@@ -537,7 +544,7 @@ impl PodiumTools {
 
     /// The sub-agent a call comes from, by the caller key its MCP config
     /// sends ([`crate::mcp::CALLER_HEADER`]); `None` for anyone else.
-    fn caller(&self, context: &RequestContext<RoleServer>) -> Option<ProcessId> {
+    pub(super) fn caller(&self, context: &RequestContext<RoleServer>) -> Option<ProcessId> {
         self.orchestrator.subagent_for_caller(caller_key(context)?)
     }
 
@@ -549,8 +556,15 @@ impl PodiumTools {
         self.orchestrator.process_for_caller(caller_key(context)?)
     }
 
+    /// Whether `caller` is a sub-agent that works on a job.
+    fn on_job(&self, caller: Option<ProcessId>) -> bool {
+        caller.is_some_and(|id| self.orchestrator.subagent_on_job(id))
+    }
+
     /// What this route refuses before anything runs (or is proposed):
     ///
+    /// - from a sub-agent on a job, the tools that speak to the assistant's
+    ///   chat;
     /// - on the lookup route, every tool but its own read-only set;
     /// - a sub-agent's report from anyone but that sub-agent — on the lookup
     ///   route, any report but the caller's own — since a report ends it
@@ -560,8 +574,15 @@ impl PodiumTools {
     ///   and the user's to stop.
     fn refuse(&self, request: &CallToolRequestParams, caller: Option<ProcessId>) -> Option<String> {
         let tool = request.name.as_ref();
+        let on_job = self.on_job(caller);
+        if on_job && crate::subagent::CHAT_TOOLS.contains(&tool) {
+            return Some(
+                "you are on a job: hand in its result with job_done and ask with job_ask"
+                    .to_string(),
+            );
+        }
         if self.route == Route::Lookup
-            && !crate::subagent::unprompted_podium_tools().contains(&tool)
+            && !crate::subagent::unprompted_podium_tools(on_job).contains(&tool)
         {
             return Some(format!(
                 "{tool} is not available to a lookup sub-agent: it only reads, and reports its own result"
@@ -1460,7 +1481,7 @@ impl PodiumTools {
 
 // rmcp 1.8's default router expression is `Self::tool_router()` (rebuilt per
 // call); point it at the field so the router is built once per instance. The
-// macro leaves our own `call_tool` alone and only fills in `list_tools`.
+// macro leaves our own `call_tool` and `list_tools` alone.
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for PodiumTools {
     /// Dispatch one tool call — through the autonomy gate first when this is
@@ -1519,6 +1540,20 @@ impl ServerHandler for PodiumTools {
         }
         let tcc = ToolCallContext::new(self, request, context);
         self.tool_router.call(tcc).await
+    }
+
+    /// The route's tools; on the lookup route only those of the caller.
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, McpError> {
+        let mut tools = self.tool_router.list_all();
+        if self.route == Route::Lookup {
+            let own = crate::subagent::unprompted_podium_tools(self.on_job(self.caller(&context)));
+            tools.retain(|tool| own.contains(&tool.name.as_ref()));
+        }
+        Ok(ListToolsResult::with_all_items(tools))
     }
 
     fn get_info(&self) -> ServerInfo {

@@ -180,8 +180,9 @@ pub struct Job {
     pub(crate) dispatch: DispatchNotes,
 }
 
-/// What the dispatcher has to know about a job again after a restart, while
-/// the job has no agent yet (`orchestrator/dispatch.rs`).
+/// What the dispatcher has to know about a job again after a restart
+/// (`orchestrator/dispatch.rs`), and [`Self::office`] when its agent comes
+/// back.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub(crate) struct DispatchNotes {
@@ -193,6 +194,9 @@ pub(crate) struct DispatchNotes {
     pub allowed: bool,
     /// What its last question was about.
     pub asked: Option<Asked>,
+    /// The kind of agent a job without a project got, so it comes back with
+    /// the same rights.
+    pub office: Option<SubagentKind>,
 }
 
 impl DispatchNotes {

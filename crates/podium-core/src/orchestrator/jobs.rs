@@ -211,7 +211,9 @@ impl Orchestrator {
             Some(JobAgent {
                 process_id: Some(process),
                 ..
-            }) => self.deliver(process, from, text).await.map(|_| ()),
+            }) if !self.office_agent_ended(process) => {
+                self.deliver(process, from, text).await.map(|_| ())
+            }
             Some(_) => self.resume_job_agent(id).await,
             None => self.dispatch_reply(id, text).await,
         }

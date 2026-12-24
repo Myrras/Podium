@@ -14,6 +14,7 @@ use base64::Engine as _;
 use tokio::sync::watch;
 use uuid::Uuid;
 
+use super::office::{OnJob, WAITING_IN_LINE};
 use super::{Orchestrator, LOCK_POISONED};
 use crate::assistant::{requires_proposal_for, truncate, Attachment, AttachmentInfo};
 use crate::error::{CoreError, CoreResult};
@@ -435,11 +436,16 @@ impl Orchestrator {
             }
             Place::Office(kind) => {
                 let prompt = self.job_prompt(job, open, crate::platform::wsl());
-                let spawned = self.spawn_subagent(*kind, &prompt, name, None).await?;
+                let on = OnJob {
+                    job: id,
+                    session: None,
+                    color: None,
+                };
+                let spawned = self
+                    .start_subagent(*kind, &prompt, name, None, true, Some(on))
+                    .await?;
                 let status = match spawned.state {
-                    SubagentPhase::Queued => {
-                        "Waiting in line: it starts when another agent is done"
-                    }
+                    SubagentPhase::Queued => WAITING_IN_LINE,
                     _ => "",
                 };
                 (spawned.process_id, None, status)
@@ -467,12 +473,18 @@ impl Orchestrator {
             .edit(id, |job| {
                 job.summary.project = project;
                 job.summary.status_line = status.to_string();
+                job.dispatch.office = match place {
+                    Place::Office(kind) => Some(*kind),
+                    Place::Project(_) => None,
+                };
             })
             .and_then(|()| self.job_set_agent(id, agent));
         if linked.is_err() {
             // Nobody would know it, and trying again would start a second.
             let _ = self.user_stop_process(process).await;
         }
+        // It may have started before its job said that it waits.
+        self.hub().left_line(process);
         // Its project may have closed since.
         self.sync_job_projects();
         linked

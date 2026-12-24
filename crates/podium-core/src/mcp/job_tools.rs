@@ -5,9 +5,9 @@
 //! key in its MCP config ([`crate::mcp::CALLER_HEADER`]), so no agent can
 //! write to another agent's job.
 //!
-//! A `#[tool]` added to the impl below is on every route but the lookup one,
-//! which only serves its own allow-list. Hide it elsewhere through
-//! [`JOB_TOOLS`] in the constructors.
+//! A `#[tool]` added to the impl below is on every route. [`JOB_TOOLS`] hides
+//! it elsewhere (the constructors) and gives it to a lookup on a job, which
+//! may otherwise change nothing.
 
 use std::time::Duration;
 
@@ -23,7 +23,7 @@ use crate::ids::JobId;
 use crate::jobs::{JobOrigin, QuestionTo, MAX_OPTIONS};
 
 /// The names of the tools below.
-pub(super) const JOB_TOOLS: [&str; 3] = ["job_update", "job_ask", "job_done"];
+pub(crate) const JOB_TOOLS: [&str; 3] = ["job_update", "job_ask", "job_done"];
 
 /// How long `job_ask` holds its call for the answer. Claude Code moves a call
 /// to the background after 2 minutes, so stay well under that.
@@ -152,6 +152,12 @@ impl PodiumTools {
         self.orchestrator
             .job_finish(job, &p.result)
             .map_err(core_error)?;
+        if let Some(sub_agent) = self.caller(&context) {
+            self.orchestrator
+                .report_subagent_result(sub_agent, &p.result)
+                .await
+                .map_err(core_error)?;
+        }
         Ok(text_result("Saved as the result of your job.".to_string()))
     }
 }

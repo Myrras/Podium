@@ -71,6 +71,7 @@ impl From<CoreError> for IpcError {
             CoreError::QueuedMessageNotFound => "queueItemNotFound",
             CoreError::ResponseNotFound => "responseNotFound",
             CoreError::JobNotFound => "jobNotFound",
+            CoreError::SessionNotFound => "sessionNotFound",
             CoreError::NotAGitRepo => "notAGitRepo",
             CoreError::WorktreeNotFound => "worktreeNotFound",
             CoreError::WorktreeDirty => "worktreeDirty",
