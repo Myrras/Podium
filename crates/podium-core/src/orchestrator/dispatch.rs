@@ -338,8 +338,9 @@ impl Orchestrator {
 
     /// Have the router pick the rules when those for an agent at `root` do
     /// not all fit and none were picked: a job of a known project never went
-    /// past it. Only its rules count. `false` when the job must not start now.
-    async fn pick_rules(
+    /// past it. Only its rules count. `false` when the job must not start now;
+    /// for one with an agent to replace, only when Podium quits.
+    pub(super) async fn pick_rules(
         &self,
         id: JobId,
         root: Option<&str>,
@@ -360,6 +361,9 @@ impl Orchestrator {
             })?,
             // The agent starts with what fits.
             Some(Err(_)) => {}
+        }
+        if job.summary.agent.is_some() {
+            return self.job_set_status_line(id, "").map(|()| true);
         }
         // It may have been closed, or a colleague wrote, in the meantime.
         Ok(wants_agent(&self.jobs.get(id)?.summary))
@@ -477,6 +481,7 @@ impl Orchestrator {
             None => (job.summary.title.clone(), None),
         };
         let name = Some(name);
+        let made = made_worktree(job).cloned();
         let (process, project, status, left_out, worktree) = match place {
             Place::Project(wanted) => {
                 let project = open
@@ -498,7 +503,8 @@ impl Orchestrator {
                 // Held until the agent is listed: of two jobs at once, the
                 // second has to see the first.
                 let _placing = self.dispatcher.placing.lock().await;
-                let worktree = job.summary.origin == JobOrigin::You
+                let worktree = made.is_none()
+                    && job.summary.origin == JobOrigin::You
                     && self.needs_worktree(project_id, &project.root, wsl).await;
                 let process = self
                     .spawn_agent_inner(AgentSpawn {
@@ -571,6 +577,9 @@ impl Orchestrator {
         if linked.is_err() {
             // Nobody would know it, and trying again would start a second.
             let _ = self.user_stop_process(process).await;
+        }
+        if let Some(path) = made {
+            self.note_worktree(process, path);
         }
         // It may have started before its job said that it waits.
         self.hub().left_line(process);
@@ -755,14 +764,38 @@ impl Orchestrator {
             .collect();
         // As they are now: one switched off since routing no longer counts.
         let (rules, left_out) = self.job_rules(root, rules.as_deref());
-        let prompt = agent_prompt(job, &files, &rules, |text| {
+        let mut prompt = agent_prompt(job, &files, &rules, |text| {
             [START, GO_ON, TRY_AGAIN, NO_PROJECT]
                 .iter()
                 .any(|button| text.trim().eq_ignore_ascii_case(button))
                 || find(open, text).is_some()
         });
+        if let Some(path) = made_worktree(job) {
+            prompt.push_str(&worktree_note(wsl, path));
+        }
         (prompt, left_out)
     }
+}
+
+/// The worktree an earlier agent on `job` made, if it is still there. Not for
+/// a colleague's job: its agent is told nothing about worktrees.
+fn made_worktree(job: &Job) -> Option<&PathBuf> {
+    match &job.dispatch.worktree {
+        OwnWorktree::Made(path) if job.summary.origin == JobOrigin::You => {
+            Some(path).filter(|path| path.is_dir())
+        }
+        _ => None,
+    }
+}
+
+/// What an agent on backend `wsl` that takes over is told about it.
+fn worktree_note(wsl: Option<&crate::platform::WslBackend>, path: &Path) -> String {
+    let path = crate::platform::backend_path_in(wsl, path)
+        .unwrap_or_else(|_| path.to_string_lossy().into_owned());
+    format!(
+        "\n\nAn earlier agent on this job worked in the git worktree at {path}. When there is \
+         work to do, first look at what is there (git status, git log) and go on in that folder."
+    )
 }
 
 /// Whether the dispatcher still has to find `job` an agent.
@@ -890,6 +923,17 @@ fn describe(place: &Place) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_worktree_is_named_as_the_agent_sees_it() {
+        let wsl = crate::platform::WslBackend::for_tests("Ubuntu");
+        let path = Path::new(r"\\wsl.localhost\Ubuntu\home\ada\webshop\.podium\worktrees\footer");
+        let note = worktree_note(Some(&wsl), path);
+        assert!(
+            note.contains(" at /home/ada/webshop/.podium/worktrees/footer. "),
+            "{note}"
+        );
+    }
 
     fn colleague(trusted: bool) -> JobOrigin {
         JobOrigin::Colleague {

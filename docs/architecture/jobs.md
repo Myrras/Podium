@@ -385,7 +385,11 @@ One that comes back on its session is told about a worktree again only when it w
 told to make one and did not yet (`worktree` is `Due`); else its launch line leaves
 that out (`RestartCommands::resume_on_job`, also for a restart by hand).
 `create_worktree` makes it `Made`. A new agent goes through `spawn_job_agent`, so by
-the rules for any new one.
+the rules for any new one, with one exception: while the worktree of the one before
+it is still there, it is not told to make one but to look at what is in that folder
+and go on there (not on a colleague's job). When the rules never were picked and do
+not all fit, the router picks them first (`pick_rules`). The job stays locked during
+that call, so a message sent meanwhile, or opening its project, waits for it.
 
 Then it gets what is `unheard`, in order. Entries that are `withheld`
 ([Intake](#intake)) are skipped on every one of these ways. A job without an agent

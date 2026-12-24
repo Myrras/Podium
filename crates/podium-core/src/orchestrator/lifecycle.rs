@@ -232,7 +232,17 @@ impl Orchestrator {
         old: Option<ProcessInfo>,
     ) -> CoreResult<ProcessId> {
         let id = job.summary.id;
-        self.spawn_job_agent(job, place, &self.open_projects())
+        let root = job.summary.project.as_ref().map(|p| p.root.as_str());
+        if !self.pick_rules(id, root, &self.open_projects()).await? {
+            return Err(CoreError::ShuttingDown);
+        }
+        // The router may have taken a while: the user can have started the old
+        // one by hand, or written more.
+        let back = old.as_ref().and_then(|old| self.process_info(old.id));
+        if let Some(back) = back.filter(|p| matches!(p.status, ProcessStatus::Running { .. })) {
+            return Ok(back.id);
+        }
+        self.spawn_job_agent(&self.jobs.get(id)?, place, &self.open_projects())
             .await?;
         if let Some(old) = old {
             let _ = self.remove_process_row(old.id);
@@ -1133,15 +1143,60 @@ mod tests {
         rig.restart().await;
         let (process, _) = rig.running(id).await;
         rig.told(process, &resumed).await;
-        assert_eq!(rig.job(id).dispatch.worktree, OwnWorktree::Made(made));
+        assert_eq!(
+            rig.job(id).dispatch.worktree,
+            OwnWorktree::Made(made.clone())
+        );
 
-        // Its session is gone: the next one goes by the rule for a new one.
+        // Its session is gone: the next one goes on in that worktree.
+        std::fs::create_dir_all(&made).unwrap();
         rig.stop(id, process).await;
         rig.cli.stored.store(false, Ordering::SeqCst);
         rig.orch.job_send(id, "delta").await.unwrap();
         let (process, _) = rig.running(id).await;
+        rig.told(process, &format!("<--session-id {process}>"))
+            .await;
+        let note = format!("worked in the git worktree at {}. ", made.display());
+        let prompt = rig.cli.prompts.lock().unwrap().last().unwrap().clone();
+        assert!(prompt.contains(&note), "{prompt}");
+        let kept = OwnWorktree::Made(made.clone());
+        assert_eq!(rig.job(id).dispatch.worktree, kept);
+        assert_eq!(rig.orch.worktree_of(process), Some(made.clone()));
+
+        // That is gone too: the rule for any new agent.
+        std::fs::remove_dir_all(&made).unwrap();
+        rig.stop(id, process).await;
+        rig.orch.job_send(id, "epsilon").await.unwrap();
+        let (process, _) = rig.running(id).await;
         rig.told(process, &format!("<--session-id {process} worktree>"))
             .await;
+        let prompt = rig.cli.prompts.lock().unwrap().last().unwrap().clone();
+        assert!(!prompt.contains("the git worktree at"), "{prompt}");
+        assert_eq!(rig.job(id).dispatch.worktree, OwnWorktree::Due);
+        rig.orch.shutdown().await;
+    }
+
+    #[tokio::test]
+    #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
+    async fn a_colleague_s_job_says_nothing_about_a_worktree() {
+        let rig = Rig::new().await;
+        let (id, process) = rig.working().await;
+        let made = rig.dir.path().join("webshop/.podium/worktrees/footer");
+        std::fs::create_dir_all(&made).unwrap();
+        rig.orch.note_worktree(process, made);
+        rig.stop(id, process).await;
+        rig.cli.stored.store(false, Ordering::SeqCst);
+        rig.orch.job_send(id, "alpha").await.unwrap();
+        let (process, _) = rig.running(id).await;
+        rig.told(process, &format!("<--session-id {process}>"))
+            .await;
+        let prompts = rig.cli.prompts.lock().unwrap().clone();
+        assert_eq!(prompts.len(), 2);
+        assert!(
+            !prompts[1].contains("the git worktree at"),
+            "{}",
+            prompts[1]
+        );
         rig.orch.shutdown().await;
     }
 }

@@ -269,6 +269,12 @@ impl Orchestrator {
             .insert(process, path);
     }
 
+    #[cfg(test)]
+    pub(super) fn worktree_of(&self, process: ProcessId) -> Option<PathBuf> {
+        let neighbours = self.neighbours.lock().expect(LOCK_POISONED);
+        neighbours.worktrees.get(&process).cloned()
+    }
+
     /// See [`may_see_others`].
     pub(crate) fn job_may_see_others(&self, id: JobId) -> bool {
         self.jobs
