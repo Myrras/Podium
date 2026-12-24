@@ -5,7 +5,9 @@ import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { MOTION, usePresence } from "../lib/motion";
+import { returnFocus } from "../lib/useKeepFocus";
 import { CloseIcon } from "./icons";
+import { blurWithin } from "./Popover";
 import styles from "./Modal.module.css";
 
 interface ModalProps {
@@ -47,7 +49,12 @@ export function Modal({
   // unstable `onClose` (a fresh closure each render of the parent) can't re-fire
   // this and steal focus from an input mid-typing.
   useEffect(() => {
-    if (open) cardRef.current?.focus({ preventScroll: true });
+    if (!open) return;
+    const opener = document.activeElement;
+    cardRef.current?.focus({ preventScroll: true });
+    // Read at close: a dialog that opens later has no card yet here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => returnFocus(opener, cardRef.current);
   }, [open]);
 
   if (!mounted) return null;
@@ -59,8 +66,14 @@ export function Modal({
       className={styles.overlay}
       data-state={state}
       role="presentation"
+      data-popover-keep
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target !== e.currentTarget) return;
+        // The press would move focus to <body> after the opener got it back;
+        // blur by hand, so a field still commits.
+        e.preventDefault();
+        blurWithin(cardRef.current);
+        onClose();
       }}
     >
       <div

@@ -6,6 +6,7 @@ import {
   applyFontSizeToTerminals,
   applyThemeToTerminals,
   disposeTerminal,
+  focusTerminal,
   hasTerminal,
   proposeGrid,
   readViewportText,
@@ -139,5 +140,19 @@ describe("a terminal never opened in the DOM", () => {
     expect(readViewportText(id)).toContain("Continue? [y/N]");
     disposeTerminal(id);
     expect(hasTerminal(id)).toBe(false);
+  });
+});
+
+describe("focusTerminal", () => {
+  it("focuses a mounted terminal only", () => {
+    const options = { fontSize: 12, fontFamily: "monospace", theme: {} };
+    const terminal = acquireTerminal("focus-me" as ProcessId, options);
+    const focus = vi.spyOn(terminal, "focus");
+    focusTerminal("focus-me" as ProcessId); // never opened
+    focusTerminal("unknown" as ProcessId);
+    expect(focus).not.toHaveBeenCalled();
+    Object.defineProperty(terminal, "element", { value: document.body });
+    focusTerminal("focus-me" as ProcessId);
+    expect(focus).toHaveBeenCalledTimes(1);
   });
 });

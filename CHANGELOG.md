@@ -19,6 +19,7 @@ when it merges.
 ### Fixed
 
 - Agents whose Claude Code uses another config folder (`CLAUDE_CONFIG_DIR`, e.g. `~/.claude-personal`) are resumed after a restart again.
+- Closing a dialog gives the keyboard focus back to where it was.
 
 ## [3.6.1] - 2026-12-23
 

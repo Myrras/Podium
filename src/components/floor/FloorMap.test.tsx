@@ -29,14 +29,19 @@ const jumpTo = vi.fn();
 vi.mock("../../lib/floor/camera", () => ({
   jumpTo: (t: string) => jumpTo(t),
 }));
-vi.mock("./Room", () => ({
-  Room: ({ room }: { room: RoomModel }) => (
-    <div data-testid="room">
-      {room.project.name}
-      <button>Desk</button>
-    </div>
-  ),
-}));
+vi.mock("./Room", async () => {
+  const { createPortal } = await import("react-dom");
+  return {
+    Room: ({ room }: { room: RoomModel }) => (
+      <div data-testid="room">
+        {room.project.name}
+        <button>Desk</button>
+        {/* Stands in for a right-click menu's text. */}
+        {createPortal(<p>Menu of {room.project.name}</p>, document.body)}
+      </div>
+    ),
+  };
+});
 
 import { useFloorStore } from "../../state/floorStore";
 import { useLayoutStore } from "../../state/layoutStore";
@@ -118,6 +123,21 @@ describe("FloorMap", () => {
     // Lines count as 16 px each.
     expect(zoom(1, WheelEvent.DOM_DELTA_LINE)).toBeCloseTo(Math.exp(-0.16));
     expect(zoom(-3, WheelEvent.DOM_DELTA_LINE)).toBeCloseTo(Math.exp(0.2));
+  });
+
+  it("does not pan from a portalled menu, whose events bubble here", () => {
+    render(<FloorMap />);
+    fireEvent.pointerDown(screen.getByText("Menu of Alpha"), {
+      clientX: 0,
+      clientY: 0,
+      button: 0,
+    });
+    fireEvent.pointerMove(screen.getByText("Menu of Alpha"), {
+      clientX: 30,
+      clientY: 30,
+      buttons: 1,
+    });
+    expect(useFloorStore.getState().camera).toEqual({ x: 0, y: 0, z: 1 });
   });
 
   it("pans past a 4 px threshold and not from a button", () => {

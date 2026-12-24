@@ -14,6 +14,7 @@ import { createPortal } from "react-dom";
 
 import type { Rect, Size } from "../lib/floor/types";
 import { MOTION } from "../lib/motion";
+import { useKeepFocus } from "../lib/useKeepFocus";
 import { useSavedSize } from "../lib/useSavedSize";
 import { clampToViewport, type Follow, MARGIN } from "../lib/viewport";
 import { CaretIcon, CloseIcon } from "./icons";
@@ -118,10 +119,12 @@ export function Popover({
     },
     [sized],
   );
+  const [surfaceRef, release] = useKeepFocus(setRef);
   const [header, setHeader] = useState<HTMLElement | null>(null);
   const [footer, setFooter] = useState<HTMLElement | null>(null);
   // Every close blurs a focused field first, so its own onBlur commit runs.
   const close = () => {
+    release();
     blurWithin(ref.current);
     onClose();
   };
@@ -150,8 +153,10 @@ export function Popover({
     const keyOf = (r: DOMRect) =>
       `${r.x},${r.y},${r.width},${r.height},${el.offsetWidth},${el.offsetHeight},${window.innerWidth},${window.innerHeight}`;
     const place = () => {
-      // Its fixture unmounted (e.g. the last service removed): close, do not jump to 0,0.
-      if (!anchor.isConnected) return closeRef.current();
+      // Its fixture unmounted (e.g. the last service removed) or is hidden
+      // (nameplate buttons when zoomed far out): close, do not jump to 0,0.
+      if (!anchor.isConnected || anchor.checkVisibility?.() === false)
+        return closeRef.current();
       const r = anchor.getBoundingClientRect();
       const key = keyOf(r);
       if (key === last) return;
@@ -224,7 +229,7 @@ export function Popover({
     const onDown = (e: MouseEvent) => {
       const t = e.target as Element;
       // Modals opened from inside a popover are portalled to body;
-      // [data-popover-keep] marks map pan/zoom surfaces.
+      // [data-popover-keep] marks map pan/zoom surfaces and a Modal's backdrop.
       if (
         ref.current?.contains(t) ||
         anchor?.contains(t) ||
@@ -241,7 +246,7 @@ export function Popover({
 
   return createPortal(
     <div
-      ref={setRef}
+      ref={surfaceRef}
       className={styles.popover}
       role="group"
       tabIndex={-1}

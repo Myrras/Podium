@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { followCamera } from "../lib/floor/follow";
 import { useFloorStore } from "../state/floorStore";
+import { Modal } from "./Modal";
 import { Popover, PopoverSlot, placePopover } from "./Popover";
 
 const vp = { w: 1000, h: 800 };
@@ -140,6 +141,62 @@ describe("Popover", () => {
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.mouseDown(document.body);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes focus back when its focused child is removed, so Esc still works", async () => {
+    const anchor = document.createElement("button");
+    document.body.append(anchor);
+    const view = (row: boolean, sizeKey?: string) => (
+      <Popover anchor={anchor} title="t" onClose={() => {}} sizeKey={sizeKey}>
+        {row ? <button>row</button> : "detail"}
+      </Popover>
+    );
+    const { rerender } = render(view(true));
+    screen.getByText("row").focus();
+    // Opening an item removes the row and changes the sizeKey in one commit.
+    await act(async () => rerender(view(false, "sample")));
+    expect(screen.getByRole("group")).toHaveFocus();
+  });
+
+  it("does not take focus back after a close blurred a field", async () => {
+    const anchor = document.createElement("button");
+    document.body.append(anchor);
+    function Field() {
+      const [saved, setSaved] = useState(false);
+      return saved ? (
+        <span>saved</span>
+      ) : (
+        <input aria-label="field" onBlur={() => setSaved(true)} />
+      );
+    }
+    // onClose keeps it mounted: the commit's DOM change is seen before the unmount.
+    render(
+      <Popover anchor={anchor} title="t" onClose={() => {}}>
+        <Field />
+      </Popover>,
+    );
+    screen.getByLabelText("field").focus();
+    await act(async () => void fireEvent.mouseDown(document.body));
+    expect(screen.getByText("saved")).toBeInTheDocument();
+    expect(document.body).toHaveFocus();
+  });
+
+  it("stays open on a press on a Modal's backdrop", () => {
+    const anchor = document.createElement("button");
+    document.body.append(anchor);
+    const onClose = vi.fn();
+    render(
+      <>
+        <Popover anchor={anchor} title="t" onClose={onClose}>
+          x
+        </Popover>
+        <Modal open title="Over it" onClose={() => {}}>
+          body
+        </Modal>
+      </>,
+    );
+    fireEvent.mouseDown(screen.getByRole("presentation"));
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("shows a back button when onBack is given", () => {
@@ -358,6 +415,30 @@ describe("Popover placement", () => {
     fireEvent(window, new Event("resize"));
     expect(left()).toBe("270px");
     expect(raf).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes when its anchor gets hidden (a nameplate button, zoomed far out)", () => {
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "performance"] });
+    const anchor = document.createElement("button");
+    document.body.append(anchor);
+    let visible = true;
+    anchor.checkVisibility = () => visible;
+    const onClose = vi.fn();
+    render(
+      <Popover
+        anchor={anchor}
+        title="t"
+        onClose={onClose}
+        follow={followCamera}
+      >
+        x
+      </Popover>,
+    );
+    expect(onClose).not.toHaveBeenCalled();
+    visible = false;
+    act(() => useFloorStore.getState().setCamera({ x: 0, y: 0, z: 0.3 }));
+    vi.advanceTimersByTime(20);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("ignores the camera without a follow", () => {

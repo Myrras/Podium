@@ -1,5 +1,5 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 
 import { Modal } from "./Modal";
 
@@ -15,5 +15,62 @@ describe("Modal", () => {
     const dialog = screen.getByRole("dialog", { name: "Hello" });
     expect(container.contains(dialog)).toBe(false);
     expect(document.body.contains(dialog)).toBe(true);
+  });
+
+  /** A focused opener, then a dialog that opens over it (as Settings does). */
+  function opened(onClose = () => {}) {
+    const opener = document.createElement("button");
+    const other = document.createElement("input");
+    document.body.append(opener, other);
+    const view = (open: boolean) => (
+      <Modal open={open} title="Hello" onClose={onClose}>
+        <input aria-label="field" />
+      </Modal>
+    );
+    const { rerender, unmount } = render(view(false));
+    opener.focus();
+    rerender(view(true));
+    return { opener, other, unmount, close: () => rerender(view(false)) };
+  }
+
+  it("gives focus back to the opener when it closes", () => {
+    const { opener, close } = opened();
+    screen.getByLabelText("field").focus();
+    close();
+    expect(opener).toHaveFocus();
+  });
+
+  it("gives focus back when it is unmounted while open", () => {
+    const opener = document.createElement("button");
+    document.body.append(opener);
+    opener.focus();
+    const { unmount } = render(
+      <Modal open title="Hello" onClose={() => {}}>
+        body
+      </Modal>,
+    );
+    expect(screen.getByRole("dialog")).toHaveFocus();
+    unmount();
+    expect(opener).toHaveFocus();
+  });
+
+  it("leaves focus with what the close focused", () => {
+    const { other, close } = opened();
+    screen.getByLabelText("field").focus();
+    other.focus();
+    close();
+    expect(other).toHaveFocus();
+  });
+
+  it("blurs a field on a backdrop press and keeps the press from moving focus", () => {
+    const onClose = vi.fn();
+    opened(onClose);
+    const field = screen.getByLabelText("field");
+    field.focus();
+    const blur = vi.fn();
+    field.addEventListener("blur", blur);
+    expect(fireEvent.mouseDown(screen.getByRole("presentation"))).toBe(false);
+    expect(blur).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

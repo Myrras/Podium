@@ -29,6 +29,12 @@ vi.mock("../TerminalPane", async () => {
   }
 });
 
+const focusTerminal = vi.fn();
+vi.mock("../../lib/terminalRegistry", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../lib/terminalRegistry")>()),
+  focusTerminal: (id: string) => focusTerminal(id),
+}));
+
 import { invoke } from "@tauri-apps/api/core";
 
 import type {
@@ -335,6 +341,26 @@ describe("FloorTerminalModal", () => {
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(stopProcess).not.toHaveBeenCalled();
     expect(useFloorStore.getState().terminalId).toBe("a1");
+  });
+
+  it("gives the terminal the keyboard back after the question", () => {
+    render(<FloorTerminalModal />);
+    open("a1");
+    fireEvent.click(screen.getByRole("button", { name: "Stop Fix login" }));
+    expect(focusTerminal).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(focusTerminal).toHaveBeenCalledWith("a1");
+  });
+
+  it("takes focus back when its focused element is removed", async () => {
+    render(<FloorTerminalModal />);
+    open("a1");
+    const card = screen.getByRole("dialog");
+    const gone = document.createElement("button");
+    card.append(gone);
+    gone.focus();
+    await act(async () => gone.remove());
+    expect(card).toHaveFocus();
   });
 
   it("keeps Tab inside the confirm", () => {

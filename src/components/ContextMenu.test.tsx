@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import { act } from "react";
+import { act, useState } from "react";
 
 import { followCamera } from "../lib/floor/follow";
 import { useFloorStore } from "../state/floorStore";
@@ -160,5 +160,55 @@ describe("ContextMenu confirm", () => {
     fireEvent.click(screen.getByText("Stop now"));
     expect(onSelect).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("ContextMenu focus", () => {
+  function openFrom() {
+    const opener = document.createElement("button");
+    document.body.append(opener);
+    opener.focus();
+    function Host() {
+      const [open, setOpen] = useState(true);
+      return open ? (
+        <ContextMenu
+          x={10}
+          y={10}
+          items={[{ label: "A", onSelect: () => {} }]}
+          onClose={() => setOpen(false)}
+        />
+      ) : null;
+    }
+    render(<Host />);
+    return opener;
+  }
+
+  it("gives focus back to where it was on close", () => {
+    const opener = openFrom();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(opener).toHaveFocus();
+  });
+
+  it("leaves focus that already moved elsewhere", () => {
+    const field = document.createElement("input");
+    document.body.append(field);
+    openFrom();
+    field.focus();
+    const blur = vi.fn();
+    field.addEventListener("blur", blur);
+    fireEvent(window, new Event("resize"));
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(field).toHaveFocus();
+    // A blur would commit an inline edit.
+    expect(blur).not.toHaveBeenCalled();
+  });
+
+  // WebKit focuses no button on click: the press on an item drops focus on <body>.
+  it("gives focus back after a click that left it on <body>", () => {
+    const opener = openFrom();
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.click(screen.getByText("A"));
+    expect(opener).toHaveFocus();
   });
 });

@@ -74,6 +74,17 @@ describe("FloorBoardModal", () => {
     expect(useLayoutStore.getState().openBoard).toBeNull();
   });
 
+  it("takes focus back when its focused element is removed", async () => {
+    render(<FloorBoardModal />);
+    open();
+    const card = screen.getByRole("dialog");
+    const gone = document.createElement("button");
+    card.append(gone);
+    gone.focus();
+    await act(async () => gone.remove());
+    expect(card).toHaveFocus();
+  });
+
   it("leaves the keys of a modal portalled out of the board alone", () => {
     render(<FloorBoardModal />);
     open();

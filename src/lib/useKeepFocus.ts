@@ -1,0 +1,62 @@
+/** Keeps the keyboard on a surface (popover, modal card) and hands it back to an opener. */
+
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+
+type Ref = (el: HTMLDivElement | null) => void | (() => void);
+
+/**
+ * A ref for a `tabIndex={-1}` surface that takes the focus back when its focused
+ * element is removed: WebKit drops it on <body> without a blur, and the
+ * surface's key handlers go dead. `also` is the element's other callback ref.
+ * Call `release` before a close blurs a field, so the surface does not refocus.
+ */
+export function useKeepFocus(also?: Ref) {
+  // State, not set up in the ref: `also` may change in the commit that removes the focused element.
+  const [surface, setSurface] = useState<HTMLDivElement | null>(null);
+  const inside = useRef(false);
+  const ref = useCallback(
+    (el: HTMLDivElement | null) => {
+      const off = also?.(el);
+      setSurface(el);
+      return () => {
+        off?.();
+        setSurface(null);
+      };
+    },
+    [also],
+  );
+  useLayoutEffect(() => {
+    if (!surface) return;
+    inside.current = surface.contains(document.activeElement);
+    const onFocusIn = (e: FocusEvent) => {
+      inside.current = surface.contains(e.target as Node);
+    };
+    const observer = new MutationObserver(() => {
+      if (inside.current && document.activeElement === document.body)
+        surface.focus({ preventScroll: true });
+    });
+    document.addEventListener("focusin", onFocusIn);
+    observer.observe(surface, { childList: true, subtree: true });
+    return () => {
+      document.removeEventListener("focusin", onFocusIn);
+      observer.disconnect();
+    };
+  }, [surface]);
+  const release = useCallback(() => {
+    inside.current = false;
+  }, []);
+  return [ref, release] as const;
+}
+
+/**
+ * On close: focus back to `opener`, but only when it is on <body> or still in
+ * the closing `surface`, so whatever the close opened keeps it.
+ */
+export function returnFocus(
+  opener: Element | null,
+  surface: Element | null,
+): void {
+  const at = document.activeElement;
+  if (at === document.body || surface?.contains(at))
+    (opener as HTMLElement | null)?.focus?.({ preventScroll: true });
+}

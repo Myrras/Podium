@@ -114,7 +114,10 @@ export function FloorMap() {
   }, [hasViewport, rooms.length]);
 
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || (e.target as Element).closest(NO_PAN)) return;
+    const target = e.target as Element;
+    // A portalled right-click menu bubbles here through React, not the DOM.
+    if (!e.currentTarget.contains(target)) return;
+    if (e.button !== 0 || target.closest(NO_PAN)) return;
     pan.current = {
       id: e.pointerId,
       x: e.clientX,

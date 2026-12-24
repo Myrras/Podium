@@ -110,13 +110,17 @@ buttons, so `FloorMap` never starts a pan on them.
 - Pan starts from a pointerdown whose target is outside
   `button, [role="button"], a, input, textarea, select, [data-no-pan]`, after
   4 px. Every clickable thing on the map is a `<button>` or has `data-no-pan`.
+  A pointerdown from a portalled `ContextMenu` (outside the map in the DOM,
+  inside it for React) is ignored.
 - A room moves by dragging its nameplate (snapped to the grid, a colliding
   spot is dropped) or with the arrow keys on it. A drag start (past the click
   slop) closes the open popover. A cancelled drag
   (`pointercancel`) snaps back and saves nothing.
 - Popovers anchor on `data-fixture="<projectId>:<todos|scratchpads|commands|services|menu>"`;
   `FloorPopovers` looks it up on each render and closes when it is gone, so
-  fixtures stay mounted while open. One popover at a time. `Popover` places
+  fixtures stay mounted while open. `Popover` also closes when its anchor is
+  hidden (`checkVisibility`: the nameplate buttons below z 0.4). One popover at
+  a time. `Popover` places
   itself on open, on window resize, through a `ResizeObserver` on anchor and
   popover, and one frame after each move of its optional `follow`
   subscription; an animated move is followed with rAF for `MOTION.slow`
@@ -179,7 +183,15 @@ covered.
   while a popover or the terminal modal is open.
 - A popover closes on Esc only while focus is inside it (it takes focus on open
   and gives it back to the anchor on Esc and ×, unless `onClose` focused
-  something else; an outside mousedown leaves focus to the click).
+  something else; an outside mousedown leaves focus to the click). A `Modal`'s
+  backdrop is `data-popover-keep`, so cancelling a modal keeps the popover.
+- Key handlers sit on the surface, so focus must not end up on `<body>`.
+  WebKit drops it there without a blur when the focused element is removed:
+  `useKeepFocus` (popover, board card, terminal card) then focuses the surface
+  again. A close calls its `release` before blurring a field. `ContextMenu` and
+  `Modal` give focus back to where it was (`returnFocus`), only if it is still
+  inside them or on `<body>`. The Git board's search field clears on Esc; empty,
+  it blurs and lets Esc through, so the next handler closes the board.
 - The board's card ignores keys bubbled from a modal portalled out of it.
 - Close blurs first: `Popover` (Esc, ×, outside mousedown, a vanished anchor)
   and `FloorTerminalModal` (× and the overlay) blur a focused element inside
@@ -191,8 +203,10 @@ covered.
 - `FloorTerminalModal` is a portal overlay, not `Modal`: Esc must reach the
   terminal (Claude Code uses it) and the card must not scale (xterm mouse
   mapping). It closes with its button or a mousedown on the overlay. Esc in the
-  rename field only cancels the edit. Tab is trapped in the card; a focused
-  xterm sends Tab and Esc to the PTY.
+  rename field only cancels the edit. Enter or Esc there, and the end of the
+  Stop/Close question, focus the terminal again (`focusTerminal`); a rename
+  that ends by a click elsewhere does not. Tab is trapped in the card; a
+  focused xterm sends Tab and Esc to the PTY.
 - The modal has one header bar: `TerminalPane`'s, filled through its optional
   `leading`, `trailing`, `onRename` (agents and terminals only) and `hideActions`
   props (the modal draws no bar of its own). Stop is an icon at the far left.
