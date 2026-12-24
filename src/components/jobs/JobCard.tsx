@@ -1,0 +1,69 @@
+/** One job in a list. The whole card opens it; an open question is answered here. */
+
+import type { JobSummary } from "../../ipc/jobs";
+import { formatRelativeTime } from "../../lib/dateFormat";
+import type { DeskState } from "../../lib/floor/types";
+import { Bot } from "../floor/Bot";
+import { JobQuestion, QuestionAnnouncer } from "./JobQuestion";
+import { JobStatePill } from "./JobStatePill";
+import styles from "./JobCard.module.css";
+
+const POSE: Record<JobSummary["state"], DeskState> = {
+  starting: "working",
+  working: "working",
+  needsYou: "needs",
+  ready: "idle",
+  done: "idle",
+};
+
+export function JobCard({
+  job,
+  onOpen,
+}: {
+  job: JobSummary;
+  onOpen: (id: string) => void;
+}) {
+  const meta = [
+    job.origin.type === "colleague" && `For ${job.origin.name}`,
+    job.project?.name,
+    job.agent?.name,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <article className={styles.card} data-state={job.state}>
+      <Bot
+        color={job.agent?.color ?? null}
+        state={POSE[job.state]}
+        seed={job.agent?.processId ?? job.id}
+        size={32}
+      />
+      <div className={styles.body}>
+        <h3 className={styles.heading}>
+          <button
+            type="button"
+            className={styles.title}
+            title={job.title}
+            onClick={() => onOpen(job.id)}
+          >
+            {job.title}
+          </button>
+        </h3>
+        <div className={styles.line}>
+          <JobStatePill job={job} />
+          <time className={styles.time} dateTime={job.updatedAt}>
+            {formatRelativeTime(job.updatedAt, new Date(), { compact: true })}
+          </time>
+        </div>
+        {meta && <div className={styles.meta}>{meta}</div>}
+        {job.statusLine && <p className={styles.status}>{job.statusLine}</p>}
+      </div>
+      {job.question?.to === "you" && (
+        <div className={styles.ask}>
+          <JobQuestion job={job} />
+        </div>
+      )}
+      <QuestionAnnouncer job={job} />
+    </article>
+  );
+}

@@ -146,3 +146,30 @@ describe("focus", () => {
     expect(useFloorStore.getState().focused).toEqual(["a", "b"]);
   });
 });
+
+describe("jobs on the floor", () => {
+  it("openJob closes the terminal and the popovers", () => {
+    const s = useFloorStore.getState();
+    s.openTerminal("proc-1");
+    s.openPopover(popover);
+    s.openJob("job-1");
+    expect(useFloorStore.getState()).toMatchObject({
+      jobId: "job-1",
+      terminalId: null,
+      popover: null,
+      deskPopover: null,
+    });
+    s.closeJob();
+    expect(useFloorStore.getState().jobId).toBeNull();
+  });
+
+  it("openTerminal closes the job", () => {
+    const s = useFloorStore.getState();
+    s.openJob("job-1");
+    s.openTerminal("proc-1");
+    expect(useFloorStore.getState()).toMatchObject({
+      jobId: null,
+      terminalId: "proc-1",
+    });
+  });
+});

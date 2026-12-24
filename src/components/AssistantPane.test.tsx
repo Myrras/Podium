@@ -54,7 +54,7 @@ import {
 } from "../ipc/commands";
 import { useAssistantStore } from "../state/assistantStore";
 import { useLayoutStore } from "../state/layoutStore";
-import { AssistantPane } from "./AssistantPane";
+import { AssistantPane, usePaneView } from "./AssistantPane";
 import styles from "./AssistantChat.module.css";
 
 describe("AssistantPane", () => {
@@ -89,6 +89,8 @@ describe("AssistantPane", () => {
     vi.mocked(assistantResponsesList).mockResolvedValue([]);
     vi.mocked(openFileDialog).mockReset();
     vi.mocked(openFileDialog).mockResolvedValue(null);
+    // These are about the conversation, one switch away from the job list.
+    usePaneView.setState({ chat: true });
     useAssistantStore.setState({
       messages: [],
       composer: "",

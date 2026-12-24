@@ -64,6 +64,7 @@
 }
 
 .settingsBtn {
+  position: relative;
   width: 44px;
   height: 100%;
   padding: 0;
@@ -218,4 +219,19 @@
 :global(:root[data-theme^="glass"]) .work:has([data-fullscreen]) {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
+}
+
+/* Jobs waiting for the user, on the assistant's button. */
+.badge {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  min-width: 14px;
+  padding: 0 3px;
+  border-radius: 7px;
+  background: var(--warning);
+  color: var(--canvas);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 14px;
 }

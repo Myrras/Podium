@@ -17,6 +17,7 @@ const backend = vi.hoisted(() => ({ networkingMode: null as string | null }));
 // What `assistant_subagents_list` answers.
 const assistant = vi.hoisted(() => ({
   subagents: [] as unknown[],
+  jobs: [] as unknown[],
   setResult: true,
 }));
 
@@ -32,11 +33,13 @@ const invoke = vi.hoisted(() =>
           ? backend.networkingMode
           : cmd === "assistant_subagents_list"
             ? assistant.subagents
-            : cmd === "assistant_enabled_get"
-              ? true
-              : cmd === "assistant_enabled_set"
-                ? assistant.setResult
-                : [],
+            : cmd === "jobs_list"
+              ? assistant.jobs
+              : cmd === "assistant_enabled_get"
+                ? true
+                : cmd === "assistant_enabled_set"
+                  ? assistant.setResult
+                  : [],
     ),
   ),
 );
@@ -75,6 +78,8 @@ import { useFloorStore } from "./state/floorStore";
 import { useLayoutStore } from "./state/layoutStore";
 import { useToastStore } from "./state/toastStore";
 import App from "./App";
+import { usePaneView } from "./components/AssistantPane";
+import { asking, job } from "./components/jobs/testJobs";
 
 beforeEach(() => {
   platform.mac = false;
@@ -82,6 +87,7 @@ beforeEach(() => {
   backend.networkingMode = null;
   assistant.subagents = [];
   assistant.setResult = true;
+  assistant.jobs = [];
   useAssistantStore.setState({ subagents: [], enabled: true });
   useLayoutStore.setState({ openSubagent: null, mode: null, openBoard: null });
   invoke.mockClear();
@@ -159,7 +165,23 @@ describe("App", () => {
     expect(screen.queryByLabelText("Personal assistant")).toBeNull();
   });
 
+  it("counts the jobs that need you on the assistant button", async () => {
+    assistant.jobs = [
+      asking(),
+      job({ id: "job-2", state: "ready" }),
+      job({ id: "job-3" }),
+    ];
+    render(<App />);
+
+    expect(
+      await screen.findByRole("button", {
+        name: "Assistant, 2 jobs need you",
+      }),
+    ).toHaveTextContent("2");
+  });
+
   it("turns the assistant off and on from the title bar", async () => {
+    usePaneView.setState({ chat: true });
     useLayoutStore.setState({ assistantOpen: true });
     const user = userEvent.setup();
     render(<App />);

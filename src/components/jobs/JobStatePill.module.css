@@ -1,0 +1,29 @@
+.pill {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 var(--sp-2);
+  border-radius: 999px;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: 18px;
+  background: var(--surface-2);
+  color: var(--text-muted);
+}
+
+.pill[data-state="working"] {
+  background: var(--work-bg);
+  color: var(--work-fg);
+}
+
+.pill[data-state="needsYou"] {
+  background: var(--needs-bg);
+  color: var(--needs-fg);
+}
+
+.pill[data-state="ready"] {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--text);
+}

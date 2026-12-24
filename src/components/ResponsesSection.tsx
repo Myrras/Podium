@@ -64,8 +64,15 @@ function placeDrafts(
   return placed;
 }
 
-export function ResponsesSection() {
-  const responses = useAssistantStore((s) => s.responses);
+export function ResponsesSection({
+  hideKeys,
+}: {
+  /** Items the host already shows some other way. */
+  hideKeys?: Set<string>;
+}) {
+  const responses = useAssistantStore((s) => s.responses).filter(
+    (r) => !hideKeys?.has(r.key),
+  );
   const [open, setOpen] = useState(true);
   const [parkedOpen, setParkedOpen] = useState(false);
   const [drafts, setDrafts] = useState<Draft[]>([]);

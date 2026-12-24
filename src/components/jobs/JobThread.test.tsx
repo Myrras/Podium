@@ -1,0 +1,220 @@
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+  Channel: class {},
+}));
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
+vi.mock("../TerminalView", () => ({
+  TerminalView: () => <div data-testid="terminal-view" />,
+}));
+
+vi.mock("../../lib/terminalRegistry", () => ({ focusTerminal: vi.fn() }));
+
+import { invoke } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
+
+import type { JobSummary, ThreadEntry } from "../../ipc/jobs";
+import { useJobStore } from "../../state/jobStore";
+import { useProcessStore } from "../../state/processStore";
+import { JobThread } from "./JobThread";
+import { asking, colleague, entry, job } from "./testJobs";
+
+const initial = useJobStore.getState();
+const initialProcesses = useProcessStore.getState();
+let thread: ThreadEntry[];
+let refuse: boolean;
+
+function seed(over: Partial<JobSummary> = {}) {
+  const j = job(over);
+  useJobStore.setState({ jobs: { [j.id]: j }, order: [j.id] });
+  return j;
+}
+
+const calls = (command: string) =>
+  vi.mocked(invoke).mock.calls.filter(([c]) => c === command);
+
+async function open(props: Partial<Parameters<typeof JobThread>[0]> = {}) {
+  const view = render(<JobThread id="job-1" {...props} />);
+  await act(async () => {});
+  return view;
+}
+
+const input = () =>
+  screen.getByRole("textbox", { name: "Message in this thread" });
+
+describe("JobThread", () => {
+  beforeEach(() => {
+    useJobStore.setState(initial, true);
+    useProcessStore.setState(initialProcesses, true);
+    thread = [];
+    refuse = false;
+    vi.mocked(invoke).mockImplementation((command) => {
+      if (command === "job_get") return Promise.resolve({ ...job(), thread });
+      if (refuse) return Promise.reject({ kind: "x", message: "no" });
+      return Promise.resolve(null);
+    });
+    vi.mocked(invoke).mockClear();
+  });
+
+  it("names each sender and opens links outside the webview", async () => {
+    seed({ origin: colleague });
+    thread = [
+      entry("1", "you", "Please look"),
+      entry("2", "colleague", "[the page](https://example.com) <b>raw</b>"),
+      entry("3", "agent", "On it"),
+      entry("4", "podium", "Restarted"),
+    ];
+    const { container } = await open();
+    for (const name of ["You", "Sanne", "Ada", "Podium"])
+      expect(screen.getByText(name)).toBeInTheDocument();
+    expect(screen.getByText("Asked by Sanne · Slack")).toBeInTheDocument();
+    expect(container.querySelector("b")).toBeNull();
+    await userEvent.click(screen.getByRole("link", { name: "the page" }));
+    expect(openUrl).toHaveBeenCalledWith("https://example.com");
+  });
+
+  it("shows the open question once, at the end", async () => {
+    const j = asking();
+    seed(j);
+    thread = [entry("1", "agent", j.question!.text)];
+    await open();
+    const log = screen.getByRole("region", { name: "Messages" });
+    expect(log.textContent?.match(/Fix the code or the test\?/g)).toHaveLength(
+      1,
+    );
+    expect(
+      screen.getByRole("button", { name: /recommended/ }),
+    ).toBeInTheDocument();
+  });
+
+  it("marks seen on opening and when a result arrives", async () => {
+    seed();
+    await open();
+    expect(calls("job_seen")).toHaveLength(1);
+    act(() => void seed({ state: "ready", seen: false }));
+    expect(calls("job_seen")).toHaveLength(2);
+    act(() => void seed({ state: "done" }));
+    expect(calls("job_seen")).toHaveLength(2);
+  });
+
+  it("waits with seen until the window is visible", async () => {
+    const state = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockReturnValue("hidden");
+    seed({ seen: false });
+    await open();
+    expect(calls("job_seen")).toHaveLength(0);
+    state.mockReturnValue("visible");
+    fireEvent(document, new Event("visibilitychange"));
+    expect(calls("job_seen")).toHaveLength(1);
+    state.mockRestore();
+  });
+
+  it("sends with Enter, keeps Shift+Enter and keeps a refused text", async () => {
+    seed();
+    await open();
+    refuse = true;
+    await userEvent.type(input(), "one{Shift>}{Enter}{/Shift}two{Enter}");
+    expect(calls("job_send")[0][1]).toEqual({ id: "job-1", text: "one\ntwo" });
+    expect(input()).toHaveValue("one\ntwo");
+    refuse = false;
+    await userEvent.type(input(), "{Enter}");
+    expect(input()).toHaveValue("");
+  });
+
+  it("keeps a draft per job", async () => {
+    seed();
+    useJobStore.setState((s) => ({
+      jobs: { ...s.jobs, "job-2": job({ id: "job-2" }) },
+    }));
+    const { rerender, unmount } = await open();
+    await userEvent.type(input(), "half done");
+    rerender(<JobThread id="job-2" />);
+    expect(input()).toHaveValue("");
+    unmount();
+    await open();
+    expect(input()).toHaveValue("half done");
+    await userEvent.clear(input());
+  });
+
+  it.each(["ready", "done"] as const)("reopens a %s job", async (state) => {
+    seed({ state });
+    await open();
+    expect(screen.getByText(/same agent comes back/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Reopen" }));
+    expect(calls("job_reopen")).toHaveLength(1);
+  });
+
+  it("mounts the terminal only on its tab, by keyboard", async () => {
+    seed({ agent: { name: "Ada", processId: "p-1" } });
+    useProcessStore.setState({
+      processes: [
+        {
+          id: "p-1",
+          projectId: "proj-1",
+          name: "Ada",
+          kind: { kind: "agent", adapter: "claude-code" },
+          status: { state: "running", pid: 1, since: "2024-04-03T12:00:00Z" },
+          restartPolicy: "never",
+          command: "echo hi",
+          worktree: null,
+          color: null,
+          viewing: false,
+          seq: 0,
+        },
+      ],
+    });
+    await open();
+    expect(screen.queryByTestId("terminal-view")).not.toBeInTheDocument();
+    const user = userEvent.setup();
+    screen.getByRole("tab", { name: "Thread" }).focus();
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getByRole("tab", { name: "Terminal" })).toHaveFocus();
+    expect(screen.queryByTestId("terminal-view")).not.toBeInTheDocument();
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("terminal-view")).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "Thread" }));
+    expect(screen.queryByTestId("terminal-view")).not.toBeInTheDocument();
+  });
+
+  it("says when the agent is not running", async () => {
+    seed();
+    await open({ defaultTab: "terminal" });
+    expect(screen.getByText("The agent is not running.")).toBeInTheDocument();
+  });
+
+  it("says when the job is gone", async () => {
+    const onClose = vi.fn();
+    await open({ onClose });
+    expect(screen.getByText("This job is no longer there.")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Close thread" }));
+    expect(onClose).toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("follows 200 entries only from the bottom, without moving focus", async () => {
+    seed();
+    thread = Array.from({ length: 200 }, (_, i) =>
+      entry(`e${i}`, "agent", `Step ${i}`),
+    );
+    await open();
+    const log = screen.getByRole("region", { name: "Messages" });
+    expect(screen.getByText("Step 199")).toBeInTheDocument();
+    Object.defineProperty(log, "scrollHeight", { get: () => 1000 });
+    input().focus();
+    const add = (id: string) =>
+      act(() =>
+        useJobStore.getState().applyEntry("job-1", entry(id, "agent", id)),
+      );
+    add("first");
+    expect(log.scrollTop).toBe(1000);
+    log.scrollTop = 0;
+    fireEvent.scroll(log);
+    add("second");
+    expect(log.scrollTop).toBe(0);
+    expect(input()).toHaveFocus();
+  });
+});
