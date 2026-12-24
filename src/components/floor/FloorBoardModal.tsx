@@ -7,6 +7,7 @@ import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 
 import type { ProjectId } from "../../ipc/types";
+import { useKeepFocus } from "../../lib/useKeepFocus";
 import { useSavedSize } from "../../lib/useSavedSize";
 import { useIssueStore } from "../../state/issueStore";
 import { useLayoutStore } from "../../state/layoutStore";
@@ -29,6 +30,7 @@ export function FloorBoardModal() {
   const clearOpenBoard = useLayoutStore((s) => s.clearOpenBoard);
   const overlay = useRef<HTMLDivElement>(null);
   const sized = useSavedSize("board");
+  const [cardRef, release] = useKeepFocus(sized);
   const projectId = openBoard?.projectId;
   // Esc needs focus inside the card: take it when the board opens.
   useEffect(() => {
@@ -39,6 +41,7 @@ export function FloorBoardModal() {
   if (!openBoard) return null;
 
   const close = () => {
+    release();
     blurWithin(overlay.current);
     clearOpenBoard();
   };
@@ -53,13 +56,15 @@ export function FloorBoardModal() {
       }}
     >
       <div
-        ref={sized}
+        ref={cardRef}
         className={styles.card}
         role="dialog"
         aria-modal="true"
         aria-label="Git board"
         tabIndex={-1}
         onKeyDown={(e) => {
+          // A modal portalled out of the board bubbles here: its keys are its own.
+          if (!e.currentTarget.contains(e.target as Node)) return;
           trapTab(e);
           // The search field handles (and prevents) its own Esc.
           if (e.key === "Escape" && !e.defaultPrevented) close();

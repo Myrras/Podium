@@ -7,6 +7,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 
+import { returnFocus } from "../lib/useKeepFocus";
 import { clampToViewport, type Follow } from "../lib/viewport";
 import styles from "./ContextMenu.module.css";
 
@@ -50,6 +51,13 @@ export function ContextMenu({
         'button[role="menuitem"]:not(:disabled)',
       ) ?? [],
     );
+
+  // Declared first: reads the opener before the effect below moves focus in.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const opener = document.activeElement;
+    return () => returnFocus(opener, el);
+  }, []);
 
   useLayoutEffect(() => {
     const el = ref.current;

@@ -64,6 +64,19 @@ export function addSelectedItems(add: SelectedItem[]): void {
   }
 }
 
+/** Attach one project as context, replacing any other; `null` detaches it. */
+export function setSelectedProject(projectId: string | null): void {
+  const rest = useSelectionStore
+    .getState()
+    .items.filter((i) => i.kind !== "project");
+  useSelectionStore.setState({
+    items:
+      projectId === null
+        ? rest
+        : [...rest, { kind: "project", projectId, id: projectId }],
+  });
+}
+
 /** Drop a whole kind's selection for one project (the "clear" buttons). */
 export function clearSelectedItems(
   kind: SelectedItem["kind"],

@@ -21,6 +21,11 @@ vi.mock("./TerminalView", () => ({
   TerminalView: () => <div data-testid="terminal-view" />,
 }));
 
+const focusTerminal = vi.fn();
+vi.mock("../lib/terminalRegistry", () => ({
+  focusTerminal: (id: string) => focusTerminal(id),
+}));
+
 import { invoke } from "@tauri-apps/api/core";
 
 import type { ProcessInfo, ProcessKind } from "../ipc/types";
@@ -229,6 +234,20 @@ describe("TerminalPane header actions", () => {
       fireEvent.blur(screen.getByLabelText("Name"));
       expect(onRename).toHaveBeenLastCalledWith(null);
     });
+
+    it.each(["Enter", "Escape"])(
+      "gives the terminal the keyboard back on %s, not on a blur",
+      (key) => {
+        render(<TerminalPane process={service()} onRename={vi.fn()} />);
+        fireEvent.click(screen.getByRole("button", { name: "dev" }));
+        fireEvent.blur(screen.getByLabelText("Name"));
+        expect(focusTerminal).not.toHaveBeenCalled();
+
+        fireEvent.click(screen.getByRole("button", { name: "dev" }));
+        fireEvent.keyDown(screen.getByLabelText("Name"), { key });
+        expect(focusTerminal).toHaveBeenCalledWith(service().id);
+      },
+    );
 
     it("commits on blur only: an unmount alone or an Esc saves nothing", () => {
       const onRename = vi.fn();

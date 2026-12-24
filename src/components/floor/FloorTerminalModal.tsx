@@ -11,6 +11,8 @@ import { createPortal } from "react-dom";
 import type { ProcessInfo } from "../../ipc/types";
 import { isActive, pillState } from "../../lib/processStatus";
 import { subagentProcess } from "../../lib/subagents";
+import { focusTerminal } from "../../lib/terminalRegistry";
+import { useKeepFocus } from "../../lib/useKeepFocus";
 import {
   UNTRACKED_ACTIVITY,
   useAgentActivityStore,
@@ -56,6 +58,7 @@ export function FloorTerminalModal() {
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const overlay = useRef<HTMLDivElement>(null);
   const sized = useSavedSize("terminal");
+  const [cardRef, release] = useKeepFocus(sized);
   // A question about one process never carries over to the next one shown.
   const [askedFor, setAskedFor] = useState({ terminalId, openSubagentId });
   if (
@@ -78,6 +81,7 @@ export function FloorTerminalModal() {
   if (!shown) return null;
   // Blur first: the rename field's onBlur commit runs before it unmounts.
   const close = () => {
+    release();
     blurWithin(overlay.current);
     (subagent ? clearOpenSubagent : closeTerminal)();
   };
@@ -103,11 +107,12 @@ export function FloorTerminalModal() {
       }}
     >
       <div
-        ref={sized}
+        ref={cardRef}
         className={styles.card}
         role="dialog"
         aria-modal="true"
         aria-label={shown.name}
+        tabIndex={-1}
         onKeyDown={trapTab}
       >
         <TerminalPane
@@ -141,11 +146,16 @@ export function FloorTerminalModal() {
               </IconButton>
             </>
           }
-          onRename={subagent ? undefined : rename}
+          // A service's name is owned by podium.yml.
+          onRename={closing ? rename : undefined}
           hideActions={!subagent}
         />
         {confirm && (
-          <ConfirmDialog {...confirm} onCancel={() => setConfirm(null)} />
+          <ConfirmDialog
+            {...confirm}
+            processId={shown.id}
+            onCancel={() => setConfirm(null)}
+          />
         )}
       </div>
     </div>,
@@ -241,14 +251,15 @@ function ConfirmDialog({
   body,
   action,
   run,
+  processId,
   onCancel,
-}: Confirm & { onCancel: () => void }) {
+}: Confirm & { processId: string; onCancel: () => void }) {
   const cancelRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    const opener = document.activeElement as HTMLElement | null;
     cancelRef.current?.focus();
-    return () => opener?.focus();
-  }, []);
+    // No-op when the whole modal or its pane is gone.
+    return () => focusTerminal(processId);
+  }, [processId]);
 
   return (
     <div className={styles.scrim}>

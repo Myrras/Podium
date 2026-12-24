@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import { createPortal } from "react-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -16,6 +17,7 @@ vi.mock("../GitBoard", () => ({
           if (e.key === "Escape") e.preventDefault();
         }}
       />
+      {createPortal(<button>In a modal</button>, document.body)}
     </div>
   ),
 }));
@@ -70,6 +72,28 @@ describe("FloorBoardModal", () => {
     expect(document.activeElement).toBe(screen.getByRole("dialog"));
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     expect(useLayoutStore.getState().openBoard).toBeNull();
+  });
+
+  it("takes focus back when its focused element is removed", async () => {
+    render(<FloorBoardModal />);
+    open();
+    const card = screen.getByRole("dialog");
+    const gone = document.createElement("button");
+    card.append(gone);
+    gone.focus();
+    await act(async () => gone.remove());
+    expect(card).toHaveFocus();
+  });
+
+  it("leaves the keys of a modal portalled out of the board alone", () => {
+    render(<FloorBoardModal />);
+    open();
+    const inModal = screen.getByRole("button", { name: "In a modal" });
+    inModal.focus();
+    fireEvent.keyDown(inModal, { key: "Tab" });
+    expect(document.activeElement).toBe(inModal);
+    fireEvent.keyDown(inModal, { key: "Escape" });
+    expect(useLayoutStore.getState().openBoard).not.toBeNull();
   });
 
   it("opens at its saved size, or the default when that no longer fits", () => {

@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { processGitBranch } from "../ipc/commands";
 import type { ProcessId, ProcessInfo } from "../ipc/types";
 import { isActive, pillState, statusLabel } from "../lib/processStatus";
+import { focusTerminal } from "../lib/terminalRegistry";
 import { useProcessActivity } from "../lib/useAgentActivity";
 import { useAssistantStore } from "../state/assistantStore";
 import { useProcessStore } from "../state/processStore";
@@ -130,12 +131,14 @@ export function TerminalPane({
               if (e.key === "Enter") {
                 e.preventDefault();
                 commit();
+                focusTerminal(process.id);
               } else if (e.key === "Escape") {
                 // Cancels the edit only: it must not close a modal around us.
                 e.preventDefault();
                 e.stopPropagation();
                 pendingName.current = null; // a later blur saves nothing
                 setDraft(null);
+                focusTerminal(process.id);
               }
             }}
           />

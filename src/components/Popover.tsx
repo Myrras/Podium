@@ -14,6 +14,7 @@ import { createPortal } from "react-dom";
 
 import type { Rect, Size } from "../lib/floor/types";
 import { MOTION } from "../lib/motion";
+import { useKeepFocus } from "../lib/useKeepFocus";
 import { useSavedSize } from "../lib/useSavedSize";
 import { clampToViewport, type Follow, MARGIN } from "../lib/viewport";
 import { CaretIcon, CloseIcon } from "./icons";
@@ -124,32 +125,49 @@ export function Popover({
     },
     [sized],
   );
+  const [surfaceRef, release] = useKeepFocus(setRef);
   const [header, setHeader] = useState<HTMLElement | null>(null);
   const [footer, setFooter] = useState<HTMLElement | null>(null);
   // Every close blurs a focused field first, so its own onBlur commit runs.
   const close = () => {
+    release();
     blurWithin(ref.current);
     onClose();
   };
   const closeRef = useRef(close);
   closeRef.current = close;
+  // Set by Esc and × (not an outside mousedown): the blur hides from the cleanup below that focus was inside.
+  const refocus = useRef(false);
+  const dismiss = () => {
+    refocus.current = !!ref.current?.contains(document.activeElement);
+    close();
+  };
 
-  // Placed on open, on window resize, when the anchor or popover resizes, and
-  // after each `follow` move; an animated one (a camera jump) is followed frame
-  // by frame for its --dur-4 transition (MOTION.slow), then the loop stops.
+  // Placed on open, on window resize, when the anchor or popover resizes (not
+  // by its own corner handle), and after each `follow` move; an animated one (a
+  // camera jump) is followed frame by frame for its --dur-4 transition
+  // (MOTION.slow), then the loop stops.
   useLayoutEffect(() => {
     const el = ref.current;
     if (!open || !anchor || !el) return;
     let last = "";
     let raf = 0;
     let until = 0;
+    // The corner handle writes an inline size (see useSavedSize).
+    const inlineSize = () => `${el.style.width},${el.style.height}`;
+    let inline = inlineSize();
+    const keyOf = (r: DOMRect) =>
+      `${r.x},${r.y},${r.width},${r.height},${el.offsetWidth},${el.offsetHeight},${window.innerWidth},${window.innerHeight}`;
     const place = () => {
-      // Its fixture unmounted (e.g. the last service removed): close, do not jump to 0,0.
-      if (!anchor.isConnected) return closeRef.current();
+      // Its fixture unmounted (e.g. the last service removed) or is hidden
+      // (nameplate buttons when zoomed far out): close, do not jump to 0,0.
+      if (!anchor.isConnected || anchor.checkVisibility?.() === false)
+        return closeRef.current();
       const r = anchor.getBoundingClientRect();
-      const key = `${r.x},${r.y},${r.width},${r.height},${el.offsetWidth},${el.offsetHeight},${window.innerWidth},${window.innerHeight}`;
+      const key = keyOf(r);
       if (key === last) return;
       last = key;
+      inline = inlineSize();
       const p = placePopover(
         { x: r.x, y: r.y, w: r.width, h: r.height },
         { w: el.offsetWidth, h: el.offsetHeight },
@@ -175,7 +193,18 @@ export function Popover({
     window.addEventListener("resize", place);
     // jsdom has no ResizeObserver.
     const ro =
-      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver((entries) => {
+            // A drag of the corner: moving now would pull it from under the pointer.
+            if (
+              entries.every((e) => e.target === el) &&
+              inline !== inlineSize()
+            ) {
+              inline = inlineSize();
+              last = keyOf(anchor.getBoundingClientRect());
+            } else place();
+          });
     ro?.observe(anchor);
     ro?.observe(el);
     return () => {
@@ -183,28 +212,41 @@ export function Popover({
       off?.();
       window.removeEventListener("resize", place);
       ro?.disconnect();
-      // Closed (open → false) or re-placing: hidden until the next place().
-      el.style.visibility = "hidden";
     };
-  }, [anchor, follow, open]);
+    // sizeKey: useSavedSize just set or cleared the inline size, so place again.
+  }, [anchor, follow, open, sizeKey]);
 
   // Focus in, so Esc works right after the click on the fixture; hand it back on close.
   useLayoutEffect(() => {
     const el = ref.current;
     if (!open || !anchor || !el) return;
     if (!el.contains(document.activeElement)) el.focus({ preventScroll: true });
+    refocus.current = false;
     return () => {
-      if (el.contains(document.activeElement) && anchor.isConnected)
+      const at = document.activeElement;
+      // On body only: whatever onClose focused keeps the focus.
+      const lost = refocus.current && at === document.body;
+      if ((el.contains(at) || lost) && anchor.isConnected)
         anchor.focus?.({ preventScroll: true });
     };
   }, [anchor, open]);
+
+  // Hidden by any route (Esc, the desk's toggle, a vanished anchor): let go of
+  // the keyboard. After the effect above, which hands focus back to the anchor.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (open || !el) return;
+    release();
+    blurWithin(el);
+    el.style.visibility = "hidden";
+  }, [open, release]);
 
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
       const t = e.target as Element;
       // Modals opened from inside a popover are portalled to body;
-      // [data-popover-keep] marks map pan/zoom surfaces.
+      // [data-popover-keep] marks map pan/zoom surfaces and a Modal's backdrop.
       if (
         ref.current?.contains(t) ||
         anchor?.contains(t) ||
@@ -221,7 +263,7 @@ export function Popover({
 
   return createPortal(
     <div
-      ref={setRef}
+      ref={surfaceRef}
       className={styles.popover}
       role="group"
       tabIndex={-1}
@@ -239,7 +281,7 @@ export function Popover({
           ref.current?.contains(e.target as Node)
         ) {
           e.stopPropagation();
-          close();
+          dismiss();
         }
       }}
     >
@@ -264,7 +306,7 @@ export function Popover({
           </h2>
         )}
         <div ref={setHeader} className={styles.slot} />
-        <button type="button" aria-label="Close" onClick={close}>
+        <button type="button" aria-label="Close" onClick={dismiss}>
           <CloseIcon />
         </button>
       </header>

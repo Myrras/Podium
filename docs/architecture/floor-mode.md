@@ -28,6 +28,8 @@ subscription stays mounted in App. `Floor` calls `floorStore.reset()` on unmount
   (FloorMap fitted all once) and `moved` (`setCamera` ran since the last
   reset). The first fit skips when `moved` is set; it checks the flag, not the
   camera object, because StrictMode's simulated unmount runs `reset()`.
+  After it, a changed room count fits all again while `focus` is `"all"`
+  (projects are restored one by one); a remount or a room drag does not.
   `setCamera` defaults to `focus: null, animate: false`; `openTerminal` closes
   the popovers.
 - `floorStore.deskPopover` (`"chat" | "list" | null`): the front desk's
@@ -63,7 +65,9 @@ subscription stays mounted in App. `Floor` calls `floorStore.reset()` on unmount
   changes that leave `floorPositions` and `floorDeskOrder` alone.
   `grown` tracks which rooms grew at the latest size change, for `layoutRooms`.
 - `camera.ts`: `jumpTo("all" | projectId)` (animated), `zoomBy`, `showAgent`.
-- `startAgent.ts`: `startAgentIn` for the nameplate +.
+- `startAgent.ts`: `startAgentIn` for the nameplate +. As assistant context it
+  attaches one project at most (`setSelectedProject`); × on its chip detaches
+  it in the selection store.
 - `menus.ts`: right-click items (`processMenu`, `todoMenu`, `scratchpadMenu`) for
   `ContextMenu`; used by desks, wall notes, notebooks, rack lights and the to-do
   and scratchpad popover rows. Items that stop or remove something set `confirm`
@@ -74,7 +78,10 @@ subscription stays mounted in App. `Floor` calls `floorStore.reset()` on unmount
   the project menu the rename rule (`src/lib/projectName.ts`) with the sidebar.
   The `worktrees` fixture kind (the nameplate's Worktrees button) reuses
   `CommandsFixturePopover` scoped to one worktree (`itemId` = its name; cwd
-  `.podium/worktrees/<wt>`) for its run-a-command view.
+  `.podium/worktrees/<wt>`) for its run-a-command view, and passes the worktree
+  to Edit commands too. A row has no agent actions (agents start in the project
+  root). Its terminal and command icons follow `sections.terminals`; remove is
+  hidden while a process of the project is active in the worktree.
 - `terminalCommands.ts` (`useTerminalCommands`) and `terminals.ts` `runCommand`:
   justfile recipes and saved commands, run in a new terminal.
 - `waypoints.ts`: edge markers for rooms that need you and are out of view.
@@ -92,7 +99,8 @@ subscription stays mounted in App. `Floor` calls `floorStore.reset()` on unmount
 `FrontDeskPopovers` (anchored on `data-desk="<chat|list>"`: `ResponsesSection`,
 or `AssistantChat` with its controls in the popover header; after its first open
 the chat popover stays mounted, hidden and inert via `Popover`'s `open={false}`,
-so reopening keeps log, scroll and state without refetching), `FloorTerminalModal`,
+so reopening keeps log, scroll and state without refetching; hidden, it
+releases kept focus and never calls `onClose`), `FloorTerminalModal`,
 `FloorBoardModal`, `FloorAgentModals`. `FloorMap` → `Room` → `RoomNameplate`, `RoomWall`, `Desk`.
 `Room` makes its agent desks draggable (native HTML5 drag, `Desk`'s `drag`
 prop): a drop on another desk of the same room takes that desk's place
@@ -114,17 +122,23 @@ buttons, so `FloorMap` never starts a pan on them.
 - Pan starts from a pointerdown whose target is outside
   `button, [role="button"], a, input, textarea, select, [data-no-pan]`, after
   4 px. Every clickable thing on the map is a `<button>` or has `data-no-pan`.
+  A pointerdown from a portalled `ContextMenu` (outside the map in the DOM,
+  inside it for React) is ignored.
 - A room moves by dragging its nameplate (snapped to the grid, a colliding
   spot is dropped) or with the arrow keys on it. A drag start (past the click
   slop) closes the open popover. A cancelled drag
   (`pointercancel`) snaps back and saves nothing.
 - Popovers anchor on `data-fixture="<projectId>:<todos|scratchpads|commands|services|menu>"`;
   `FloorPopovers` looks it up on each render and closes when it is gone, so
-  fixtures stay mounted while open. One popover at a time. `Popover` places
+  fixtures stay mounted while open. `Popover` also closes when its anchor is
+  hidden (`checkVisibility`: the nameplate buttons below z 0.4). One popover at
+  a time. `Popover` places
   itself on open, on window resize, through a `ResizeObserver` on anchor and
   popover, and one frame after each move of its optional `follow`
   subscription; an animated move is followed with rAF for `MOTION.slow`
-  (`--dur-4`), then the loop stops. `Popover` and `ContextMenu` know nothing
+  (`--dur-4`), then the loop stops. A drag of its resize corner (the popover's
+  own size callback with a changed inline size) does not move it; a changed
+  `sizeKey` places it again. `Popover` and `ContextMenu` know nothing
   of the floor: the fixture popovers, `Desk` and `RoomWall` pass
   `followCamera` (`lib/floor/follow.ts`, fires on each `floorStore` camera
   change and when a room moves or resizes, a push or re-layout, so the popover
@@ -135,6 +149,8 @@ buttons, so `FloorMap` never starts a pan on them.
   `follow`, so the to-do and scratchpad rows in a popover close theirs too.
 - A section hidden in `ProjectInfo.sections` hides its fixture (Commands follows
   `terminals`). Services show only when the project has any.
+- A `podium.yml` error (`configError`) shows as an icon on the nameplate and as
+  text in the project menu and the Services popover.
 - To-do and scratchpad popovers fill the `Popover` header and footer through
   `PopoverSlot`. They pass `sizeKey` only while an item is open (`todo`,
   `scratchpad`), not for the lists; the terminal modal's card uses `terminal`
@@ -160,8 +176,17 @@ beacon on the map edge for each focused agent whose desk centre is out of view:
 bot head, state dot and time in that state; needs input adds an opacity-only
 pulsing halo. Hover or focus opens a card with project, to-do, worktree and the
 last 3 non-frame lines of `readViewportText` (the live xterm screen, read on
-render, never logged; empty until the terminal was opened once) and an × that
+render, never logged; empty without a registry terminal) and an × that
 calls `unfocus`. Click is `jumpTo` the agent's room; Shift-click `openTerminal`.
+
+## Terminals for prompt detection
+
+The activity monitor reads input prompts off the xterm screen, and Floor opens a
+terminal only in the modal. While mounted, `Floor` therefore calls
+`acquireTerminal` (never opened in the DOM) for each running terminal, and each
+running agent whose activity is not `reported`; services and stopped processes
+get none. An unopened xterm has the PTY's default 80x24 grid. Sub-agents are not
+covered.
 
 ## Esc and terminal rules
 
@@ -169,7 +194,17 @@ calls `unfocus`. Click is `jumpTo` the agent's room; Shift-click `openTerminal`.
   `onKeyDown` on the map viewport and one on the header root; both do nothing
   while a popover or the terminal modal is open.
 - A popover closes on Esc only while focus is inside it (it takes focus on open
-  and gives it back to the anchor).
+  and gives it back to the anchor on Esc and ×, unless `onClose` focused
+  something else; an outside mousedown leaves focus to the click). A `Modal`'s
+  backdrop is `data-popover-keep`, so cancelling a modal keeps the popover.
+- Key handlers sit on the surface, so focus must not end up on `<body>`.
+  WebKit drops it there without a blur when the focused element is removed:
+  `useKeepFocus` (popover, board card, terminal card) then focuses the surface
+  again. A close calls its `release` before blurring a field. `ContextMenu` and
+  `Modal` give focus back to where it was (`returnFocus`), only if it is still
+  inside them or on `<body>`. The Git board's search field clears on Esc; empty,
+  it blurs and lets Esc through, so the next handler closes the board.
+- The board's card ignores keys bubbled from a modal portalled out of it.
 - Close blurs first: `Popover` (Esc, ×, outside mousedown, a vanished anchor)
   and `FloorTerminalModal` (× and the overlay) blur a focused element inside
   them (`blurWithin`) before they close, so a field's own onBlur commit saves
@@ -180,11 +215,13 @@ calls `unfocus`. Click is `jumpTo` the agent's room; Shift-click `openTerminal`.
 - `FloorTerminalModal` is a portal overlay, not `Modal`: Esc must reach the
   terminal (Claude Code uses it) and the card must not scale (xterm mouse
   mapping). It closes with its button or a mousedown on the overlay. Esc in the
-  rename field only cancels the edit. Tab is trapped in the card; a focused
-  xterm sends Tab and Esc to the PTY.
+  rename field only cancels the edit. Enter or Esc there, and the end of the
+  Stop/Close question, focus the terminal again (`focusTerminal`); a rename
+  that ends by a click elsewhere does not. Tab is trapped in the card; a
+  focused xterm sends Tab and Esc to the PTY.
 - The modal has one header bar: `TerminalPane`'s, filled through its optional
-  `leading`, `trailing`, `onRename` and `hideActions` props (the modal draws no
-  bar of its own). Stop is an icon at the far left.
+  `leading`, `trailing`, `onRename` (agents and terminals only) and `hideActions`
+  props (the modal draws no bar of its own). Stop is an icon at the far left.
 - Agent actions map to existing commands: Resume = `startProcess`, Stop
   = `stopProcess`. Stop (`stopIfRunning`, shared by the menus and the modal)
   re-reads the status when confirmed and stops only a running process. Close

@@ -76,6 +76,16 @@ const drag = (dx: number) => {
 };
 
 describe("RoomNameplate", () => {
+  it("flags a podium.yml error", () => {
+    const { rerender } = render(<RoomNameplate room={a} />);
+    expect(screen.queryByRole("img", { name: "podium.yml error" })).toBeNull();
+    const project = { ...a.project, configError: "bad indent on line 3" };
+    rerender(<RoomNameplate room={{ ...a, project }} />);
+    expect(screen.getByRole("img", { name: "podium.yml error" }).title).toBe(
+      "bad indent on line 3",
+    );
+  });
+
   it("shows counts, jumps on click, + and menu work", () => {
     render(<RoomNameplate room={a} />);
     expect(screen.getByText("? 2")).toBeTruthy();

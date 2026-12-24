@@ -98,14 +98,14 @@ Settings > General > Appearance > View.
   terminal's state. Stop is an icon at the far left and asks first; **×** closes
   the agent or terminal (stops and removes it) and asks first; Shift + click skips the
   question. Click beside the modal to hide it and keep the process running (services
-  only hide). Click the agent's name to rename it; **Resume** is in the header, and
+  only hide). Click an agent's or terminal's name to rename it (a service's name comes from `podium.yml`); **Resume** is in the header, and
   **Next: _name_** steps through waiting agents. There are no answer buttons: type the answer.
 - **Nameplate.** **+** starts an agent: with the assistant on it adds the project
-  as assistant context and opens the front desk's chat, otherwise (or with Cmd/Ctrl held) it opens the New
+  as assistant context (one project at a time) and opens the front desk's chat, otherwise (or with Cmd/Ctrl held) it opens the New
   agent screen. The board icon opens the Git board and the terminal icon a new terminal, opened in the modal. With
-  worktrees, a **Worktrees** button lists them (with a reload icon); each row has icons to open its
-  agent, open a terminal, run a command in the worktree, and remove it. **⋯** is the project menu:
-  rename, colour, Git board (a modal over the floor; Esc or a click beside it closes it), Reload podium.yml, Remove project. **Add project...** is
+  worktrees, a **Worktrees** button lists them (with a reload icon); each row has icons to open a
+  terminal and run a command in the worktree (both only with Terminals on), and to remove it (not while a process runs there). **⋯** is the project menu:
+  rename, colour, Git board (a modal over the floor; Esc or a click beside it closes it), Reload podium.yml, Remove project. A `podium.yml` error shows as an icon on the nameplate and as text in **⋯**. **Add project...** is
   the last chip in the header.
 - **Front desk.** The assistant sits in the bottom-right corner of the map with
   a queue of what needs you. Hover an item for Reply, Park and Dismiss (a message: Reply or Done); click it

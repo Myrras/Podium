@@ -25,10 +25,11 @@
   padding: 0;
 }
 
-.sub {
-  margin-left: auto;
-  color: var(--text-muted);
-  font-size: 0.85em;
+.error {
+  margin: 0;
+  color: var(--warning);
+  font-size: var(--fs-sm);
+  white-space: pre-wrap;
 }
 
 .confirm {

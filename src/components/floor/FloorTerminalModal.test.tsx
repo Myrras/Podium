@@ -29,6 +29,12 @@ vi.mock("../TerminalPane", async () => {
   }
 });
 
+const focusTerminal = vi.fn();
+vi.mock("../../lib/terminalRegistry", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../lib/terminalRegistry")>()),
+  focusTerminal: (id: string) => focusTerminal(id),
+}));
+
 import { invoke } from "@tauri-apps/api/core";
 
 import type {
@@ -337,6 +343,26 @@ describe("FloorTerminalModal", () => {
     expect(useFloorStore.getState().terminalId).toBe("a1");
   });
 
+  it("gives the terminal the keyboard back after the question", () => {
+    render(<FloorTerminalModal />);
+    open("a1");
+    fireEvent.click(screen.getByRole("button", { name: "Stop Fix login" }));
+    expect(focusTerminal).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(focusTerminal).toHaveBeenCalledWith("a1");
+  });
+
+  it("takes focus back when its focused element is removed", async () => {
+    render(<FloorTerminalModal />);
+    open("a1");
+    const card = screen.getByRole("dialog");
+    const gone = document.createElement("button");
+    card.append(gone);
+    gone.focus();
+    await act(async () => gone.remove());
+    expect(card).toHaveFocus();
+  });
+
   it("keeps Tab inside the confirm", () => {
     render(<FloorTerminalModal />);
     open("a1");
@@ -421,6 +447,14 @@ describe("FloorTerminalModal", () => {
     expect(renameProcess).not.toHaveBeenCalled();
     act(() => paneProps.onRename?.("Fix signup"));
     expect(renameProcess).toHaveBeenCalledWith("a1", "Fix signup");
+  });
+
+  it("offers no rename for a service: podium.yml owns its name", () => {
+    seed([proc("s1", "web", RUNNING, { kind: "service" })]);
+    render(<FloorTerminalModal />);
+    open("s1");
+    expect(screen.getByText("Pane of web")).toBeInTheDocument();
+    expect(paneProps.onRename).toBeUndefined();
   });
 
   it("mounts a fresh pane per shown process, so no rename carries over", () => {
