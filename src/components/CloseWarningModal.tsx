@@ -46,7 +46,7 @@ export function CloseWarningModal({
       (p.kind.kind === "agent" || p.kind.kind === "terminal"),
   );
 
-  // The assistant's sub-agents are not in the process store; a queued one
+  // Helpers are not in the process store; a queued one
   // counts as well, since the quit drops work the user asked for.
   const liveSubagents = subagents.filter(isSubagentLive);
   const total = active.length + liveSubagents.length;
@@ -59,8 +59,8 @@ export function CloseWarningModal({
       ? "Podium may still have active processes. Any in-progress work will be interrupted."
       : liveSubagents.length === total
         ? total === 1
-          ? "Closing Podium will stop the assistant's helper. Its work will be interrupted."
-          : `Closing Podium will stop the assistant's ${total} helpers. Their work will be interrupted.`
+          ? "Closing Podium will stop 1 helper. Its work will be interrupted."
+          : `Closing Podium will stop ${total} helpers. Their work will be interrupted.`
         : total === 1
           ? "Closing Podium will stop this process. Any in-progress work will be interrupted."
           : `Closing Podium will stop these ${total} processes. Any in-progress work will be interrupted.`;
@@ -119,7 +119,7 @@ export function CloseWarningModal({
               <span className={styles.itemText}>
                 <span className={styles.name}>{a.name}</span>
                 <span className={styles.meta}>
-                  Assistant ·{" "}
+                  {a.job ? "On a job" : "Assistant"} ·{" "}
                   {a.kind === "lookup" ? "read-only helper" : "helper"}
                   {a.phase === "queued"
                     ? " · queued"

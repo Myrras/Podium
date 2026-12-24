@@ -28,9 +28,8 @@ still left out are noted once in the job's thread. The assistant's prompt
 its next one) holds the ones that count everywhere, one `- ` line each.
 
 **The assistant's writes.** `update_assistant_memory` (only on its own route)
-replaces that list: a new
-line becomes a rule, a line left out is removed, except a rule of the user's
-own, which stays. A rule that is off or for one project is not in the list and
+replaces that list: a new line becomes a rule, a line left out is removed, except
+a rule of the user's own, which stays. A rule that is off or for one project is not in the list and
 is not touched; writing its text again does not turn it on. The memory view in
 the chat panel (`assistant_memory_set`) is the user's replacement, so it
 removes their own too.

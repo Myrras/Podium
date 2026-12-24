@@ -239,6 +239,19 @@ pub(crate) struct DispatchNotes {
     pub owes: Owes,
     /// The agent was cut off in its work: it is told to go on once it runs.
     pub go_on: bool,
+    pub worktree: OwnWorktree,
+}
+
+/// The git worktree the agent works in. It has to outlive the agent's process:
+/// one that comes back is told to make it only when it did not yet.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum OwnWorktree {
+    #[default]
+    None,
+    /// The agent was told to make one.
+    Due,
+    Made(PathBuf),
 }
 
 /// Whether the agent still has to finish with a result or a question. Not
@@ -1011,6 +1024,15 @@ impl JobStore {
 
     /// Put `agent` on the job, without that counting as news about the job.
     /// `knows`: the thread a new session was started with.
+    /// The agent in `process` made itself a worktree.
+    pub fn made_worktree(&self, process: ProcessId, path: &Path) {
+        self.amend(|job| {
+            if job.summary.agent.as_ref().and_then(|a| a.process_id) == Some(process) {
+                job.dispatch.worktree = OwnWorktree::Made(path.to_path_buf());
+            }
+        });
+    }
+
     pub fn link(&self, id: JobId, agent: &JobAgent, knows: &[ThreadEntry]) {
         self.amend(|job| {
             if job.summary.id != id {

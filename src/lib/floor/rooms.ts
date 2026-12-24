@@ -61,10 +61,6 @@ export const jobDeskState = (
   agent: DeskState,
 ): DeskState => (job?.state === "needsYou" ? "needs" : agent);
 
-/** The colleague a job is for; null when it is the user's own. */
-export const askerOf = (job: JobSummary | null): string | null =>
-  job?.origin.type === "colleague" ? job.origin.name : null;
-
 export const deskKey = (d: DeskModel): JobId | ProcessId =>
   d.job ? d.job.id : d.process!.id;
 

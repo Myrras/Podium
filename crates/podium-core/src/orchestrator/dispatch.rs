@@ -23,8 +23,8 @@ use crate::error::{CoreError, CoreResult};
 use crate::ids::{JobId, ProjectId};
 use crate::jobs::{
     one_line, Asked, DispatchNotes, Job, JobAgent, JobOrigin, JobProject, JobState, JobSummary,
-    Owes, Place, QuestionTo, ThreadEntry, ThreadFrom, CANCEL, GO_ON, MAX_OPTIONS, MAX_OPTION_CHARS,
-    START,
+    Owes, OwnWorktree, Place, QuestionTo, ThreadEntry, ThreadFrom, CANCEL, GO_ON, MAX_OPTIONS,
+    MAX_OPTION_CHARS, START,
 };
 use crate::router::{self, Choice, Routed, RouterConfig, Said};
 use crate::subagent::{SubagentKind, SubagentPhase};
@@ -477,7 +477,7 @@ impl Orchestrator {
             None => (job.summary.title.clone(), None),
         };
         let name = Some(name);
-        let (process, project, status, left_out) = match place {
+        let (process, project, status, left_out, worktree) = match place {
             Place::Project(wanted) => {
                 let project = open
                     .iter()
@@ -520,7 +520,7 @@ impl Orchestrator {
                         color,
                     })
                     .await?;
-                (process, Some(project.clone()), "", left_out)
+                (process, Some(project.clone()), "", left_out, worktree)
             }
             Place::Office(kind) => {
                 let (prompt, left_out) = self.job_prompt(job, open, crate::platform::wsl(), None);
@@ -536,7 +536,7 @@ impl Orchestrator {
                     SubagentPhase::Queued => WAITING_IN_LINE,
                     _ => "",
                 };
-                (spawned.process_id, None, status, left_out)
+                (spawned.process_id, None, status, left_out, false)
             }
         };
         // Gone already when its project closed meanwhile.
@@ -555,6 +555,10 @@ impl Orchestrator {
                 job.dispatch.unheard.retain(|entry| !known(entry));
                 job.dispatch.owes = Owes::Result;
                 job.dispatch.go_on = false;
+                job.dispatch.worktree = match worktree {
+                    true => OwnWorktree::Due,
+                    false => OwnWorktree::None,
+                };
                 if job.summary.question.is_none() {
                     job.dispatch.asked = None;
                 }
@@ -734,7 +738,7 @@ impl Orchestrator {
 
     /// [`agent_prompt`] for an agent on backend `wsl`, in the project at
     /// `root`, and how many rules did not fit in it.
-    pub(super) fn job_prompt(
+    fn job_prompt(
         &self,
         job: &Job,
         open: &[OpenProject],

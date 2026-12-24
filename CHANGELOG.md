@@ -14,19 +14,25 @@ when it merges.
 
 - Floor mode: a map with a room per project and a desk per agent, with to-dos, scratchpads, commands and services as fixtures on each room's wall, right-click menus, the agent's terminal in a modal with a single header bar (stop icon at the left; stop asks first; × closes the agent or terminal and asks first, Shift skips that; a click beside it hides the modal), and markers at the edge for rooms that need you. The Git board opens in a modal over the floor, also from a Git board button on each room's nameplate. An open to-do or scratchpad, the terminal modal and the Git board modal resize from their corner and remember their size. Choose it on first start or in Settings > General > View; Project mode stays as it was. Desks run oldest to newest; drag one onto another to reorder a room.
 - Floor mode: worktrees have their own nameplate button, with terminal, command and remove icons on each worktree.
-- The assistant keeps an overview of what needs you, in *Needs you* and *Parked*: agents waiting on you, crashed, or ready to review, and Slack and Teams messages from the last 2 days still waiting for a reply (one you reacted to with an emoji counts as answered). Rows show the agent's bot with its state; click one to go to the agent. An agent's item leaves the list once you open the agent or answer it, and comes back only when it asks something new.
-- Park an agent's item until it changes, or dismiss it; both survive a restart. A message only has Reply and Done.
-- Floor mode: a front desk in the corner with the assistant's bot and a queue of open items (Reply, Park, Dismiss; messages: Reply or Done), and desks that show agents ready to review or parked. In Floor mode the title bar's Assistant button is gone and the assistant's power button sits on the front desk.
-- Settings > Assistant > Desktop notifications: notify when an agent asks a question, crashed or is ready to review. Messages never notify.
+- The assistant keeps an overview of the agents without a job that need you, in *Needs you* and *Parked*: waiting on you, crashed, or ready to review. Rows show the agent's bot with its state; click one to go to the agent. An item leaves the list once you open the agent or answer it, and comes back only when it asks something new.
+- Park an agent's item until it changes, or dismiss it.
+- Floor mode: a front desk in the corner with the assistant's bot and a queue of open items (Reply, Park, Dismiss), and desks that show agents ready to review or parked. In Floor mode the title bar's Assistant button is gone and the assistant's power button sits on the front desk.
+- Settings > Assistant > Desktop notifications: notify when a job needs you or has its result, and when an agent without a job asks a question, crashed or is ready to review.
 - The assistant's bot reads through letters while it checks Slack and Teams.
 - Talk to Podium's assistant from the Claude desktop app: the new MCP tools `message_assistant` and `read_assistant` send it a message and read its answer. Those messages show in the chat as "External app"; actions that need your confirmation can still only be confirmed in Podium. Agents Podium launches do not get these tools.
 - Settings > MCP adds Podium to the Claude desktop app with one click.
 - Floor mode: keep agents in view; edge beacons show focused agents that are off screen.
 - The routine Slack/Teams check reads only the Slack channels, direct messages and Teams chats you list (Settings → External polling), by name or id, each with its own switch. Nothing is listed at first, so nothing is checked until you add to the lists.
-- Message items that fall out of scope leave the overview, also when nothing is left to check.
-- An agent working on a job can post what it is doing, ask you a question and hand in its result in the job's thread.
+- An agent on a job posts what it is doing, asks you its questions and hands in its result in the job's thread. A job without a project works the same way, and shows when it waits in line for a free helper.
 - A new job finds its project and starts an agent there by itself. Podium asks when it is not sure, when your autonomy setting wants a yes, or when a colleague you do not trust is asking.
-- Messages to an agent are typed into its terminal once it is free: not over your unsent draft or an open menu, and a stopped agent is resumed first.
+- Messages to an agent are typed into its terminal once it is free: not over your unsent draft or an open menu.
+- A job keeps its agent: it comes back on its conversation after a crash, a stop or a restart of Podium, and hears what you wrote meanwhile.
+- A job says when its agent waits in its terminal or stopped without a result.
+- Rules in Settings > Assistant: what the assistant and its agents remember is now a list with a switch per rule, for everywhere or for one project. Your existing memory file is converted once and stays where it is.
+- A message in a thread that starts with "always", "never" or "from now on" offers to save it as a rule.
+- An empty job list offers example requests to start from.
+- Agents on jobs that change the same files are told about each other, and can see the other jobs in their project and leave each other a note (`job_list`, `job_handover`). The thread names the other job; on the Floor a line links the two desks.
+- An agent on a job makes its own git worktree when needed, without asking.
 - The assistant panel is now your list of jobs: start one, answer its questions, follow its thread and reopen it. The chat is one switch away.
 - Floor: give a job from the front desk, answer the jobs that need you there, and find finished ones in its tray.
 - Floor: a paper flies to the room when a new job gets its project.
@@ -36,8 +42,10 @@ when it merges.
 
 ### Changed
 
+- Slack and Teams messages that wait for you become jobs, one per thread, in the colleague's own words. No agent starts on one until you say so.
+- The Slack and Teams check runs every 5 minutes by default, and never more often.
 - The assistant is silent by default: it no longer writes to the chat on its own and only answers what you ask.
-- Floor mode has no docked assistant pane; the title bar button opens the chat as a popover.
+- Floor mode has no docked assistant pane; the bot on the front desk opens the chat as a popover.
 
 ### Fixed
 
@@ -48,6 +56,10 @@ when it merges.
 - The assistant chat on the Floor opens instantly with the existing conversation instead of reloading.
 - The assistant's pixel bot no longer closes its eyes; it stays still and alert, and only moves its eyes and hands while it is working.
 - A comment being typed or edited on a to-do is kept when you close the to-do or switch to another.
+- A message to an agent no longer answers a permission prompt Podium had not seen.
+- A message to an agent that ends in a backslash is sent instead of staying in its input.
+- An answer that reaches an agent late names the question it belongs to.
+- Agents no longer see each other's prompts over MCP, and cannot change your rules.
 
 ### Removed
 

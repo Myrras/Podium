@@ -14,7 +14,7 @@ import { formatRelativeTime } from "../../lib/dateFormat";
 import { showAgent } from "../../lib/floor/camera";
 import { roomOf, useRooms } from "../../lib/floor/rooms";
 import { personSheet } from "../../lib/floor/sprites";
-import { groupJobs, jobAgentKeys } from "../../lib/jobs";
+import { askerOf, groupJobs, jobAgentKeys } from "../../lib/jobs";
 import { useKeepFocus } from "../../lib/useKeepFocus";
 import { useAssistantStore } from "../../state/assistantStore";
 import { useFloorStore } from "../../state/floorStore";
@@ -178,11 +178,8 @@ export function JobBrief({
 }) {
   const openJob = useFloorStore((s) => s.openJob);
   const asks = job.question?.to === "you";
-  const meta = [
-    job.origin.type === "colleague" && `For ${job.origin.name}`,
-    job.project?.name,
-    job.agent?.name,
-  ]
+  const asker = askerOf(job);
+  const meta = [asker && `For ${asker}`, job.project?.name, job.agent?.name]
     .filter(Boolean)
     .join(" · ");
   return (
@@ -228,7 +225,7 @@ function JobFigure({ job }: { job: JobSummary }) {
   const pid = job.agent?.processId;
   const ring = useRing(pid);
   const asks = job.question?.to === "you";
-  const sender = job.origin.type === "colleague" ? job.origin.name : null;
+  const sender = askerOf(job);
   return (
     <li className={styles.q} data-kind={asks ? "question" : "result"} {...ring}>
       <button

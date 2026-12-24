@@ -261,6 +261,7 @@ impl Orchestrator {
 
     /// The worktree an agent just made: it works there from now on.
     pub(crate) fn note_worktree(&self, process: ProcessId, path: PathBuf) {
+        self.jobs.made_worktree(process, &path);
         self.neighbours
             .lock()
             .expect(LOCK_POISONED)

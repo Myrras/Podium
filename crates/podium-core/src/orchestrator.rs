@@ -27,7 +27,7 @@ use crate::error::{CoreError, CoreResult};
 use crate::events::{EventBus, PodiumEvent};
 use crate::ids::{CommentId, JobId, LinkId, TodoId};
 use crate::ids::{PendingId, ProcessId, ProjectId, ProposalId, ResponseId, ScratchpadId};
-use crate::jobs::{JobAgent, JobState, JobStore};
+use crate::jobs::{JobAgent, JobState, JobStore, OwnWorktree};
 use crate::platform::WslBackend;
 use crate::process::pty::{ExitCallback, PtyProcess, TermChunk};
 use crate::process::scrollback::{OutputActivity, ScrollbackBuffer};
@@ -2001,8 +2001,8 @@ impl Orchestrator {
         };
         let job = match job {
             Some(job) => {
-                let job = self.jobs.get(job.id)?.summary;
-                if job.state == JobState::Done || self.has_agent(&job) {
+                let job = self.jobs.get(job.id)?;
+                if job.summary.state == JobState::Done || self.has_agent(&job.summary) {
                     return Ok(());
                 }
                 Some(job)
@@ -2013,7 +2013,7 @@ impl Orchestrator {
         // asked for again — nor offered by the "suggest worktree" setting —
         // since that would make a `-2` copy. An unnamed request cannot be
         // matched, so it is passed on as it was. An agent on a job is told
-        // about neither: it was when it started.
+        // again only when it did not make the one it was told to.
         let made = entry.worktree
             && entry
                 .worktree_name
@@ -2032,7 +2032,10 @@ impl Orchestrator {
                 prompt: None,
                 todo_ids: Vec::new(),
                 scratchpad_ids: Vec::new(),
-                worktree: entry.worktree && !made && job.is_none(),
+                worktree: match &job {
+                    Some(job) => job.dispatch.worktree == OwnWorktree::Due,
+                    None => entry.worktree && !made,
+                },
                 worktree_name: entry.worktree_name.clone(),
                 suggest_worktree: !made && job.is_none(),
                 subagent: None,
@@ -2040,12 +2043,12 @@ impl Orchestrator {
                 job: None,
                 color: job
                     .as_ref()
-                    .and_then(|j| j.agent.as_ref())
+                    .and_then(|j| j.summary.agent.as_ref())
                     .and_then(|a| a.color.clone()),
             })
             .await?;
         if let Some(job) = &job {
-            self.link_agent(job.id, process_id, &[]);
+            self.link_agent(job.summary.id, process_id, &[]);
         }
         self.reassign_restored(
             project_id,
@@ -2055,7 +2058,7 @@ impl Orchestrator {
             &entry.scratchpad_ids,
         );
         if let Some(job) = job {
-            self.post_to_agent(job.id, process_id);
+            self.post_to_agent(job.summary.id, process_id);
         }
         Ok(())
     }
@@ -3921,11 +3924,11 @@ impl Orchestrator {
         let relaunch = match restart {
             Some((adapter, session, wsl)) => {
                 let stored = self.session_stored(&adapter, &session.id, wsl).await;
-                Some(restart_launch(
-                    &session,
-                    stored,
-                    self.jobs.by_process(id).is_some(),
-                ))
+                // Nothing about a worktree for the agent of a job, unless it
+                // still has to make it.
+                let job = self.jobs.by_process(id).and_then(|j| self.jobs.get(j).ok());
+                let settled = job.is_some_and(|j| j.dispatch.worktree != OwnWorktree::Due);
+                Some(restart_launch(&session, stored, settled))
             }
             None => None,
         };

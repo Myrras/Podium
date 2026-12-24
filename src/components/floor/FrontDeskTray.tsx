@@ -4,7 +4,7 @@ import { useState, type CSSProperties } from "react";
 
 import type { JobSummary } from "../../ipc/jobs";
 import { formatRelativeTime } from "../../lib/dateFormat";
-import { groupJobs } from "../../lib/jobs";
+import { askerOf, groupJobs } from "../../lib/jobs";
 import { useFloorStore } from "../../state/floorStore";
 import { useJobStore } from "../../state/jobStore";
 import styles from "./FrontDeskTray.module.css";
@@ -12,8 +12,7 @@ import styles from "./FrontDeskTray.module.css";
 /** More finished jobs than this get a search field. */
 const SEARCH_FROM = 10;
 
-const asker = (job: JobSummary) =>
-  job.origin.type === "colleague" ? job.origin.name : "You";
+const asker = (job: JobSummary) => askerOf(job) ?? "You";
 
 export function TrayButton() {
   const count = useJobStore((s) => groupJobs(s.jobs, s.order).done.length);

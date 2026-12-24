@@ -13,19 +13,20 @@ podium/
 ├─ .github/workflows/          # thin callers of Myrras/rust-base@v2 (ci, pr-checks, build, integration)
 ├─ crates/podium-core/src/
 │  ├─ orchestrator.rs          # Orchestrator — THE public entry point (all mutation goes through it)
-│  ├─ orchestrator/            # its job methods: jobs.rs, and the seams dispatch.rs, delivery.rs, lifecycle.rs
+│  ├─ orchestrator/            # its job methods: jobs.rs, dispatch.rs (gives a job its agent), office.rs (agents of jobs without a project), delivery.rs (types messages), lifecycle.rs (keeps the agent on its job), overlap.rs (agents in the same files, job_list / job_handover), intake.rs (Slack/Teams messages become jobs)
 │  ├─ project.rs               # project open/reload, cwd resolution (traversal-guarded)
 │  ├─ config.rs                # podium.yml serde types (deny_unknown_fields)
 │  ├─ process/                 # ProcessKind/Status/Spec, pty.rs (engine), scrollback.rs, supervisor.rs
 │  ├─ agent/                   # AgentAdapter trait + claude.rs (ClaudeCodeAdapter) + auggie.rs (AuggieAdapter), McpConnectInfo, settings.rs (agents.json), session_memory.rs, cleanup.rs (exited-agent sweep), folder_trust.rs (pre-accepted trust for the assistant workspace)
-│  ├─ mcp/                     # built-in MCP server (mod.rs) + the 43 tools (tools.rs, and job_tools.rs for the job ones) + stdio bridge (bridge.rs) + CLI subcommands (cli.rs)
-│  ├─ assistant.rs             # the personal assistant: headless Claude Code child, stream-json in/out, autonomy gate + proposals, transcript/memory store, pending queue
+│  ├─ mcp/                     # built-in MCP server (mod.rs) + the 45 tools (tools.rs, and job_tools.rs for the job ones) + stdio bridge (bridge.rs) + CLI subcommands (cli.rs)
+│  ├─ assistant.rs             # the personal assistant: headless Claude Code child, stream-json in/out, autonomy gate + proposals, transcript store, pending queue
 │  ├─ subagent.rs              # the assistant's sub-agents: kinds, phases, cap + queue (SubagentBook), launch restrictions, nudge texts
 │  ├─ responses.rs             # the assistant's Responses list (ResponseItem + persistent ResponseStore)
 │  ├─ jobs.rs                  # jobs: every request with its thread (Job + persistent JobStore)
-│  ├─ router.rs                # the dispatcher's one model call: which project a new job belongs to
-│  ├─ proactivity.rs           # EventBus watcher filing waiting / crashed agents and Slack/Teams messages as Responses items
-│  ├─ sweep.rs                 # the external sweep's own headless Haiku session (Slack/Teams routine check); only findings reach the assistant
+│  ├─ router.rs                # the dispatcher's one model call: which project a new job belongs to, and which rules apply
+│  ├─ rules.rs                 # the user's rules, the assistant's memory (RuleStore → rules.json), converted once from assistant-memory.md
+│  ├─ proactivity.rs           # EventBus watcher filing waiting / crashed agents as Responses items, and the timer of the external sweep
+│  ├─ sweep.rs                 # the external sweep's own headless Haiku session (Slack/Teams routine check); what it finds goes to orchestrator/intake.rs
 │  ├─ issues.rs                # the Git board: issues + PRs/MRs of a project's origin repo in Kanban columns (GitHub via `gh`, temporarily self-hosted GitLab)
 │  ├─ boards.rs                # persistent Git-board cache (BoardStore → boards.json, CachedBoard)
 │  ├─ worktree.rs              # Podium-managed git worktrees (create/list/remove under .podium/worktrees/)
@@ -45,9 +46,9 @@ podium/
 └─ src/                        # React + Vite frontend
    ├─ components/              # Sidebar, ProcessRow, TodoSubsection, TerminalPane/View, StatusDot, modals, …
    │  ├─ jobs/                 # job list, card, thread, composer and question (assistant panel)
-   │  └─ floor/                # Floor mode: map, rooms, desks with their jobs, front desk with its tray and paper flight
+   │  └─ floor/                # Floor mode: map, rooms, desks with their jobs and the lines between them, front desk with its tray and paper flight
    ├─ state/                   # Zustand stores (project, process, todo, job, layout, settings, theme, toast)
-   ├─ lib/                     # terminalRegistry, termProtocol, useAgentActivity, jobs (grouping), motion, …
+   ├─ lib/                     # terminalRegistry, termProtocol, useAgentActivity, jobs (grouping, who asked), motion, …
    └─ ipc/                     # typed command wrappers + event listeners + hand-written types
 ```
 

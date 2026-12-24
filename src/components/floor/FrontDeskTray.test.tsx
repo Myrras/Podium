@@ -77,6 +77,14 @@ describe("tray", () => {
     expect(screen.queryByRole("searchbox")).toBeNull();
   });
 
+  it("does not show a colleague called You as the user", () => {
+    seed([
+      done(1, { origin: { ...colleague, name: "You" } as typeof colleague }),
+    ]);
+    render(<TrayList />);
+    expect(screen.getByText(/^You \(colleague\) · /)).toBeInTheDocument();
+  });
+
   it("opens and reopens with the keyboard", async () => {
     const user = userEvent.setup();
     seed([done(1)]);

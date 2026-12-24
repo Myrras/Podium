@@ -13,6 +13,7 @@ import {
 } from "react";
 
 import type { JobSummary, ThreadEntry } from "../../ipc/jobs";
+import { askerOf } from "../../lib/jobs";
 import { subagentProcess } from "../../lib/subagents";
 import { watchInThread } from "../../state/agentActivityStore";
 import { useAssistantStore } from "../../state/assistantStore";
@@ -40,27 +41,14 @@ const AT_BOTTOM_PX = 40;
 /** Unsent messages per job, for as long as the app runs. */
 const drafts = new Map<string, string>();
 
-/** As people read a name: "Y o\u200bu" and "ＹＯＵ" are "You" too. */
-const looks = (name: string) =>
-  name
-    .normalize("NFKC")
-    .replace(/[\p{C}\p{Z}]/gu, "")
-    .toLowerCase();
-
 /** The name above each sender's messages. */
 function senderNames(job: JobSummary): Record<ThreadEntry["from"], string> {
-  const own = {
+  return {
     you: "You",
     agent: job.agent?.name ?? "Agent",
     dispatcher: "Dispatcher",
     podium: "Podium",
-  };
-  const name = job.origin.type === "colleague" ? job.origin.name : "Colleague";
-  // Anyone can call themselves "You" in Slack.
-  const taken = [...Object.values(own), "Agent"].map(looks);
-  return {
-    ...own,
-    colleague: taken.includes(looks(name)) ? `${name} (colleague)` : name,
+    colleague: askerOf(job) ?? "Colleague",
   };
 }
 
@@ -169,7 +157,7 @@ function Thread({
             <JobStatePill job={job} />
             <span className={styles.asker}>
               {job.origin.type === "colleague"
-                ? `Asked by ${senderNames(job).colleague} · ${job.origin.source}`
+                ? `Asked by ${askerOf(job)} · ${job.origin.source}`
                 : "You asked"}
             </span>
           </div>

@@ -3,12 +3,8 @@ import type { HTMLAttributes, ReactElement, ReactNode } from "react";
 import { CrosshairIcon } from "../icons";
 import type { JobSummary } from "../../ipc/jobs";
 import type { ProcessInfo } from "../../ipc/types";
-import {
-  askerOf,
-  deskState,
-  jobDeskState,
-  overlayOf,
-} from "../../lib/floor/rooms";
+import { deskState, jobDeskState, overlayOf } from "../../lib/floor/rooms";
+import { askerOf } from "../../lib/jobs";
 import { formatSince, pillState } from "../../lib/processStatus";
 import { useProcessActivity } from "../../lib/useAgentActivity";
 import { followCamera } from "../../lib/floor/follow";

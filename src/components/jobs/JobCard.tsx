@@ -3,6 +3,7 @@
 import type { JobSummary } from "../../ipc/jobs";
 import { formatRelativeTime } from "../../lib/dateFormat";
 import type { DeskState } from "../../lib/floor/types";
+import { askerOf } from "../../lib/jobs";
 import { Bot } from "../floor/Bot";
 import { JobQuestion, QuestionAnnouncer } from "./JobQuestion";
 import { JobStatePill } from "./JobStatePill";
@@ -24,11 +25,8 @@ export function JobCard({
   job: JobSummary;
   onOpen: (id: string, tab?: JobTab) => void;
 }) {
-  const meta = [
-    job.origin.type === "colleague" && `For ${job.origin.name}`,
-    job.project?.name,
-    job.agent?.name,
-  ]
+  const asker = askerOf(job);
+  const meta = [asker && `For ${asker}`, job.project?.name, job.agent?.name]
     .filter(Boolean)
     .join(" · ");
   return (

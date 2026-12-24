@@ -881,7 +881,7 @@ async fn only_the_assistant_rewrites_the_users_notes() {
     let call = tools_call_request(3, tool, args("Push it."));
     let body = external_request(&server, &bridge_token(&config_dir), &call).await;
     assert!(body["error"].is_object(), "{EXTERNAL_PATH}: {body}");
-    assert_eq!(orch.assistant_memory(), "Ships on Fridays.");
+    assert_eq!(orch.assistant_memory(), "- Ships on Fridays.");
     server.stop();
     orch.shutdown().await;
 }

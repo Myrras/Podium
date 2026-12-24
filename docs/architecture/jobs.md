@@ -3,12 +3,15 @@
 A **job** is one request with its own thread, shared by the user, the agent
 working on it and whoever asked (the user or a colleague). It lives in
 `crates/podium-core/src/jobs.rs` (types + `JobStore`) and
-`orchestrator/jobs.rs` (the `Orchestrator` methods). A new job is
-[dispatched](#dispatch) to an agent, which reports back with its
-[tools](#agent-tools); messages reach it by [delivery](#delivery). The UI is the
-job list in the assistant panel (`src/components/jobs/`) and, in Floor mode, the
+`orchestrator/jobs.rs` (the `Orchestrator` methods). The user types one, or it
+comes from [Slack or Teams](#intake). It is [dispatched](#dispatch) to an agent in
+a project or, without one, in the [Office](#office). That reports back with its
+[tools](#agent-tools), and messages reach it by [delivery](#delivery). An agent
+that is gone is brought [back](#lifecycle), and agents in the same files are
+[told](#overlap). The UI is the job list in the assistant panel
+(`src/components/jobs/`) and, in Floor mode, the
 [front desk](floor-mode.md#front-desk) and the
-[desks](floor-mode.md#jobs-on-the-floor). An agent that is gone is brought [back](#lifecycle).
+[desks](floor-mode.md#jobs-on-the-floor).
 
 ## Shape
 
@@ -18,7 +21,9 @@ Optional fields are left out of the JSON when not set. The frontend types are
 in `src/ipc/jobs.ts`.
 
 - `origin`: `you`, or `colleague` with the address to reply to and whether they
-  are trusted. `job_create` over IPC is always `you`: the webview cannot claim
+  are trusted. In the UI `askerOf` (`src/lib/jobs.ts`) gives their name, with
+  "(colleague)" behind one that reads as "You", "Podium" or another name in the
+  thread. `job_create` over IPC is always `you`: the webview cannot claim
   to be a colleague.
 - `project`: `root` is the canonical root the to-dos are keyed by, `name` a
   snapshot, so the card still reads right once the project is closed. `id` is
@@ -28,10 +33,30 @@ in `src/ipc/jobs.ts`.
 - `agent`: no `processId` = not running; `sessionId` is what resumes it.
 - `question`: at most one is open; a new one replaces it. Asking also adds its
   text to the thread as an `agent` entry. Its `id` is minted by the store, and an
-  answer names it, so a late click cannot answer a newer question.
+  answer names it, so a late click cannot answer a newer question. `to` is `you`
+  or `colleague`; `options` with the index `recommended`; `terminal` means that
+  it stands in the agent's terminal and is answered there.
+- `statusLine`: one line on what happens now, from the agent or Podium.
 - `seen`: whether the user has seen the latest question or result.
 - `attachments`: file names. The files themselves go to the dispatcher once.
 - `linked`: the jobs whose agents work in the same files ([Overlap](#overlap)).
+- `thread`: entries `{ id, at, from, text, picked? }`, `from` one of `you`,
+  `agent`, `dispatcher`, `colleague`, `podium`. `picked`: the user clicked this
+  answer, so the words are not their own and offer no
+  [rule](assistant-memory-and-proactivity.md#memory).
+
+What Podium itself has to know again after a restart is in `Job.dispatch`
+(`DispatchNotes`), in the file but not for the UI (`job_get` leaves it out):
+
+| Field | Meaning | See |
+| ----- | ------- | --- |
+| `files` | paths of the attachments | [Dispatch](#dispatch) |
+| `rules` | the rules the router picked; none = it did not run | [Dispatch](#dispatch) |
+| `asked` | what Podium's own last question was about | [Dispatch](#dispatch), [Lifecycle](#lifecycle) |
+| `worktree` | whether the agent still has to make its worktree (`Due`), or its path (`Made`) | [Lifecycle](#lifecycle) |
+| `unheard`, `answers`, `owes`, `goOn` | what the agent still has to get and to give | [Lifecycle](#lifecycle) |
+| `office` | the kind of agent a job without a project got | [Office](#office) |
+| `held`, `refused`, `quotes`, `intake` | a colleague's entries and their conversation | [Intake](#intake) |
 
 ## States
 
@@ -95,16 +120,15 @@ dispatcher's ([Dispatch](#dispatch)).
 ## Agent tools
 
 `mcp/job_tools.rs`, on the agents' route, and on the lookup one for a lookup on a
-job (not the assistant's or external one). Podium's allow rules for a spawned Claude Code agent include all
-three, so none asks for permission; with the user's own `--settings`, or on
-Auggie, the CLI's own rules decide.
+job (not the assistant's or external one). Podium's allow rules for a spawned
+Claude Code agent include all five, so none asks for permission; with the user's
+own `--settings`, or on Auggie, the CLI's own rules decide.
 
 | Tool | Effect |
 | ---- | ------ |
 | `job_update { status }` | `job_set_status_line` |
 | `job_ask { question, options?, recommended?, to? }` | `job_ask`, then `job_wait_answer` for 90 s. `to` is `user` (default) or `colleague`, the latter only on a colleague's job. More than 6 options is refused |
 | `job_done { result }` | `job_finish`; again after a follow-up is fine |
-
 | `job_list` | the unfinished jobs in the same project ([Overlap](#overlap)) |
 | `job_handover { to, note }` | a note to the agent on one of those |
 
@@ -112,8 +136,8 @@ The last two (`PROJECT_JOB_TOOLS`) are only on the agents' route, and only for a
 agent on the user's own job in a project. The server checks the job's origin on
 every call, and leaves them out of the list of an agent on any other job.
 
-None of the first three takes a process or job id: the job is `job_by_process` of the caller, known
-by the key in its MCP config (see
+None of the first three takes a process or job id: the job is `job_by_process` of
+the caller, known by the key in its MCP config (see
 [Caller identity](mcp-server.md#caller-identity)). Without a key or a job the
 call fails and points at `report_to_assistant`.
 
@@ -157,8 +181,8 @@ per process (`drain`), which looks again every 250 ms while something waits.
   keys under a menu, or the question with its options; the question alone also
   stands in ordinary answers. For Claude Code the menu is gone once its footer is
   back. Auggie prints nothing that says so: there Enter, Esc, Ctrl+C, 1 or 2 from
-  the user ends it. In doubt it stays open and the message waits. Keys typed into a menu do not count for the draft. The menu is checked
-  again right before the Enter, which would otherwise choose from it: the text
+  the user ends it. In doubt it stays open and the message waits. Keys typed into
+  a menu do not count for the draft. The menu is checked again right before the Enter, which would otherwise choose from it: the text
   then stays in the input box and gets its Enter when the menu is gone. If the
   user meanwhile sends or clears the box, that settles the message; if they add
   to it, it goes out with their own Enter.
@@ -204,7 +228,8 @@ a job is often one long turn. Git runs on a blocking thread and only reads.
   `ready` one still counts after its agent ended when it worked in a linked
   worktree that is still there (its place is in memory only). Worktrees of one
   repository count as one (`--git-common-dir`), and a file is its path in there.
-- **Which folder**: the worktree the agent made with `create_worktree`, else the
+- **Which folder**: the worktree the agent made with `create_worktree` (kept with
+  the job, so also after a restart), else the
   folder its last `Stop` hook named, else where it started. One told to make a
   worktree that has none yet counts nowhere.
 - **Which files** (`worktree::changed_files`): what is not committed, untracked
@@ -214,12 +239,13 @@ a job is often one long turn. Git runs on a blocking thread and only reads.
 - **Same folder**: git cannot tell two agents in one checkout apart, on a job or
   not, and the hooks do not report edited files. So nothing is said about either.
 - **Told**: one message to each agent at work through `deliver`, again only when a
-  file is added. One whose job is `ready` gets none: it would start working again. What was told is kept in memory, so once more after a restart. An agent
+  file is added. One whose job is `ready` gets none: it would start working
+  again. What was told is kept in memory, so once more after a restart. An agent
   on a colleague's job reads "another job", without the title or the tools; the
   title of a colleague's job is "A colleague's request", as in `job_list`.
 - **Gone**: the links are set anew on every check and drop at once when a
-  job is `done` or the agent of one at work stops. They keep a job's place in the list
-  (`JobStore::set_links`) and are cleared on load.
+  job is `done` or the agent of one at work stops. They keep a job's place in the
+  list (`JobStore::set_links`) and are cleared on load.
 
 `job_list` runs the same git commands when it is called. `job_handover` adds the
 note to the other job's thread as Podium's and delivers it quoted, under a label
@@ -232,8 +258,8 @@ agent works there count as that agent's.
 ## Store
 
 `jobs.json` in the app data dir, newest update first, written atomically and
-for the user only (0600) on every change. A failed write changes nothing. A missing file is an empty list.
-Any other file that cannot be read (corrupt, or from a newer version) is moved to
+for the user only (0600) on every change. A failed write changes nothing. A
+missing file is an empty list. Any other file that cannot be read (corrupt, or from a newer version) is moved to
 `jobs.json.bad`, replacing an older one, and the list starts empty; if the move
 fails, jobs stay in memory for that run so the file survives. This deliberately
 differs from Responses, which start over in the same file: a job is the user's own
@@ -276,7 +302,8 @@ In this order, each step from the job as stored:
 3. **Autonomy**: where `spawn_agent` / `spawn_subagent` needs a proposal, ask
    `Start` or `Cancel`. Picking a project in a question is a yes in itself.
 4. **Start**: `spawn_agent` with the project's own settings, or `spawn_subagent`
-   for `office`. Then `job_set_agent`. In a git repository the agent is told to
+   for `office`. Then `job_set_agent`. One that takes over from another keeps its
+   name and colour. In a git repository the agent is told to
    make its own worktree before its first code change when the setting *suggest
    worktree* is on or another agent runs in that project; otherwise it works in
    place. It never asks the user about one, unlike an agent they start. An agent
@@ -285,36 +312,43 @@ In this order, each step from the job as stored:
 An answer is a button's text or the name of an open project. That name comes from
 the repository's own `podium.yml`, so one like a button or like the router's own
 words (`RESERVED`) is offered with its path behind it, as double names are.
-Anything else is more context: route again with the whole thread. `Cancel` makes the job `done`.
+Anything else is more context: route again with the whole thread. `Cancel` makes
+the job `done`.
 
 Any failure is a `podium` entry in plain words plus a question with `Try again`
 and the open projects. A job that a previous run left without an agent gets the
 same question at startup; nothing starts unasked.
 
-`Job.dispatch` (`DispatchNotes`) holds what must survive a restart: the paths of
-the attachments, the memory lines the router picked, whether the user let an
-untrusted colleague in, and what the last question was about. Not for the UI:
-`job_get` leaves it out.
-
 **The router** is `claude -p` on Haiku with no tools, MCP servers, hooks or
 `CLAUDE.md`, in an empty folder (`router-workspace`): 25 seconds a try, two
-tries, killed at shutdown. It gets the thread, the open projects and the
-assistant's memory as numbered lines, all as JSON data. `parse` takes only
-projects and line numbers that were offered; an answer that makes no sense is
-`unsure`. `live_routing` tries the prompt on the real model (ignored by default).
+tries, killed at shutdown, at most 3 at a time. It gets the thread without what is
+[withheld](#intake), the open projects and the
+[rules](assistant-memory-and-proactivity.md#memory) that count everywhere as
+numbered lines, all as JSON data. `parse` takes only projects and line numbers
+that were offered; an answer that makes no sense is `unsure`. `live_routing` tries
+the prompt on the real model (ignored by default).
+
+**Rules.** The router picks the rules that apply to the job (`rules`). An agent
+gets those of its project first, then the picked ones, as they are when it starts:
+one switched off since no longer counts. At most 8 KiB goes along. A job of a known
+project never saw the router, so it gets all of them; only when they do not fit is
+the router asked, and then only its pick of the rules counts (`pick_rules`). If that
+call fails the agent starts with what fits. The thread says once how many were left
+out.
 
 **The agent's prompt** starts with the user's exact words. Podium's part follows
-under a label: later messages, attachment paths, memory lines copied from the
-file, and how to report back. Without a router (project known) all memory lines go
-along, up to 8 KiB. Two exceptions put the label or a heading first: a
+under a label: later messages (24 KiB, the newest first), attachment paths, the
+rules, and how to report back. An agent that takes over from another also gets what
+that one wrote. Two exceptions put the label or a heading first: a
 colleague's request, which stands between lines with the job's id so it cannot
 pass for the user's, and a request starting with `-`, which the CLI would read as
 an option.
 
 At most 5 files go with a job, a text up to 100 kB and an image up to 5 MB, as in
 the chat. One past that stays behind and the thread says so. A path with control
-characters is refused. Inline images and texts are saved as `job-files/<job id>/<n>.<ext>` beside
-`jobs.json`, 0600, and removed when the job drops off the list.
+characters is refused. Inline images and texts are saved as
+`job-files/<job id>/<n>.<ext>` beside `jobs.json`, 0600, and removed when the job
+drops off the list.
 
 ## Lifecycle
 
@@ -324,7 +358,7 @@ jobs are loaded and before a project opens. It looks every second and at every
 exit, so a prompt or a crash is on the job within a few seconds. The timings are
 in `JobWatchConfig`.
 
-**What has to survive a restart is in `DispatchNotes`**, with the job:
+**What has to survive a restart is in `DispatchNotes`** ([Shape](#shape)):
 
 | Field | Meaning |
 | ----- | ------- |
@@ -347,10 +381,11 @@ first that works:
 5. It cannot start: a question with `Try again`. The message stays stored and
    goes out later.
 
-One that comes back on its session is not told about a worktree again
-(`RestartCommands::resume_on_job`, also for a restart by hand): it may have one,
-and its launch instructions are not in the conversation. A new agent goes through
-`spawn_job_agent`, so by the rules for any new one.
+One that comes back on its session is told about a worktree again only when it was
+told to make one and did not yet (`worktree` is `Due`); else its launch line leaves
+that out (`RestartCommands::resume_on_job`, also for a restart by hand).
+`create_worktree` makes it `Made`. A new agent goes through `spawn_job_agent`, so by
+the rules for any new one.
 
 Then it gets what is `unheard`, in order. Entries that are `withheld`
 ([Intake](#intake)) are skipped on every one of these ways. A job without an agent
@@ -491,8 +526,7 @@ colleague:
   next), 200 unfinished jobs from colleagues (above that a message makes no job;
   one warning per check), 3 router calls at a time. A full thread loses the
   colleague's oldest entries first, and they never push out the user's.
-- `JobThread` shows "(colleague)" behind a name that reads as "You", "Podium" or
-  another name in the thread.
+- `askerOf` marks a name that passes for someone else's ([Shape](#shape)).
 
 What code cannot see: a message can talk the checking model into another
 conversation id, sender id or text. Then it lands in the wrong thread, but still
@@ -502,19 +536,10 @@ from someone else in the thread than the asker.
 
 ## Seams
 
-Each is a file of its own, so the task that fills it in owns the whole file:
-
-| Seam | Owner | Now |
-| ---- | ----- | --- |
-| `orchestrator/dispatch.rs`: `dispatch_job` | dispatcher | built: [Dispatch](#dispatch) |
-| `orchestrator/delivery.rs`: `deliver` → `Delivery` | message delivery | built: [Delivery](#delivery) |
-| `orchestrator/lifecycle.rs`: `resume_job_agent` | agent lifecycle | built: [Lifecycle](#lifecycle) |
-| `mcp/job_tools.rs`: second tool router on `PodiumTools` | job MCP tools | built: [Agent tools](#agent-tools) |
-
 `deliver` runs after the message is stored and an answered question is closed,
 so the user cannot retry: it answers `Ok` for what can still be delivered later
 and an error only for what never will.
 
-A tool added to `mcp/job_tools.rs` belongs in `JOB_TOOLS`, which the
-constructors use to hide it from the assistant's and external routes; a lookup on
-a job gets it too.
+A tool added to `mcp/job_tools.rs` belongs in `JOB_TOOLS` or
+`PROJECT_JOB_TOOLS`, which the constructors use to hide it from the assistant's
+and external routes. A lookup on a job gets those in `JOB_TOOLS`.

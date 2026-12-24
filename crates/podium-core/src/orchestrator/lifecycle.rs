@@ -24,7 +24,7 @@ use crate::events::PodiumEvent;
 use crate::ids::{JobId, ProcessId, ProjectId};
 use crate::jobs::{
     at_work, one_line, Asked, DispatchNotes, Job, JobAgent, JobProject, JobState, JobSummary, Owes,
-    Place, QuestionTo, ThreadEntry, ThreadFrom, GO_ON,
+    OwnWorktree, Place, QuestionTo, ThreadEntry, ThreadFrom, GO_ON,
 };
 use crate::proactivity::{waiting_agents, Asking};
 use crate::process::scrollback::OutputActivity;
@@ -203,8 +203,8 @@ impl Orchestrator {
                         prompt: None,
                         todo_ids: Vec::new(),
                         scratchpad_ids: Vec::new(),
-                        // It was told when it started.
-                        worktree: false,
+                        // Only when it was told and did not make it yet.
+                        worktree: job.dispatch.worktree == OwnWorktree::Due,
                         worktree_name: None,
                         args_override: None,
                         resume_session_id: Some(session),
@@ -329,6 +329,10 @@ impl Orchestrator {
     pub(super) fn link_agent(&self, id: JobId, process: ProcessId, knows: &[ThreadEntry]) {
         if let Some(agent) = self.job_agent(process) {
             self.jobs.link(id, &agent, knows);
+        }
+        // Its worktree is known by process, and this may be a new one.
+        if let Ok(OwnWorktree::Made(path)) = self.jobs.get(id).map(|job| job.dispatch.worktree) {
+            self.note_worktree(process, path);
         }
     }
 
@@ -1082,33 +1086,59 @@ mod tests {
 
     #[tokio::test]
     #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
-    async fn only_a_new_agent_is_told_about_a_worktree() {
+    async fn an_agent_is_told_about_a_worktree_until_it_made_one() {
         let mut rig = Rig::new().await;
+        let root = rig.dir.path().join("webshop");
+        let git = std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .arg(&root)
+            .status();
+        assert!(git.unwrap().success());
         assert!(rig.orch.agent_settings().suggest_worktree);
-        let (id, process) = rig.working().await;
+        let id = rig
+            .orch
+            .job_create("Fix the footer", Some(rig.project), JobOrigin::You, vec![])
+            .await
+            .unwrap()
+            .id;
+        let (process, _) = rig.running(id).await;
         let session = process.to_string();
         rig.told(process, &format!("<--session-id {session} worktree>"))
             .await;
-        let resumed = format!("<--resume {session}>");
 
-        // From its own row, without it, and in the next run.
+        // Stopped before it made one: told again, from its own row, without
+        // it, and in the next run.
+        let due = format!("<--resume {session} worktree>");
         rig.stop(id, process).await;
         rig.orch.job_send(id, "alpha").await.unwrap();
-        rig.told(process, &resumed).await;
+        rig.told(process, &due).await;
         rig.running(id).await;
         rig.orch.remove_process(process).await.unwrap();
         rig.orch.job_send(id, "beta").await.unwrap();
         let (process, _) = rig.running(id).await;
-        rig.told(process, &resumed).await;
+        rig.told(process, &due).await;
         rig.told(process, "beta^M").await;
         rig.restart().await;
         let (process, _) = rig.running(id).await;
+        rig.told(process, &due).await;
+
+        // It made one: never again, and where it works stays known.
+        let made = root.join(".podium/worktrees/footer");
+        rig.orch.note_worktree(process, made.clone());
+        let resumed = format!("<--resume {session}>");
+        rig.stop(id, process).await;
+        rig.orch.job_send(id, "gamma").await.unwrap();
         rig.told(process, &resumed).await;
+        rig.running(id).await;
+        rig.restart().await;
+        let (process, _) = rig.running(id).await;
+        rig.told(process, &resumed).await;
+        assert_eq!(rig.job(id).dispatch.worktree, OwnWorktree::Made(made));
 
         // Its session is gone: the next one goes by the rule for a new one.
         rig.stop(id, process).await;
         rig.cli.stored.store(false, Ordering::SeqCst);
-        rig.orch.job_send(id, "gamma").await.unwrap();
+        rig.orch.job_send(id, "delta").await.unwrap();
         let (process, _) = rig.running(id).await;
         rig.told(process, &format!("<--session-id {process} worktree>"))
             .await;
