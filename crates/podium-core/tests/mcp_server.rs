@@ -332,6 +332,9 @@ async fn tools_list_includes_scratchpad_tools() {
     }
     // A full sub-agent's question, on this route like its report.
     assert!(tools.contains(&"ask_assistant"), "{tools:?}");
+    for name in ["job_update", "job_ask", "job_done"] {
+        assert!(tools.contains(&name), "{name}: {tools:?}");
+    }
 
     server.stop();
 }
@@ -4866,7 +4869,7 @@ async fn only_the_bridge_token_and_route_reach_the_assistant_as_an_external_app(
         assert!(listed.contains(&tool), "{tool}: {listed:?}");
     }
     assert!(!listed.contains(&"add_response"), "{listed:?}");
-    for (path, count) in [("/mcp", 34), (ASSISTANT_PATH, 37), (LOOKUP_PATH, 11)] {
+    for (path, count) in [("/mcp", 37), (ASSISTANT_PATH, 37), (LOOKUP_PATH, 11)] {
         let session = open_session(&server, path).await;
         let listed = listed_tools(&server, path, &session).await;
         assert_eq!(listed.len(), count, "{path}: {listed:?}");

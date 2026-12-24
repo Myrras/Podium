@@ -70,8 +70,8 @@ pub struct AgentLaunchCtx<'a> {
     /// auto-memory. Ignored unless `subagent` is set.
     pub subagent_lean: bool,
     /// A secret only this session's MCP config carries (an `X-Podium-Caller`
-    /// header), by which Podium's MCP server tells which sub-agent is
-    /// calling — set for sub-agents, `None` for everything else.
+    /// header), by which Podium's MCP server tells which agent or sub-agent is
+    /// calling.
     pub caller_key: Option<&'a str>,
 }
 
@@ -766,6 +766,14 @@ const GO_AHEAD_DENY_RULES: &[&str] = &[
     r"Bash(glab mr create*\\\\-s*)",
 ];
 
+/// The job tools, unprompted: they only write to the caller's own job, and a
+/// question that waits on a permission prompt never reaches the user.
+const JOB_ALLOW_RULES: &[&str] = &[
+    "mcp__podium__job_update",
+    "mcp__podium__job_ask",
+    "mcp__podium__job_done",
+];
+
 /// What a spawned Claude Code agent's `--settings` carries: built on
 /// the same [`PEER_INBOUND_KEY`]/[`PEER_INBOUND_VALUE`] as
 /// [`peer_inbound_settings`], so the assistant and agents can never drift
@@ -775,7 +783,7 @@ fn agent_session_settings(hooks: Option<serde_json::Value>) -> String {
     let mut settings = serde_json::json!({
         PEER_INBOUND_KEY: PEER_INBOUND_VALUE,
         "permissions": {
-            "allow": GO_AHEAD_ALLOW_RULES,
+            "allow": ([GO_AHEAD_ALLOW_RULES, JOB_ALLOW_RULES].concat()),
             "deny": GO_AHEAD_DENY_RULES,
         },
     });
@@ -931,6 +939,7 @@ fn identity_prompt(ctx: &AgentLaunchCtx, peer_messaging: bool, push_rules: bool)
          you did and what is left.",
         ctx.process_id, ctx.project_id
     );
+    prompt.push_str(JOBS_NOTE);
     if !ctx.named {
         prompt.push_str(
             " This session has only a placeholder name: as your first action \
@@ -1003,6 +1012,14 @@ fn identity_prompt(ctx: &AgentLaunchCtx, peer_messaging: bool, push_rules: bool)
     }
     prompt
 }
+
+/// What a project agent is told about jobs.
+const JOBS_NOTE: &str = " You may be working on a Podium job, whose thread the user reads. Call \
+     job_update when you start on something new, job_ask instead of asking in \
+     the terminal, and job_done when you are finished; on a job, job_done takes \
+     the place of report_to_assistant for your final result. Messages typed \
+     into this session while you work come from the user, unless they start \
+     with a label saying otherwise.";
 
 /// How to treat a message from another Claude Code session — part of every
 /// identity of a CLI that can receive them.
@@ -1107,7 +1124,7 @@ pub(crate) fn write_assistant_mcp_config(mcp: &McpConnectInfo) -> CoreResult<Pat
 
 /// Write one MCP client config for `endpoint`. `caller_key`, when given,
 /// rides along as the `X-Podium-Caller` header ([`crate::mcp::CALLER_HEADER`]):
-/// how the server knows which sub-agent a call is from.
+/// how the server knows which agent a call is from.
 fn write_client_config(
     mcp: &McpConnectInfo,
     file_name: &str,
@@ -1884,6 +1901,10 @@ mod tests {
         let tokens = split_command(&plan.command);
         let blurb = &tokens[tokens.len() - 1];
         assert!(blurb.contains("report_to_assistant"));
+        for tool in ["job_update", "job_ask", "job_done"] {
+            assert!(blurb.contains(tool), "{tool}: {blurb}");
+        }
+        assert!(JOBS_NOTE.split_whitespace().count() < 120);
     }
 
     /// A Claude Code launch for one of the assistant's sub-agents.
@@ -2094,7 +2115,7 @@ mod tests {
             assert_eq!(server["headers"][crate::mcp::CALLER_HEADER], "key-123");
             assert_eq!(server["headers"]["Authorization"], "Bearer t");
         }
-        // A project agent carries no caller key.
+        // A launch given no key writes none.
         let (plan, _, process_id) = plan(None, &[], Some(&mcp));
         let _ = plan;
         let written: serde_json::Value = serde_json::from_str(
@@ -2296,6 +2317,9 @@ mod tests {
         };
         let (allow, deny) = (rules("allow"), rules("deny"));
         let denied = |cmd: &str| deny.iter().any(|r| bash_rule_matches(r, cmd));
+        for tool in ["job_update", "job_ask", "job_done"] {
+            assert!(allow.contains(&format!("mcp__podium__{tool}")), "{tool}");
+        }
 
         for cmd in [
             "git push",
@@ -2481,6 +2505,9 @@ mod tests {
                         "Bash(git push:*)",
                         "Bash(gh pr create:*)",
                         "Bash(glab mr create:*)",
+                        "mcp__podium__job_update",
+                        "mcp__podium__job_ask",
+                        "mcp__podium__job_done",
                     ],
                     "deny": GO_AHEAD_DENY_RULES,
                 },

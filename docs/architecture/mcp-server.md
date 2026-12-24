@@ -71,6 +71,16 @@ external route, 11 on the lookup route (see [Routes](#routes)).
 | `answer_subagent` | Same. |
 | `ask_assistant` | A sub-agent's question to the assistant. Every route but the assistant's, run only for a valid sub-agent caller key. |
 
+### Jobs
+
+| Tool | Meaning |
+| ---- | ------- |
+| `job_update` | The caller's job: one line on what it is doing now. |
+| `job_ask` | A question in that job's thread; waits 90 s for the answer. |
+| `job_done` | That job's result. |
+
+Agents' route only; see [Jobs](jobs.md#agent-tools).
+
 ### Talking to the assistant from outside
 
 | Tool | Meaning |
@@ -139,10 +149,16 @@ CLI hides.
 
 ## Caller identity
 
-Podium's sessions share one bearer token, so each sub-agent's MCP config also carries a
-per-sub-agent secret as `X-Podium-Caller` (`mcp::CALLER_HEADER`;
-`SubagentRecord.caller_key`, generated at spawn, resolved by
-`Orchestrator::subagent_for_caller` in constant time).
+Podium's sessions share one bearer token, so the MCP config of every agent
+Podium spawns, sub-agents included, also carries a secret of its own as
+`X-Podium-Caller` (`mcp::CALLER_HEADER`, generated at spawn). The server
+compares it in constant time:
+
+- `Orchestrator::process_for_caller`: which agent is calling
+  (`ManagedProcess.caller_key`). The job tools and `report_to_assistant` use it
+  to reach the caller's own job. A restart keeps the config, so the key.
+- `Orchestrator::subagent_for_caller`: whether the caller is a sub-agent
+  (`SubagentRecord.caller_key`, the same key). The rules below go by this one.
 
 `call_tool` (`refuse`, before the gate, so a refusal is never a proposal)
 refuses:
@@ -156,10 +172,11 @@ Any other call carrying a sub-agent's key (bar `ask_assistant`) also counts as
 that sub-agent going on: a `waiting` one is `running` again
 (`Orchestrator::subagent_resumed`).
 
-The key lives in the sub-agent's 0600 config file under
-`{app_data_dir}/mcp`, which a lookup is denied reading. A project agent with a
-shell could read it, like the bearer token. The OS user stays the trust
-boundary.
+The key lives in the session's 0600 config file under `{app_data_dir}/mcp`,
+which a lookup is denied reading. An agent with a shell could read another
+session's file, like the bearer token, and speak as that session. The key keeps
+agents from mistaking each other's jobs for their own; the OS user stays the
+trust boundary.
 
 ## Config files and the stdio bridge
 

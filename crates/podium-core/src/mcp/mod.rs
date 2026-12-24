@@ -19,6 +19,7 @@ pub mod tools;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::{Request, State};
 use axum::http::{header, StatusCode};
@@ -61,9 +62,9 @@ pub const EXTERNAL_PATH: &str = "/mcp-external";
 /// serving an external app. Agents have `PODIUM_PROCESS_ID` for that.
 pub(crate) const OWN_SESSION_ENV: &str = "PODIUM_OWN_SESSION";
 
-/// Request header carrying a sub-agent's caller key: a secret only that
-/// session's MCP config holds, by which the server tells which sub-agent a
-/// call comes from (the bearer token is shared by every session).
+/// Request header carrying a session's caller key: a secret only that
+/// session's MCP config holds, by which the server tells which agent or
+/// sub-agent a call comes from (the bearer token is shared by every session).
 pub const CALLER_HEADER: &str = "x-podium-caller";
 
 /// Handle to the running MCP server. Dropping it (or calling [`stop`])
@@ -107,6 +108,15 @@ impl Drop for McpServer {
 /// `config_dir` is where per-agent MCP config files (carrying the token) are
 /// written; it is wiped first so stale tokens from previous runs vanish.
 pub async fn start(orchestrator: Arc<Orchestrator>, config_dir: PathBuf) -> CoreResult<McpServer> {
+    start_with_answer_wait(orchestrator, config_dir, job_tools::ANSWER_WAIT).await
+}
+
+/// [`start`] with another wait for `job_ask`, so tests need not sit it out.
+pub async fn start_with_answer_wait(
+    orchestrator: Arc<Orchestrator>,
+    config_dir: PathBuf,
+    answer_wait: Duration,
+) -> CoreResult<McpServer> {
     if config_dir.exists() {
         std::fs::remove_dir_all(&config_dir)?;
     }
@@ -118,7 +128,11 @@ pub async fn start(orchestrator: Arc<Orchestrator>, config_dir: PathBuf) -> Core
     let service = StreamableHttpService::new(
         {
             let orchestrator = Arc::clone(&orchestrator);
-            move || Ok(PodiumTools::new(Arc::clone(&orchestrator)))
+            move || {
+                let mut tools = PodiumTools::new(Arc::clone(&orchestrator));
+                tools.answer_wait = answer_wait;
+                Ok(tools)
+            }
         },
         Arc::new(LocalSessionManager::default()),
         StreamableHttpServerConfig::default().with_cancellation_token(cancel.child_token()),

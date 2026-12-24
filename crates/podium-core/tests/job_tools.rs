@@ -1,0 +1,559 @@
+//! The job tools over a real MCP server: each agent reaches its own job, by
+//! the caller key only its MCP config holds.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use podium_core::mcp::{
+    self, McpServer, ASSISTANT_PATH, CALLER_HEADER, EXTERNAL_PATH, LOOKUP_PATH,
+};
+use podium_core::{
+    AdapterRegistry, AgentAdapter, AgentLaunchCtx, CoreResult, Job, JobAgent, JobId, JobOrigin,
+    JobState, LaunchPlan, Orchestrator, ProcessId, ProjectId, QuestionTo, SubagentConfig,
+    SubagentKind, ThreadFrom,
+};
+use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::time::{sleep, timeout};
+
+const TEST_TIMEOUT: Duration = Duration::from_secs(30);
+const JOB_TOOLS: [&str; 3] = ["job_update", "job_ask", "job_done"];
+
+/// Sleeps, and keeps each launch's caller key: what a real adapter writes into
+/// that session's MCP config.
+#[derive(Default)]
+struct KeyAdapter {
+    keys: Mutex<HashMap<ProcessId, String>>,
+}
+
+impl AgentAdapter for KeyAdapter {
+    fn id(&self) -> &'static str {
+        "keyfake"
+    }
+
+    fn display_name(&self) -> &'static str {
+        "Key fake"
+    }
+
+    fn binary(&self) -> &'static str {
+        "keyfake"
+    }
+
+    fn build_launch(&self, ctx: &AgentLaunchCtx) -> CoreResult<LaunchPlan> {
+        if let Some(key) = ctx.caller_key {
+            self.keys
+                .lock()
+                .unwrap()
+                .insert(ctx.process_id, key.to_string());
+        }
+        Ok(LaunchPlan {
+            command: "sleep 30".to_string(),
+            env: Vec::new(),
+            restart: None,
+        })
+    }
+
+    fn is_available(&self, _wsl: Option<&podium_core::platform::WslBackend>) -> bool {
+        true
+    }
+}
+
+struct Rig {
+    orch: Arc<Orchestrator>,
+    server: McpServer,
+    adapter: Arc<KeyAdapter>,
+    project: ProjectId,
+    dir: tempfile::TempDir,
+}
+
+/// An agent, the key it calls with, and its job.
+struct Agent {
+    process: ProcessId,
+    key: String,
+    job: JobId,
+}
+
+impl Rig {
+    async fn new(answer_wait: Duration) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let adapter = Arc::new(KeyAdapter::default());
+        let orch = Arc::new(
+            Orchestrator::new()
+                .with_adapters(AdapterRegistry::new(vec![adapter.clone()]))
+                .with_subagent_config(SubagentConfig {
+                    adapter_id: "keyfake".to_string(),
+                    ..SubagentConfig::default()
+                }),
+        );
+        orch.set_assistant_workspace(dir.path().join("assistant-workspace"))
+            .unwrap();
+        let server =
+            mcp::start_with_answer_wait(Arc::clone(&orch), dir.path().join("mcp"), answer_wait)
+                .await
+                .unwrap();
+        let root = dir.path().join("webshop");
+        std::fs::create_dir_all(&root).unwrap();
+        let project = orch.open_project(root).await.unwrap();
+        Self {
+            orch,
+            server,
+            adapter,
+            project,
+            dir,
+        }
+    }
+
+    /// A project agent, on no job yet.
+    async fn spawn(&self) -> (ProcessId, String) {
+        let process = self
+            .orch
+            .spawn_agent(
+                self.project,
+                Some("keyfake".to_string()),
+                None,
+                None,
+                Vec::new(),
+                Vec::new(),
+                false,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        (process, self.key(process))
+    }
+
+    fn key(&self, process: ProcessId) -> String {
+        self.adapter.keys.lock().unwrap()[&process].clone()
+    }
+
+    async fn agent_on(&self, origin: JobOrigin) -> Agent {
+        let (process, key) = self.spawn().await;
+        let job = self
+            .orch
+            .job_create("Fix the login redirect", None, origin, Vec::new())
+            .await
+            .unwrap()
+            .id;
+        self.orch
+            .job_set_agent(
+                job,
+                JobAgent {
+                    process_id: Some(process),
+                    session_id: None,
+                    name: "checkout-fix".to_string(),
+                    color: None,
+                },
+            )
+            .unwrap();
+        Agent { process, key, job }
+    }
+
+    async fn agent(&self) -> Agent {
+        self.agent_on(JobOrigin::You).await
+    }
+
+    fn job(&self, id: JobId) -> Job {
+        self.orch.job_get(id).unwrap()
+    }
+
+    /// Open a session on the agents' route.
+    async fn session(&self) -> Session {
+        Session::open(&self.server, "/mcp", self.server.token()).await
+    }
+}
+
+struct Session {
+    url: String,
+    path: &'static str,
+    token: String,
+    id: String,
+}
+
+impl Session {
+    async fn open(server: &McpServer, path: &'static str, token: &str) -> Self {
+        let mut session = Self {
+            url: server.url().to_string(),
+            path,
+            token: token.to_string(),
+            id: String::new(),
+        };
+        let init = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18", "capabilities": {},
+                "clientInfo": { "name": "podium-test", "version": "0.0.0" },
+            },
+        });
+        let response = session.post(None, &init).await;
+        session.id = response
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("mcp-session-id")
+                    .then(|| value.trim().to_string())
+            })
+            .expect("Mcp-Session-Id header");
+        let initialized = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+        session.post(None, &initialized).await;
+        session
+    }
+
+    /// One HTTP/1.0 POST, so the body is close-delimited rather than chunked.
+    async fn post(&self, key: Option<&str>, body: &Value) -> String {
+        let addr = self.url.strip_prefix("http://").unwrap();
+        let body = body.to_string();
+        let mut headers = format!("Authorization: Bearer {}\r\n", self.token);
+        if !self.id.is_empty() {
+            headers.push_str(&format!("Mcp-Session-Id: {}\r\n", self.id));
+        }
+        if let Some(key) = key {
+            headers.push_str(&format!("{CALLER_HEADER}: {key}\r\n"));
+        }
+        let request = format!(
+            "POST {} HTTP/1.0\r\nHost: {addr}\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            self.path,
+            body.len()
+        );
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        timeout(TEST_TIMEOUT, stream.read_to_end(&mut response))
+            .await
+            .expect("timely response")
+            .unwrap();
+        String::from_utf8_lossy(&response).into_owned()
+    }
+
+    /// The JSON-RPC answer to `method`.
+    async fn rpc(&self, key: Option<&str>, method: &str, params: Value) -> Value {
+        let body = json!({ "jsonrpc": "2.0", "id": 2, "method": method, "params": params });
+        let response = self.post(key, &body).await;
+        let payload = &response[response.find("\r\n\r\n").expect("a body")..];
+        // A plain JSON body, or one `data:` line per SSE event.
+        payload
+            .lines()
+            .filter_map(|line| {
+                serde_json::from_str::<Value>(line.strip_prefix("data:").unwrap_or(line).trim())
+                    .ok()
+            })
+            .find(|value| value["id"] == 2)
+            .unwrap_or_else(|| panic!("no answer in {response}"))
+    }
+
+    /// A tool's text, or its error message. The key is in neither.
+    async fn call(&self, key: Option<&str>, tool: &str, args: Value) -> Result<String, String> {
+        let answer = self
+            .rpc(
+                key,
+                "tools/call",
+                json!({ "name": tool, "arguments": args }),
+            )
+            .await;
+        if let Some(key) = key {
+            assert!(!answer.to_string().contains(key), "the key leaked");
+        }
+        match answer["error"]["message"].as_str() {
+            Some(error) => Err(error.to_string()),
+            None => Ok(answer["result"]["content"][0]["text"]
+                .as_str()
+                .expect("text content")
+                .to_string()),
+        }
+    }
+
+    async fn tools(&self) -> Vec<String> {
+        self.rpc(None, "tools/list", json!({})).await["result"]["tools"]
+            .as_array()
+            .expect("tools array")
+            .iter()
+            .filter_map(|tool| tool["name"].as_str().map(str::to_string))
+            .collect()
+    }
+}
+
+#[cfg_attr(windows, ignore = "the fake agent runs `sleep`")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_updates_asks_and_hands_in_its_result() {
+    let rig = Rig::new(TEST_TIMEOUT).await;
+    let agent = rig.agent().await;
+    let session = rig.session().await;
+    let key = Some(agent.key.as_str());
+
+    session
+        .call(key, "job_update", json!({ "status": "Reading the router" }))
+        .await
+        .unwrap();
+    assert_eq!(rig.job(agent.job).summary.status_line, "Reading the router");
+
+    let asking = {
+        let session = Session::open(&rig.server, "/mcp", rig.server.token()).await;
+        let key = agent.key.clone();
+        tokio::spawn(async move {
+            let args = json!({
+                "question": "Redirect to the cart or the home page?",
+                "options": ["Cart", "Home"],
+                "recommended": 0,
+            });
+            session.call(Some(&key), "job_ask", args).await
+        })
+    };
+    let question = timeout(TEST_TIMEOUT, async {
+        loop {
+            if let Some(question) = rig.job(agent.job).summary.question {
+                return question;
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("a question");
+    assert_eq!(question.options, ["Cart", "Home"]);
+    assert_eq!(question.recommended, Some(0));
+    assert_eq!(question.to, QuestionTo::You);
+    assert_eq!(rig.job(agent.job).summary.state, JobState::NeedsYou);
+    rig.orch
+        .job_answer(agent.job, question.id, "Cart")
+        .await
+        .unwrap();
+    assert_eq!(asking.await.unwrap().unwrap(), "Cart");
+
+    for result in [
+        "Redirects to the cart; tests pass.",
+        "Also the guest checkout.",
+    ] {
+        session
+            .call(key, "job_done", json!({ "result": result }))
+            .await
+            .unwrap();
+        let job = rig.job(agent.job);
+        assert_eq!(job.summary.state, JobState::Ready);
+        let last = job.thread.last().unwrap();
+        assert_eq!((last.from, last.text.as_str()), (ThreadFrom::Agent, result));
+    }
+
+    for (tool, args) in [
+        ("job_update", json!({ "status": " " })),
+        ("job_ask", json!({ "question": "" })),
+        ("job_done", json!({ "result": "" })),
+    ] {
+        session.call(key, tool, args).await.unwrap_err();
+    }
+    rig.orch.shutdown().await;
+}
+
+#[cfg_attr(windows, ignore = "the fake agent runs `sleep`")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_nobody_answers_in_time_stays_open() {
+    let rig = Rig::new(Duration::from_millis(20)).await;
+    let agent = rig.agent().await;
+    let session = rig.session().await;
+    let key = Some(agent.key.as_str());
+
+    let reply = session
+        .call(key, "job_ask", json!({ "question": "Merge now?" }))
+        .await
+        .unwrap();
+    assert!(reply.contains("arrives as a message"), "{reply}");
+    let question = rig.job(agent.job).summary.question.expect("still open");
+    rig.orch
+        .job_answer(agent.job, question.id, "Yes")
+        .await
+        .unwrap();
+
+    let many = json!({ "question": "Which?", "options": ["a", "b", "c", "d", "e", "f", "g"] });
+    let error = session.call(key, "job_ask", many).await.unwrap_err();
+    assert!(error.contains("at most 6"), "{error}");
+    let theirs = json!({ "question": "Which page?", "to": "colleague" });
+    let error = session
+        .call(key, "job_ask", theirs.clone())
+        .await
+        .unwrap_err();
+    assert!(error.contains("did not come from a colleague"), "{error}");
+    assert_eq!(rig.job(agent.job).summary.question, None);
+
+    let colleague = rig
+        .agent_on(JobOrigin::Colleague {
+            name: "Alice".to_string(),
+            source: "Slack".to_string(),
+            conversation: "C-fictitious".to_string(),
+            thread: "1".to_string(),
+            trusted: true,
+        })
+        .await;
+    session
+        .call(Some(&colleague.key), "job_ask", theirs)
+        .await
+        .unwrap();
+    let job = rig.job(colleague.job);
+    assert_eq!(job.summary.state, JobState::Working);
+    assert_eq!(job.summary.question.unwrap().to, QuestionTo::Colleague);
+    rig.orch.shutdown().await;
+}
+
+#[cfg_attr(windows, ignore = "the fake agent runs `sleep`")]
+#[tokio::test(flavor = "multi_thread")]
+async fn no_agent_reaches_another_agents_job() {
+    let rig = Rig::new(Duration::from_millis(20)).await;
+    let a = rig.agent().await;
+    let b = rig.agent().await;
+    assert_ne!(a.key, b.key);
+    assert_eq!(a.key.len(), 64);
+    let session = rig.session().await;
+    let before = rig.job(b.job);
+
+    for (tool, args) in [
+        ("job_update", json!({ "status": "Mine" })),
+        ("job_ask", json!({ "question": "Mine?" })),
+        ("job_done", json!({ "result": "Mine" })),
+    ] {
+        // Ids in the arguments are not read: the key alone picks the job.
+        let mut spoofed = args.clone();
+        spoofed["process_id"] = json!(b.process.to_string());
+        spoofed["job_id"] = json!(b.job.to_string());
+        session.call(Some(&a.key), tool, spoofed).await.unwrap();
+
+        let (_, jobless) = rig.spawn().await;
+        for key in [None, Some("not-a-key"), Some(jobless.as_str())] {
+            let error = session.call(key, tool, args.clone()).await.unwrap_err();
+            assert!(error.contains("report_to_assistant"), "{error}");
+            assert!(!error.contains(&a.key) && !error.contains(&b.key));
+        }
+    }
+    // Nor does a report that names the other agent.
+    let report = json!({ "process_id": b.process.to_string(), "summary": "Not mine" });
+    session
+        .call(Some(&a.key), "report_to_assistant", report)
+        .await
+        .unwrap();
+    assert_eq!(rig.job(b.job), before);
+    rig.orch.shutdown().await;
+}
+
+#[cfg_attr(windows, ignore = "the fake agent runs `sleep`")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_report_from_an_agent_on_a_job_is_its_result() {
+    let rig = Rig::new(TEST_TIMEOUT).await;
+    let agent = rig.agent().await;
+    let session = rig.session().await;
+    let report = |process: ProcessId, summary: &str| json!({ "process_id": process.to_string(), "summary": summary });
+
+    let (jobless, jobless_key) = rig.spawn().await;
+    let reply = session
+        .call(
+            Some(&jobless_key),
+            "report_to_assistant",
+            report(jobless, "Looked at it."),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply, "Reported to the assistant.");
+
+    let reply = session
+        .call(
+            Some(&agent.key),
+            "report_to_assistant",
+            report(agent.process, "Fixed."),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        reply,
+        "Reported to the assistant and saved as the result of your job."
+    );
+    let job = rig.job(agent.job);
+    assert_eq!(job.summary.state, JobState::Ready);
+    assert_eq!(job.thread.last().unwrap().text, "Fixed.");
+
+    rig.orch.set_assistant_enabled(false).await.unwrap();
+    let reply = session
+        .call(
+            Some(&agent.key),
+            "report_to_assistant",
+            report(agent.process, "Fixed the guests too."),
+        )
+        .await
+        .unwrap();
+    assert!(
+        reply.starts_with("Saved as the result of your job."),
+        "{reply}"
+    );
+    assert_eq!(
+        rig.job(agent.job).thread.last().unwrap().text,
+        "Fixed the guests too."
+    );
+    let reply = session
+        .call(
+            Some(&jobless_key),
+            "report_to_assistant",
+            report(jobless, "Nothing new."),
+        )
+        .await
+        .unwrap();
+    assert!(reply.contains("nothing was delivered"), "{reply}");
+    rig.orch.shutdown().await;
+}
+
+#[cfg_attr(windows, ignore = "the fake agent runs `sleep`")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sub_agents_key_still_names_that_sub_agent_only() {
+    let rig = Rig::new(TEST_TIMEOUT).await;
+    let session = rig.session().await;
+    let sub = rig
+        .orch
+        .spawn_subagent(SubagentKind::Full, "Count the fixtures", None, None)
+        .await
+        .unwrap()
+        .process_id;
+    let key = rig.key(sub);
+    assert_eq!(rig.orch.subagent_for_caller(&key), Some(sub));
+    let (agent, agent_key) = rig.spawn().await;
+    assert_eq!(rig.orch.subagent_for_caller(&agent_key), None, "{agent}");
+
+    let error = session
+        .call(Some(&key), "job_done", json!({ "result": "Done" }))
+        .await
+        .unwrap_err();
+    assert!(error.contains("report_to_assistant"), "{error}");
+    // A project agent's key does not let it report for the sub-agent.
+    let report = json!({ "process_id": sub.to_string(), "summary": "Done" });
+    session
+        .call(Some(&agent_key), "report_to_assistant", report.clone())
+        .await
+        .unwrap_err();
+    let reply = session
+        .call(Some(&key), "report_to_assistant", report)
+        .await
+        .unwrap();
+    assert!(reply.contains("Your task is done"), "{reply}");
+    rig.orch.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_agents_route_lists_the_job_tools() {
+    let rig = Rig::new(TEST_TIMEOUT).await;
+    let bridge: Value = serde_json::from_str(
+        &std::fs::read_to_string(rig.dir.path().join("mcp/server.json")).unwrap(),
+    )
+    .unwrap();
+    let external = bridge["token"].as_str().unwrap().to_string();
+    let own = rig.server.token().to_string();
+    for (path, token, listed) in [
+        ("/mcp", &own, true),
+        (ASSISTANT_PATH, &own, false),
+        (LOOKUP_PATH, &own, false),
+        (EXTERNAL_PATH, &external, false),
+    ] {
+        let session = Session::open(&rig.server, path, token).await;
+        let tools = session.tools().await;
+        for tool in JOB_TOOLS {
+            assert_eq!(tools.iter().any(|t| t == tool), listed, "{tool} on {path}");
+            if !listed {
+                let args = json!({ "status": "s", "question": "q", "result": "r" });
+                session.call(None, tool, args).await.unwrap_err();
+            }
+        }
+    }
+}

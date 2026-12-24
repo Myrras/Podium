@@ -220,7 +220,8 @@ impl Orchestrator {
 #[allow(dead_code)]
 impl Orchestrator {
     /// Put an agent on the job; a `starting` job is `working` from then on.
-    pub(crate) fn job_set_agent(&self, id: JobId, agent: JobAgent) -> CoreResult<()> {
+    /// Public for the MCP tests in `tests/job_tools.rs`.
+    pub fn job_set_agent(&self, id: JobId, agent: JobAgent) -> CoreResult<()> {
         self.jobs.set_agent(id, agent).map(|_| ())
     }
 

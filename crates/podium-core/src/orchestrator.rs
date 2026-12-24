@@ -191,6 +191,9 @@ struct ManagedProcess {
     /// CLI session it is on (see [`AgentSession`]). `None` for everything
     /// else.
     session: Option<AgentSession>,
+    /// For an agent: the secret its MCP config carries (see
+    /// [`Orchestrator::process_for_caller`]). A restart keeps the config.
+    caller_key: Option<String>,
 }
 
 /// An agent's CLI session: the commands a restart picks from
@@ -877,6 +880,20 @@ impl Orchestrator {
             .expect(LOCK_POISONED)
             .subagents
             .caller(key)
+    }
+
+    /// The agent whose MCP config carries caller key `key`, sub-agent or not.
+    pub(crate) fn process_for_caller(&self, key: &str) -> Option<ProcessId> {
+        let inner = self.inner.lock().expect(LOCK_POISONED);
+        inner
+            .processes
+            .iter()
+            .find(|(_, p)| {
+                p.caller_key
+                    .as_deref()
+                    .is_some_and(|k| crate::mcp::constant_time_eq(k.as_bytes(), key.as_bytes()))
+            })
+            .map(|(id, _)| *id)
     }
 
     /// Whether `id` is one of the assistant's sub-agents.
@@ -3128,15 +3145,13 @@ impl Orchestrator {
             merged_args.extend(extra);
         }
         let command_override = ov.and_then(|o| o.command.as_deref());
-        // A sub-agent's secret for the MCP server to know its calls by; the
+        // The agent's secret for the MCP server to know its calls by; the
         // per-run bearer token is shared by every session.
-        let caller_key = subagent.map(|_| {
-            format!(
-                "{}{}",
-                uuid::Uuid::new_v4().simple(),
-                uuid::Uuid::new_v4().simple()
-            )
-        });
+        let caller_key = format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
         let plan = adapter.build_launch(&AgentLaunchCtx {
             project_id,
             process_id,
@@ -3152,7 +3167,7 @@ impl Orchestrator {
             suggest_worktree: global.suggest_worktree && suggest_worktree && !worktree,
             subagent,
             subagent_lean,
-            caller_key: caller_key.as_deref(),
+            caller_key: Some(&caller_key),
         })?;
         // A sub-agent is never restarted (Podium refuses it) nor remembered,
         // so it carries no session to resume.
@@ -3223,6 +3238,7 @@ impl Orchestrator {
                 p.spawn_args = args_override;
                 p.spawn_worktree = worktree;
                 p.spawn_worktree_name = worktree_name.clone();
+                p.caller_key = Some(caller_key.clone());
             }
             // Admitted under the same lock as the insert, so two spawns
             // racing for the last slot cannot both take it.
@@ -3235,7 +3251,7 @@ impl Orchestrator {
                     Utc::now(),
                 );
                 if let Some(record) = inner.subagents.get_mut(&process_id) {
-                    record.caller_key = caller_key;
+                    record.caller_key = Some(caller_key);
                 }
                 publish_subagents(inner, &self.events);
                 phase
@@ -5233,6 +5249,7 @@ fn insert_process(
             spawn_worktree_name: None,
             seq,
             session: None,
+            caller_key: None,
         },
     );
 }
