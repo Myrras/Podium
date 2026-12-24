@@ -40,6 +40,10 @@ interface Entry {
   nextSeq: number;
   /** Bumped on every (re-)attach; stale channel callbacks check it. */
   generation: number;
+  /** Snapshots still being parsed. */
+  replaying: number;
+  /** Answer the queries in the next snapshot, even unopened. */
+  answerSnapshot: boolean;
 }
 
 const entries = new Map<ProcessId, Entry>();
@@ -62,11 +66,17 @@ function handleTermEvent(
   const entry = entries.get(processId);
   if (!entry || entry.generation !== generation) return; // stale channel
   switch (event.type) {
-    case "snapshot":
+    case "snapshot": {
       entry.terminal.reset();
-      entry.terminal.write(base64ToBytes(event.dataB64));
+      const stale = !entry.answerSnapshot;
+      entry.answerSnapshot = false;
+      if (stale) entry.replaying += 1;
+      entry.terminal.write(base64ToBytes(event.dataB64), () => {
+        if (stale) entry.replaying -= 1;
+      });
       entry.nextSeq = event.seq;
       break;
+    }
     case "data":
       if (event.seq < entry.nextSeq) return; // covered by the snapshot
       entry.terminal.write(base64ToBytes(event.dataB64));
@@ -96,6 +106,8 @@ function attach(processId: ProcessId): void {
 export function acquireTerminal(
   processId: ProcessId,
   options: TerminalOptions,
+  // A just-started program (fish, Auggie) still waits for the reply to its query.
+  answerSnapshot = false,
 ): Terminal {
   const existing = entries.get(processId);
   if (existing) return existing.terminal;
@@ -110,18 +122,35 @@ export function acquireTerminal(
     scrollback: 10_000,
     theme: options.theme,
   });
-  terminal.onData((data) => writeInput(processId, data));
+  const entry: Entry = {
+    terminal,
+    nextSeq: 0,
+    generation: 0,
+    replaying: 0,
+    answerSnapshot,
+  };
+  // Unopened, xterm's replies to queries in replayed scrollback are stale: not input.
+  terminal.onData((data) => {
+    if (entry.replaying > 0 && !terminal.element) return;
+    writeInput(processId, data);
+  });
   // A terminal renders to a canvas, so its selection never reaches the
   // document — push it to the assistant's context tracker by hand.
   terminal.onSelectionChange(() => setSelectedText(terminal.getSelection()));
 
-  entries.set(processId, {
-    terminal,
-    nextSeq: 0,
-    generation: 0,
-  });
+  entries.set(processId, entry);
   attach(processId);
   return terminal;
+}
+
+export function hasTerminal(processId: ProcessId): boolean {
+  return entries.has(processId);
+}
+
+/** Give a mounted terminal the keyboard; no-op without one. */
+export function focusTerminal(processId: ProcessId): void {
+  const terminal = entries.get(processId)?.terminal;
+  if (terminal?.element?.isConnected) terminal.focus();
 }
 
 /**

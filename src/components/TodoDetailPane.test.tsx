@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // The stores pull in the IPC layer; jsdom has no Tauri bridge.
@@ -13,8 +13,10 @@ const { openUrlMock } = vi.hoisted(() => ({ openUrlMock: vi.fn() }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: openUrlMock }));
 
 import type { TodoComment, TodoInfo } from "../ipc/types";
+import { editCommentDrafts, newCommentDrafts } from "../lib/commentDrafts";
 import { useLayoutStore } from "../state/layoutStore";
 import { useTodoStore } from "../state/todoStore";
+import { Popover } from "./Popover";
 import { TodoDetailPane } from "./TodoDetailPane";
 
 const initialTodo = useTodoStore.getState();
@@ -88,6 +90,8 @@ describe("TodoDetailPane", () => {
     useTodoStore.setState(initialTodo, true);
     useLayoutStore.setState(initialLayout, true);
     openUrlMock.mockClear();
+    newCommentDrafts.clear();
+    editCommentDrafts.clear();
   });
 
   it("renders the to-do title, description, and comments", () => {
@@ -229,6 +233,56 @@ describe("TodoDetailPane", () => {
     });
   });
 
+  it("saves a title edit when a popover close blurs it", () => {
+    const { updateTodo } = seed();
+    const anchor = document.createElement("button");
+    document.body.append(anchor);
+    const onClose = vi.fn();
+    render(
+      <Popover anchor={anchor} onClose={onClose}>
+        <TodoDetailPane projectId={PROJECT} todoId={TODO} />
+      </Popover>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit title" }));
+    const input = screen.getByRole("textbox", { name: "Edit title" });
+    input.focus();
+    fireEvent.change(input, { target: { value: " Ship the export " } });
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(updateTodo).toHaveBeenCalledWith(PROJECT, TODO, {
+      text: "Ship the export",
+    });
+  });
+
+  it("does not save a title edit cancelled with Escape, nor on the blur after it", () => {
+    const { updateTodo } = seed();
+    render(<TodoDetailPane projectId={PROJECT} todoId={TODO} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit title" }));
+    const input = screen.getByRole("textbox", { name: "Edit title" });
+    fireEvent.change(input, { target: { value: "Nope" } });
+    // Chromium blurs the input as Esc removes it: both land in one batch.
+    act(() => {
+      fireEvent.keyDown(input, { key: "Escape" });
+      fireEvent.blur(input);
+    });
+
+    expect(updateTodo).not.toHaveBeenCalled();
+  });
+
+  it("cancels a comment edit on Escape and marks the key handled", () => {
+    const { editComment } = seed({ comments: [comment()] });
+    render(<TodoDetailPane projectId={PROJECT} todoId={TODO} />);
+
+    fireEvent.click(screen.getByLabelText("Edit comment"));
+    const box = screen.getByRole("textbox", { name: "Edit comment" });
+    expect(fireEvent.keyDown(box, { key: "Escape" })).toBe(false);
+    expect(screen.queryByRole("textbox", { name: "Edit comment" })).toBeNull();
+    expect(editComment).not.toHaveBeenCalled();
+  });
+
   it("cancels a title edit on Escape without saving", () => {
     const { updateTodo } = seed();
     render(<TodoDetailPane projectId={PROJECT} todoId={TODO} />);
@@ -339,4 +393,95 @@ describe("TodoDetailPane", () => {
       "https://gitlab.example.com/acme/web/-/issues/42",
     );
   });
+
+  it("calls onClose instead of clearing the open to-do", () => {
+    seed();
+    const onClose = vi.fn();
+    const clear = vi.fn();
+    useLayoutStore.setState({ clearOpenTodo: clear } as never);
+    render(
+      <TodoDetailPane projectId={PROJECT} todoId={TODO} onClose={onClose} />,
+    );
+    fireEvent.click(screen.getByLabelText("Close to-do"));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(clear).not.toHaveBeenCalled();
+  });
+
+  const pane = (todoId = TODO) => (
+    <TodoDetailPane projectId={PROJECT} todoId={todoId} />
+  );
+  const composer = () => screen.getByPlaceholderText("Add a comment…");
+  const editor = () => screen.queryByRole("textbox", { name: "Edit comment" });
+  const type = (box: HTMLElement, value: string) =>
+    fireEvent.change(box, { target: { value } });
+
+  it("keeps a new comment being typed, per to-do", () => {
+    seed();
+    useTodoStore.setState({
+      todosByProject: { [PROJECT]: [todo(), todo({ id: "todo-2" })] },
+    });
+    const first = render(pane());
+    type(composer(), "Half a thought");
+    first.rerender(pane("todo-2"));
+    expect(composer()).toHaveValue("");
+    first.unmount();
+
+    render(pane());
+    expect(composer()).toHaveValue("Half a thought");
+  });
+
+  it("drops the new-comment draft once sent or emptied", async () => {
+    const { commentTodo } = seed();
+    commentTodo.mockResolvedValue(todo() as never);
+    const first = render(pane());
+    type(composer(), "Sent");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+    });
+    first.unmount();
+    const second = render(pane());
+    expect(composer()).toHaveValue("");
+
+    type(composer(), "Never mind");
+    type(composer(), "");
+    second.unmount();
+    render(pane());
+    expect(composer()).toHaveValue("");
+  });
+
+  it("reopens the comment edit typed in last", () => {
+    seed({
+      comments: [comment(), comment({ id: "comment-2", text: "Second." })],
+    });
+    const first = render(pane());
+    fireEvent.click(screen.getAllByLabelText("Edit comment")[0]!);
+    type(editor()!, "First, reworded");
+    // The first comment's edit buttons are hidden while it is being edited.
+    fireEvent.click(screen.getByRole("button", { name: "Edit comment" }));
+    type(editor()!, "Second, reworded");
+    first.unmount();
+
+    render(pane());
+    expect(editor()).toHaveValue("Second, reworded");
+  });
+
+  it.each(["Cancel", "Save", "emptied"])(
+    "drops the edit draft on %s",
+    async (how) => {
+      const { editComment } = seed({ comments: [comment()] });
+      editComment.mockResolvedValue(todo() as never);
+      const first = render(pane());
+      fireEvent.click(screen.getByLabelText("Edit comment"));
+      type(editor()!, "Reworded");
+      if (how === "emptied") type(editor()!, "");
+      else
+        await act(async () => {
+          fireEvent.click(screen.getByRole("button", { name: how }));
+        });
+      first.unmount();
+
+      render(pane());
+      expect(editor()).toBeNull();
+    },
+  );
 });

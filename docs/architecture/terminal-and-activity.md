@@ -11,7 +11,11 @@ xterm.js instances live **outside React** in `src/lib/terminalRegistry.ts`
 (keyed by processId, reparentable host div). This survives StrictMode
 double-mounts and keeps scrollback across tab switches. The registry owns
 attach/re-attach (including the `lagged` recovery) and re-themes live
-terminals on theme change.
+terminals on theme change. While a snapshot is parsed into a terminal never
+opened in the DOM, `onData` is not forwarded: xterm's replies to device queries
+in old scrollback would reach the live PTY as input. The exception is the first
+snapshot of a process `Floor` sees as just started (under 5 s): a program such as
+fish or Auggie is still waiting for that reply. Live data still gets its replies.
 
 ## Activity
 
@@ -41,8 +45,9 @@ Auggie agents report nothing.
 With `state` null the store keeps the old heuristics: working when the PTY
 printed within 2.5 s and the burst lasted at least 300 ms (a lone redraw is
 ~0 ms, a spinner keeps growing), and **needs input** when a quiet screen
-shows a permission prompt or credential request (`detectInputPrompt`, needs an
-opened terminal). A reported state wins over both; a reported `waiting` is the
+shows a permission prompt or credential request (`detectInputPrompt`, needs a
+registry terminal: opened once, or acquired by
+[Floor mode](floor-mode.md#terminals-for-prompt-detection)). A reported state wins over both; a reported `waiting` is the
 needs-input episode. Exception for non-agent processes: the core can only
 report `working` or `idle` for a terminal, so a reported `working` with an
 input prompt on screen (`sudo`, `[y/N]`) reads `waiting` and counts as a

@@ -1,11 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { processAttach, processWrite } from "../ipc/commands";
 import type { ProcessId } from "../ipc/types";
 import {
   acquireTerminal,
+  applyFontSizeToTerminals,
   applyThemeToTerminals,
   disposeTerminal,
+  focusTerminal,
+  hasTerminal,
   proposeGrid,
+  readViewportText,
   reparentTerminalElement,
 } from "./terminalRegistry";
 
@@ -118,5 +123,89 @@ describe("applyThemeToTerminals", () => {
     expect(term.options.allowTransparency).toBe(false);
     root.removeAttribute("data-theme");
     disposeTerminal(id);
+  });
+});
+
+describe("a terminal never opened in the DOM", () => {
+  it("parses output on the PTY's 80x24 grid and survives resizing calls", async () => {
+    const id = "p-unopened" as ProcessId;
+    const term = acquireTerminal(id, {
+      fontSize: 12,
+      fontFamily: "monospace",
+      theme: {},
+    });
+    expect(hasTerminal(id)).toBe(true);
+    expect([term.cols, term.rows]).toEqual([80, 24]);
+    await new Promise<void>((done) => term.write("Continue? [y/N]", done));
+    applyFontSizeToTerminals(14); // fits each terminal too
+    expect(readViewportText(id)).toContain("Continue? [y/N]");
+    disposeTerminal(id);
+    expect(hasTerminal(id)).toBe(false);
+  });
+});
+
+describe("a snapshot replayed into an unopened terminal", () => {
+  it("leaves the queries in it unanswered, and answers live ones", async () => {
+    vi.mocked(processWrite).mockResolvedValue(undefined);
+    const id = "p-replay" as ProcessId;
+    const term = acquireTerminal(id, {
+      fontSize: 12,
+      fontFamily: "monospace",
+      theme: {},
+    });
+    const onEvent = vi.mocked(processAttach).mock.lastCall![1];
+    const parsed = () => new Promise<void>((done) => term.write("", done));
+    const dataB64 = btoa("\x1b[c"); // device attributes query
+    // Twice before either is parsed, as a re-attach after `lagged` can.
+    onEvent({ type: "snapshot", seq: 1, dataB64 });
+    onEvent({ type: "snapshot", seq: 1, dataB64 });
+    await parsed();
+    expect(processWrite).not.toHaveBeenCalled();
+
+    onEvent({ type: "data", seq: 1, dataB64 });
+    await parsed();
+    expect(processWrite).toHaveBeenCalledTimes(1);
+    disposeTerminal(id);
+  });
+});
+
+describe("the first snapshot of a just-started process", () => {
+  it("is answered once, unlike an old process's", async () => {
+    vi.mocked(processWrite).mockClear().mockResolvedValue(undefined);
+    const options = { fontSize: 12, fontFamily: "monospace", theme: {} };
+    const dataB64 = btoa("\x1b[c"); // device attributes query
+    const replay = async (id: ProcessId, recent: boolean) => {
+      const term = acquireTerminal(id, options, recent);
+      const onEvent = vi.mocked(processAttach).mock.lastCall![1];
+      const snapshot = async () => {
+        onEvent({ type: "snapshot", seq: 1, dataB64 });
+        await new Promise<void>((done) => term.write("", done));
+      };
+      await snapshot();
+      return snapshot;
+    };
+
+    const again = await replay("p-recent" as ProcessId, true);
+    expect(processWrite).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(processWrite).mock.lastCall![0]).toBe("p-recent");
+    await again();
+    await replay("p-old" as ProcessId, false);
+    expect(processWrite).toHaveBeenCalledTimes(1);
+    disposeTerminal("p-recent" as ProcessId);
+    disposeTerminal("p-old" as ProcessId);
+  });
+});
+
+describe("focusTerminal", () => {
+  it("focuses a mounted terminal only", () => {
+    const options = { fontSize: 12, fontFamily: "monospace", theme: {} };
+    const terminal = acquireTerminal("focus-me" as ProcessId, options);
+    const focus = vi.spyOn(terminal, "focus");
+    focusTerminal("focus-me" as ProcessId); // never opened
+    focusTerminal("unknown" as ProcessId);
+    expect(focus).not.toHaveBeenCalled();
+    Object.defineProperty(terminal, "element", { value: document.body });
+    focusTerminal("focus-me" as ProcessId);
+    expect(focus).toHaveBeenCalledTimes(1);
   });
 });

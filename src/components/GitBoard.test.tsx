@@ -435,6 +435,19 @@ describe("GitBoard", () => {
     expect(column("Open").getByText("Fix widget")).toBeTruthy();
   });
 
+  it("clears the search on Esc, and on an empty one blurs and passes Esc on", () => {
+    seed({ board: githubBoard });
+    render(<GitBoard projectId={P} />);
+    const search = screen.getByLabelText("Search board") as HTMLInputElement;
+    search.focus();
+    fireEvent.change(search, { target: { value: "bug" } });
+    expect(fireEvent.keyDown(search, { key: "Escape" })).toBe(false);
+    expect(search.value).toBe("");
+    expect(search).toHaveFocus();
+    expect(fireEvent.keyDown(search, { key: "Escape" })).toBe(true);
+    expect(search).not.toHaveFocus();
+  });
+
   it("leaves Cmd+F alone while typing in an input outside the board", () => {
     seed({ board: githubBoard });
     render(

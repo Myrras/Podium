@@ -212,10 +212,11 @@ export function GitBoard({ projectId }: { projectId: ProjectId }) {
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Escape") {
+            if (e.key !== "Escape") return;
+            if (query) {
+              e.preventDefault(); // keeps a surrounding modal open
               setQuery("");
-              e.currentTarget.blur();
-            }
+            } else e.currentTarget.blur(); // the next one up handles this Esc
           }}
         />
         {setups.length > 0 && (

@@ -97,8 +97,8 @@ The shared skeleton (workspace shape, `justfile`, the CI callers, config files, 
 Shipped and current (v1.1.x). The counts are the source of truth: keep them in sync when you add a command or MCP tool.
 
 - ✅ **`podium-core`**: the whole domain, with the built-in MCP server (axum + rmcp streamable-HTTP, bearer auth, 38 tools). Zero Tauri dependency; unit and real-PTY/MCP integration tests on plain `cargo test`.
-- ✅ **Tauri IPC layer** (`src-tauri`): **101 commands**, per-attach terminal `Channel` streaming, global-event forwarder, locked-down CSP.
-- ✅ **Frontend** (`src/`): sidebar, work-area views, xterm.js terminals outside React, assistant chat panel, Zustand stores, typed IPC wrappers over all 101 commands.
+- ✅ **Tauri IPC layer** (`src-tauri`): **103 commands**, per-attach terminal `Channel` streaming, global-event forwarder, locked-down CSP.
+- ✅ **Frontend** (`src/`): sidebar, work-area views, xterm.js terminals outside React, assistant chat panel, Zustand stores, typed IPC wrappers over all 103 commands.
 
 ## Tech stack
 
@@ -130,6 +130,7 @@ Notes live in `docs/architecture/`, not here. Read the matching file before chan
 - `docs/architecture/tauri-ipc-contract.md` — Tauri commands, events, wire casing; read when adding a command
 - `docs/architecture/podium-yml.md` — `podium.yml` format
 - `docs/architecture/terminal-and-activity.md` — frontend terminal, agent activity, window chrome
+- `docs/architecture/floor-mode.md` — Floor mode: stores, camera, rooms, Esc and terminal rules
 
 ## Build, run, test
 

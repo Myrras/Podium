@@ -26,7 +26,7 @@ const MAX_SELECTION_CHARS = 100_000;
 
 /** A sidebar row the user has Cmd/Ctrl+clicked. */
 export interface SelectedItem {
-  kind: "todo" | "scratchpad" | "process";
+  kind: "todo" | "scratchpad" | "process" | "project";
   projectId: string;
   id: string;
 }
@@ -62,6 +62,19 @@ export function addSelectedItems(add: SelectedItem[]): void {
   if (fresh.length > 0) {
     useSelectionStore.setState({ items: [...items, ...fresh] });
   }
+}
+
+/** Attach one project as context, replacing any other; `null` detaches it. */
+export function setSelectedProject(projectId: string | null): void {
+  const rest = useSelectionStore
+    .getState()
+    .items.filter((i) => i.kind !== "project");
+  useSelectionStore.setState({
+    items:
+      projectId === null
+        ? rest
+        : [...rest, { kind: "project", projectId, id: projectId }],
+  });
 }
 
 /** Drop a whole kind's selection for one project (the "clear" buttons). */
