@@ -36,17 +36,8 @@ tokio-util = "0.7"
 reqwest = { version = "0.13.3", default-features = false, features = ["blocking", "rustls", "query"] }
 # OS keychain for the GitLab token (never in a Podium file).
 keyring = { version = "3", features = ["apple-native", "windows-native"] }
-# Encoding an image attachment read from disk into a `stream-json` content
-# block; already a dependency of `src-tauri` for terminal bytes.
+# Measuring a pasted image; already a dependency of `src-tauri` for terminal bytes.
 base64 = "0.22"
-# Shrinking an oversized image attachment before it travels as base64.
-# Decode/encode only — no filters beyond the resize, hence the trimmed
-# feature set (GIFs are passed through untouched, so no gif codec).
-image = { version = "0.25", default-features = false, features = [
-  "png",
-  "jpeg",
-  "webp",
-] }
 # `canonicalize` without Windows' `\\?\` verbatim prefix, which
 # `CreateProcessW`'s `lpCurrentDirectory` (portable-pty's `CommandBuilder::cwd`)
 # rejects with `ERROR_ACCESS_DENIED`. A plain passthrough on other platforms.

@@ -2,18 +2,11 @@
 //! returning JSON (or plain text for output tails). The job tools are in
 //! [`super::job_tools`]. Agents get 38 of them, or 36 on a job without a
 //! project or on a colleague's once the user allowed changes; before that only
-//! the three job tools, on any route:
-//! `add_response`, `update_assistant_memory` and the sub-agent tools are the
-//! assistant's, and `message_assistant` and `read_assistant` are only on the
-//! external apps' route ([`crate::mcp::EXTERNAL_PATH`], 35, without the job tools). A lookup
-//! sub-agent's route ([`crate::mcp::LOOKUP_PATH`]) gives it the 9 read-only
-//! ones, plus `report_to_assistant` and `ask_assistant` (11), or on a job the
-//! three job tools (12).
-//!
-//! The same surface serves the personal assistant, on its own endpoint
-//! ([`crate::mcp::ASSISTANT_PATH`], built via [`PodiumTools::new_assistant`]).
-//! There, [`PodiumTools::call_tool`] first puts the call through the autonomy
-//! gate: a gated call is parked as a proposal for the user instead of running.
+//! the three job tools. A caller without an agent's key, such as an app outside
+//! Podium, has no job tools. A lookup sub-agent's route
+//! ([`crate::mcp::LOOKUP_PATH`]) gives it the 8 read-only ones, plus
+//! `report_to_assistant` and `ask_assistant`, or on a job the three job tools
+//! (11).
 
 use std::str::FromStr;
 use std::sync::Arc;
@@ -31,28 +24,15 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::job_tools::{ANSWER_WAIT, JOB_TOOLS, PROJECT_JOB_TOOLS};
-use crate::assistant::{requires_proposal_for, ProposalAction};
 use crate::error::CoreError;
 use crate::ids::{JobId, ProcessId, ProjectId, ScratchpadId, TodoId};
 use crate::orchestrator::Orchestrator;
 use crate::responses::ResponseKind;
 use crate::subagent::SubagentKind;
 
-/// Longest argument blob shown on a proposal card.
-const MAX_SUMMARY_CHARS: usize = 300;
-
 /// The plain answer to `report_to_assistant` / `spawn_subagent` while the
 /// assistant is turned off: not an error, there is just nobody to tell.
 const ASSISTANT_OFF: &str = "the assistant is turned off; nothing was delivered";
-
-/// The same for an external app, which can pass on what to do about it.
-const ASSISTANT_OFF_EXTERNAL: &str =
-    "The assistant is turned off in Podium, so it cannot be reached. The user can turn it on in \
-     Podium's assistant panel.";
-
-/// How long `message_assistant` waits for the reply. MCP clients time a tool
-/// call out themselves, commonly after 60 seconds.
-const ASSISTANT_REPLY_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
 
 /// Default number of trailing lines returned by `get_process_output`.
 const DEFAULT_OUTPUT_LINES: usize = 100;
@@ -148,13 +128,6 @@ pub struct SetTodoArchivedParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct UpdateAssistantMemoryParams {
-    /// The full new memory text (markdown). It replaces what is stored, so
-    /// include everything worth keeping; an empty string clears it.
-    pub content: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
 pub struct AddResponseParams {
     /// `needsYou` when the user has to decide or act, `fyi` when it is only
     /// worth knowing.
@@ -210,12 +183,6 @@ pub struct AskAssistantParams {
     /// The one question you are blocked on, with the options you see and the
     /// one you would pick.
     pub question: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct MessageAssistantParams {
-    /// The message, in the user's words where possible (must not be blank).
-    pub text: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -422,17 +389,12 @@ pub struct SetScratchpadArchivedParams {
 /// caller's role on this server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Route {
-    /// `/mcp`: project agents and full sub-agents. Never gated.
+    /// [`crate::mcp::AGENT_PATH`]: project agents, full sub-agents and
+    /// external apps through the stdio bridge.
     Agent,
-    /// [`crate::mcp::ASSISTANT_PATH`]: the personal assistant, through the
-    /// autonomy gate.
-    Assistant,
     /// [`crate::mcp::LOOKUP_PATH`]: lookup sub-agents — the read-only tools
     /// and their own report, nothing else.
     Lookup,
-    /// [`crate::mcp::EXTERNAL_PATH`]: external apps through the stdio bridge.
-    /// The agents' tools plus the two that talk to the assistant.
-    External,
 }
 
 /// The secret a call names its session by ([`crate::mcp::CALLER_HEADER`]).
@@ -470,48 +432,10 @@ impl PodiumTools {
             // prompts.
             tool_router: Self::router()
                 .with_disabled("add_response")
-                .with_disabled("update_assistant_memory")
                 .with_disabled("spawn_subagent")
                 .with_disabled("list_subagents")
-                .with_disabled("answer_subagent")
-                // Those speak to the assistant for the user, which nothing
-                // Podium launched may do.
-                .with_disabled("message_assistant")
-                .with_disabled("read_assistant"),
+                .with_disabled("answer_subagent"),
             route: Route::Agent,
-            answer_wait: ANSWER_WAIT,
-        }
-    }
-
-    /// The external apps' tools: the agents' ones, plus talking to the
-    /// assistant. No tool on any route confirms a proposal; only the user
-    /// does, in Podium's window.
-    pub fn new_external(orchestrator: Arc<Orchestrator>) -> Self {
-        let mut tools = Self::new(orchestrator);
-        tools.tool_router.enable_route("message_assistant");
-        tools.tool_router.enable_route("read_assistant");
-        // No Podium agent is behind an external app, so it is on no job.
-        for tool in JOB_TOOLS.into_iter().chain(PROJECT_JOB_TOOLS) {
-            tools.tool_router.disable_route(tool);
-        }
-        tools.route = Route::External;
-        tools
-    }
-
-    /// The same tools for the personal assistant, gated by its autonomy mode.
-    /// `ask_assistant` is a sub-agent's question *to* it, so not its own.
-    pub fn new_assistant(orchestrator: Arc<Orchestrator>) -> Self {
-        let mut tool_router = Self::router()
-            .with_disabled("ask_assistant")
-            .with_disabled("message_assistant")
-            .with_disabled("read_assistant");
-        for tool in JOB_TOOLS.into_iter().chain(PROJECT_JOB_TOOLS) {
-            tool_router.disable_route(tool);
-        }
-        Self {
-            orchestrator,
-            tool_router,
-            route: Route::Assistant,
             answer_wait: ANSWER_WAIT,
         }
     }
@@ -619,7 +543,7 @@ impl PodiumTools {
                 Some("a sub-agent's result can only be reported by that sub-agent itself".to_string())
             }
             "stop_process"
-                if self.route != Route::Assistant && !own && self.orchestrator.is_subagent(target) =>
+                if !own && self.orchestrator.is_subagent(target) =>
             {
                 Some(
                     "the assistant's sub-agents are stopped by the assistant or the user, not by an agent"
@@ -761,36 +685,6 @@ impl PodiumTools {
              turn now and wait for it."
                 .to_string(),
         ))
-    }
-
-    #[tool(
-        description = "Send a message to Podium's personal assistant on the user's behalf and wait for its reply. The assistant runs the user's Podium workspace (projects, agents, to-dos, messages); it shares one conversation with Podium's own chat panel, where this message shows as coming from an external app. Returns JSON: status \"answered\" with the reply, \"failed\" with an error, or \"stillWorking\" when it takes longer than 45 seconds: then call read_assistant a little later instead of sending the message again. The assistant often hands work to an agent and says so; the outcome then also arrives later, through read_assistant. pendingProposals lists actions the assistant may not take until the user confirms them in Podium's window: tell the user, no tool can confirm them."
-    )]
-    pub async fn message_assistant(
-        &self,
-        Parameters(p): Parameters<MessageAssistantParams>,
-    ) -> Result<CallToolResult, McpError> {
-        match self
-            .orchestrator
-            .message_assistant_externally(&p.text, ASSISTANT_REPLY_WAIT)
-            .await
-        {
-            Ok(reply) => json_result(&reply),
-            Err(CoreError::AssistantDisabled) => {
-                Ok(text_result(ASSISTANT_OFF_EXTERNAL.to_string()))
-            }
-            Err(e) => Err(core_error(e)),
-        }
-    }
-
-    #[tool(
-        description = "Read the recent conversation with Podium's personal assistant (the last 20 messages, oldest first, including what the user wrote in Podium), to fetch a reply message_assistant did not wait for. Returns JSON: working (a turn is still running or waiting, so check again later), lastError when the last turn failed, messages (role \"external\" is a message sent from an external app, \"user\" one typed in Podium), and pendingProposals: actions waiting for the user to confirm in Podium's window. No tool can confirm them."
-    )]
-    pub async fn read_assistant(&self) -> Result<CallToolResult, McpError> {
-        if !self.orchestrator.assistant_enabled() {
-            return Ok(text_result(ASSISTANT_OFF_EXTERNAL.to_string()));
-        }
-        json_result(&self.orchestrator.external_assistant_view().await)
     }
 
     #[tool(
@@ -1334,22 +1228,6 @@ impl PodiumTools {
     }
 
     #[tool(
-        description = "Replace the personal assistant's long-term memory (the user's rules), which is injected into its system prompt at the start of every conversation. Pass the full new text, one note per line — it replaces what is stored, except rules the user added or changed, which stay — and keep it short: preferences, project knowledge and recurring work, not a transcript. Only the assistant may call this."
-    )]
-    pub async fn update_assistant_memory(
-        &self,
-        Parameters(p): Parameters<UpdateAssistantMemoryParams>,
-    ) -> Result<CallToolResult, McpError> {
-        self.orchestrator
-            .rules()
-            .replace_memory(&p.content, false)
-            .map_err(core_error)?;
-        Ok(text_result(
-            "Memory saved. It is in your prompt from the next conversation on.".to_string(),
-        ))
-    }
-
-    #[tool(
         description = "File one item on the user's Responses list (the only thing that reaches their desktop), pinned above the chat: the essential point of an agent or to-do update, kind `needsYou` (the user has to decide or act) or `fyi` (only worth knowing). Keep the detail in your chat reply. A newer item about the same agent (process_id) or to-do (todo_id) replaces the open one. An item about the agent the user is viewing is skipped. The user ticks an item off or replies to it; a reply reaches you as a message prefixed `[Reply to your Responses item — …]`. Only the assistant may call this."
     )]
     pub async fn add_response(
@@ -1465,19 +1343,13 @@ impl PodiumTools {
 // macro leaves our own `call_tool` and `list_tools` alone.
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for PodiumTools {
-    /// Dispatch one tool call — through the autonomy gate first when this is
-    /// the assistant's endpoint.
-    ///
-    /// A gated call does **not** run: it is parked as a proposal (carrying a
-    /// closure that runs this very same dispatch later) and the assistant is
-    /// told the user has to decide. This is the server-side half of the
-    /// autonomy setting: prompt wording alone would not hold.
+    /// Dispatch one tool call, unless the caller may not make it
+    /// ([`Self::refuse`]).
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
-        // Before the gate, so a refused call is never parked as a proposal.
         let caller = self.caller(&context);
         let agent = self.calling_process(&context);
         if let Some(reason) = self.refuse(&request, caller, agent) {
@@ -1489,36 +1361,6 @@ impl ServerHandler for PodiumTools {
             if request.name.as_ref() != "ask_assistant" {
                 self.orchestrator.subagent_resumed(id);
             }
-        }
-        if self.route == Route::Assistant
-            && requires_proposal_for(
-                self.orchestrator.assistant_autonomy(),
-                request.name.as_ref(),
-                request.arguments.as_ref(),
-            )
-        {
-            let tool = request.name.to_string();
-            let summary = summarize_arguments(&request);
-            let project = proposal_project(&request);
-            let tools = self.clone();
-            let params = request;
-            let action: ProposalAction = Box::new(move || {
-                Box::pin(async move {
-                    let tcc = ToolCallContext::new(&tools, params, context);
-                    match tools.tool_router.call(tcc).await {
-                        Ok(result) => Ok(result_text(&result)),
-                        Err(e) => Err(e.message.to_string()),
-                    }
-                })
-            });
-            let id = self
-                .orchestrator
-                .propose_assistant_action(tool, summary, project, action);
-            return Ok(text_result(format!(
-                "Proposal {id} is waiting for the user to confirm it in the chat. \
-                 Nothing has happened yet and retrying will only queue another \
-                 proposal — carry on; you will be told the outcome."
-            )));
         }
         // An agent makes a worktree to work in it.
         let maker = (request.name == "create_worktree")
@@ -1549,6 +1391,12 @@ impl ServerHandler for PodiumTools {
         } else if self.route == Route::Lookup {
             let own = crate::subagent::unprompted_podium_tools(self.on_job(agent));
             tools.retain(|tool| own.contains(&tool.name.as_ref()));
+        } else if caller_key(&context).is_none() {
+            // An external app, or the user's own `podium` command: on no job.
+            tools.retain(|tool| {
+                let name = tool.name.as_ref();
+                !JOB_TOOLS.contains(&name) && !PROJECT_JOB_TOOLS.contains(&name)
+            });
         } else if self.hides_project_jobs(&context) {
             tools.retain(|tool| !PROJECT_JOB_TOOLS.contains(&tool.name.as_ref()));
         }
@@ -1638,40 +1486,12 @@ pub(super) fn text_result(text: String) -> CallToolResult {
     CallToolResult::success(vec![Content::text(text)])
 }
 
-/// The text of a tool result, for echoing a confirmed proposal's outcome back
-/// to the assistant. Shape-agnostic: whatever the content blocks serialize to.
+/// The text of a tool result.
 fn result_text(result: &CallToolResult) -> String {
     serde_json::to_value(result)
         .ok()
         .and_then(|v| v["content"][0]["text"].as_str().map(str::to_string))
         .unwrap_or_else(|| "done".to_string())
-}
-
-/// One-line rendering of a call's arguments for its proposal card, so the user
-/// can see *what* they are approving. Arguments are the assistant's own words
-/// (never terminal output or secrets), so showing them is safe.
-/// The project a gated call acts on, from its `project_id` argument. Closing
-/// that project invalidates the proposal, so an unparseable or absent id
-/// simply means "not tied to a project".
-fn proposal_project(request: &CallToolRequestParams) -> Option<ProjectId> {
-    let raw = request
-        .arguments
-        .as_ref()?
-        .get("project_id")?
-        .as_str()?
-        .to_string();
-    ProjectId::from_str(&raw).ok()
-}
-
-fn summarize_arguments(request: &CallToolRequestParams) -> String {
-    let Some(arguments) = &request.arguments else {
-        return String::new();
-    };
-    let rendered = serde_json::to_string(arguments).unwrap_or_default();
-    match rendered.char_indices().nth(MAX_SUMMARY_CHARS) {
-        None => rendered,
-        Some((cut, _)) => format!("{}…", &rendered[..cut]),
-    }
 }
 
 fn parse_project_id(s: &str) -> Result<ProjectId, McpError> {
@@ -1755,33 +1575,6 @@ mod tests {
         assert_eq!(tail_lines("a\nb\nc\nd", 2), "c\nd");
         assert_eq!(tail_lines("a\nb", 10), "a\nb");
         assert_eq!(tail_lines("", 3), "");
-    }
-
-    #[test]
-    fn summarize_arguments_renders_the_call_and_clips_it() {
-        let mut request = CallToolRequestParams::new("add_todo");
-        assert_eq!(summarize_arguments(&request), "");
-
-        request.arguments = Some(
-            serde_json::json!({ "text": "Fix the login redirect" })
-                .as_object()
-                .cloned()
-                .expect("object"),
-        );
-        assert_eq!(
-            summarize_arguments(&request),
-            r#"{"text":"Fix the login redirect"}"#
-        );
-
-        request.arguments = Some(
-            serde_json::json!({ "text": "x".repeat(MAX_SUMMARY_CHARS + 50) })
-                .as_object()
-                .cloned()
-                .expect("object"),
-        );
-        let summary = summarize_arguments(&request);
-        assert!(summary.ends_with('…'));
-        assert_eq!(summary.chars().count(), MAX_SUMMARY_CHARS + 1);
     }
 
     #[test]

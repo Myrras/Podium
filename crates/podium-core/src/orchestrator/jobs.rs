@@ -11,7 +11,7 @@ use tokio::sync::oneshot;
 
 use super::delivery::worded;
 use super::{Orchestrator, LOCK_POISONED};
-use crate::assistant::{Attachment, AttachmentInfo};
+use crate::assistant::Attachment;
 use crate::error::{CoreError, CoreResult};
 use crate::ids::{JobId, ProcessId, ProjectId, QuestionId};
 use crate::jobs::{
@@ -120,10 +120,7 @@ impl Orchestrator {
                     .to_string(),
             ));
         }
-        let names = attachments
-            .iter()
-            .map(|a| AttachmentInfo::from(a).name)
-            .collect();
+        let names = attachments.iter().map(Attachment::name).collect();
         let id = self.jobs.create(text, project, origin, names)?;
         // The project may have closed since it was looked up.
         self.sync_job_projects();

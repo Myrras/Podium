@@ -43,17 +43,12 @@ pub use agent::{
     McpConnectInfo, RestartCommands,
 };
 pub use assignment::AssignedAgent;
-pub use assistant::{
-    AssistantConfig, AssistantEvent, AssistantSettings, Attachment, AttachmentInfo, AutonomyMode,
-    ExternalReply, ExternalReplyStatus, ExternalView, PendingKind, ProposalInfo, QueuedMessage,
-    TranscriptEntry, TranscriptRole,
-};
+pub use assistant::{AssistantConfig, AssistantEvent, AssistantSettings, Attachment, AutonomyMode};
 pub use boards::CachedBoard;
 pub use error::{CoreError, CoreResult};
 pub use events::{EventBus, PodiumEvent};
 pub use ids::{
-    CommentId, JobId, LinkId, PendingId, ProcessId, ProjectId, ProposalId, QuestionId, ResponseId,
-    ScratchpadId, TodoId,
+    CommentId, JobId, LinkId, ProcessId, ProjectId, QuestionId, ResponseId, ScratchpadId, TodoId,
 };
 pub use issues::{Board, IssueProvider, IssuesOverview, ItemKind};
 pub use jobs::{

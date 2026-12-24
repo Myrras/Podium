@@ -217,10 +217,10 @@ impl Watcher {
                             orchestrator.take_in_messages(&found, &polling_now).await;
                         }
                         // A check that keeps failing looks exactly like a
-                        // quiet one, so it is raised once, in the chat.
+                        // quiet one, so it is raised once.
                         SweepOutcome::NotWorking(reason) => {
                             let text = crate::sweep::not_working_text(&polling_now, reason);
-                            orchestrator.assistant_poll(text).await;
+                            orchestrator.sweep_failed(text);
                             delivered = true;
                         }
                     }
@@ -467,7 +467,7 @@ mod tests {
     async fn answering_or_opening_an_agent_clears_its_question_until_a_new_one() {
         let dir = tempfile::tempdir().unwrap();
         let orch = Arc::new(Orchestrator::new());
-        orch.set_assistant_enabled(true).await.unwrap();
+        orch.set_assistant_enabled(true).unwrap();
         let project = orch.open_project(dir.path().to_path_buf()).await.unwrap();
         let id = orch
             .add_process(

@@ -1167,13 +1167,6 @@ pub(crate) fn write_private(path: &Path, contents: &str) -> std::io::Result<()> 
     std::fs::write(path, contents)
 }
 
-/// Write the personal assistant's MCP client config and return its path.
-/// It points at the **assistant** endpoint, whose tool calls go through the
-/// autonomy gate — that endpoint *is* the assistant's identity on the server.
-pub(crate) fn write_assistant_mcp_config(mcp: &McpConnectInfo) -> CoreResult<PathBuf> {
-    write_client_config(mcp, "assistant.json", crate::mcp::ASSISTANT_PATH, None)
-}
-
 /// Write one MCP client config for `endpoint`. `caller_key`, when given,
 /// rides along as the `X-Podium-Caller` header ([`crate::mcp::CALLER_HEADER`]):
 /// how the server knows which agent a call is from.
@@ -1747,32 +1740,6 @@ mod tests {
         assert!(plan
             .env
             .contains(&("PODIUM_PROCESS_ID".to_string(), process_id.to_string())));
-    }
-
-    #[test]
-    fn the_assistant_config_points_at_the_gated_endpoint() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mcp = McpConnectInfo {
-            url: "http://127.0.0.1:39217/".to_string(),
-            token: "sekret-token".to_string(),
-            config_dir: dir.path().to_path_buf(),
-        };
-        let path = write_assistant_mcp_config(&mcp).expect("write assistant config");
-        assert_eq!(path, dir.path().join("assistant.json"));
-        let written: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&path).expect("config written"))
-                .expect("valid json");
-        assert_eq!(
-            written["mcpServers"]["podium"]["url"],
-            "http://127.0.0.1:39217/mcp-assistant"
-        );
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(&path).expect("metadata").permissions().mode();
-            assert_eq!(mode & 0o777, 0o600, "config must be private");
-        }
     }
 
     #[test]

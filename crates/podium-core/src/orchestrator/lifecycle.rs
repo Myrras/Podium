@@ -842,9 +842,7 @@ mod tests {
             config_dir: dir.join("mcp"),
         });
         orch.set_agent_remember_sessions(true).unwrap();
-        orch.set_assistant_autonomy(AutonomyMode::Full)
-            .await
-            .unwrap();
+        orch.set_assistant_autonomy(AutonomyMode::Full).unwrap();
         orch.set_jobs_path(dir.join("jobs.json"));
         let orch = Arc::new(orch);
         orch.start_dispatcher();

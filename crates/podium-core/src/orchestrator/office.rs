@@ -215,7 +215,7 @@ pub(super) mod tests {
     use crate::jobs::{JobOrigin, JobState, JobSummary};
     use crate::mcp::McpServer;
     use crate::platform::WslBackend;
-    use crate::subagent::{SubagentConfig, SubagentInfo, SubagentKind};
+    use crate::subagent::{SubagentConfig, SubagentInfo};
 
     /// Claude Code's own launch line, run by a script that notes what it got
     /// and then sits there, or crashes.
@@ -323,9 +323,7 @@ pub(super) mod tests {
             .with_adapters(AdapterRegistry::new(vec![adapter, Arc::new(AUGGIE)]))
             .with_subagent_config(config);
         orch.set_agent_settings_path(dir.join("agents.json"));
-        orch.set_assistant_autonomy(AutonomyMode::Full)
-            .await
-            .unwrap();
+        orch.set_assistant_autonomy(AutonomyMode::Full).unwrap();
         orch.set_jobs_path(dir.join("jobs.json"));
         let router = script(
             dir,
@@ -438,10 +436,6 @@ pub(super) mod tests {
 
         pub(in crate::orchestrator) fn stored(&self, session: &str) {
             self.cli.stored.lock().unwrap().push(session.to_string());
-        }
-
-        fn chat(&self) -> usize {
-            self.orch.assistant_transcript().len()
         }
 
         pub(in crate::orchestrator) async fn stop(self) {
@@ -602,7 +596,7 @@ pub(super) mod tests {
         })
         .await;
         let listed = tools(&next_argv).await;
-        assert_eq!(listed.len(), 36, "{listed:?}");
+        assert_eq!(listed.len(), 35, "{listed:?}");
         assert!(listed.iter().any(|t| t == "job_done"));
         let refused = call(&next_argv, "ask_assistant", own).await.unwrap_err();
         assert!(refused.contains("job_ask"), "{refused}");
@@ -622,10 +616,6 @@ pub(super) mod tests {
             ..agent.clone()
         };
         assert_eq!(job.agent, Some(expected));
-
-        // The chat's reset is not about them.
-        rig.orch.assistant_new_conversation(true).await;
-        assert_eq!(rig.row(next).unwrap().phase, SubagentPhase::Running);
 
         call(&next_argv, "job_done", json!({ "result": "Done." }))
             .await
@@ -667,31 +657,12 @@ pub(super) mod tests {
         assert!(call(&argv, "job_done", json!({ "result": "Old" }))
             .await
             .is_err());
-        assert_eq!(rig.chat(), 0, "{:?}", rig.orch.assistant_transcript());
-
-        // One of the chat's own still reports there, and has no job tools.
-        let chats = rig
-            .orch
-            .spawn_subagent(SubagentKind::Lookup, "Count them", None, None)
-            .await
-            .unwrap()
-            .process_id;
-        let argv = rig.argv(chats).await;
-        assert_eq!(
-            tools(&argv).await,
-            sorted(&["ask_assistant", "report_to_assistant"])
-        );
-        let refused = call(&argv, "job_done", json!({ "result": "x" })).await;
-        assert!(refused.unwrap_err().contains("not available"));
-        let report = json!({ "process_id": chats.to_string(), "summary": "Three." });
-        call(&argv, "report_to_assistant", report).await.unwrap();
-        until("the chat to hear of it", || (rig.chat() > 0).then_some(())).await;
         rig.stop().await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
     #[cfg_attr(windows, ignore = "the fake CLIs are POSIX shell")]
-    async fn a_crash_or_a_stop_is_not_the_chats_business() {
+    async fn a_crash_or_a_stop_ends_it_and_a_lost_session_is_not_tried_again() {
         let dir = tempfile::tempdir().unwrap();
         let rig = open(dir.path()).await;
         let first = rig.job("full", "Sample script").await;
@@ -716,7 +687,6 @@ pub(super) mod tests {
         // So that session is not tried again.
         let refused = rig.resume(first.id).await;
         assert!(matches!(refused, Err(CoreError::SessionNotFound)));
-        assert_eq!(rig.chat(), 0, "{:?}", rig.orch.assistant_transcript());
         rig.stop().await;
     }
 
@@ -822,7 +792,6 @@ pub(super) mod tests {
             assert!(result.contains("blue"), "it knows its session: {result}");
             let now = rig.summary(id).agent.unwrap();
             assert_eq!(now.session_id, agent.session_id);
-            assert_eq!(rig.chat(), 0);
             Ok::<_, String>(())
         }
         .await;

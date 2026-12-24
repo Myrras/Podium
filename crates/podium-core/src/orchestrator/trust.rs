@@ -317,14 +317,9 @@ mod tests {
         // Nor when it finds its way to the other agents' route.
         let config = after(argv, "--mcp-config");
         let on_file = std::fs::read_to_string(config).unwrap();
-        for route in ["/mcp-lookup", "/mcp", "/mcp-assistant"] {
+        for route in ["/mcp-lookup", "/mcp"] {
             std::fs::write(config, on_file.replace("/mcp-lookup", route)).unwrap();
-            // That route has no job tools for anyone.
-            let listed = match route {
-                "/mcp-assistant" => &[],
-                _ => own.as_slice(),
-            };
-            assert_eq!(tools(argv).await, listed, "{route}");
+            assert_eq!(tools(argv).await, own, "{route}");
             let all = crate::mcp::tools::PodiumTools::all_tool_names();
             for tool in all.into_iter().filter(|tool| !own.contains(tool)) {
                 let args = json!({ "process_id": process.to_string() });
@@ -626,11 +621,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let rig = open(dir.path()).await;
         rig.orch
-            .set_assistant_memory("- Ada owes me fifty euros\n")
+            .rules()
+            .add("Ada owes me fifty euros", None)
             .unwrap();
         rig.orch
             .set_assistant_autonomy(AutonomyMode::ProposeAll)
-            .await
             .unwrap();
         let first = from(&rig, "Ada", "office").await;
         press(&rig, first, "Start, and always for Ada").await;

@@ -16,9 +16,7 @@ use uuid::Uuid;
 
 use super::office::{OnJob, WAITING_IN_LINE};
 use super::{AgentSpawn, Orchestrator, LOCK_POISONED};
-use crate::assistant::{
-    attachment_problem, requires_proposal_for, Attachment, AttachmentInfo, MAX_ATTACHMENTS,
-};
+use crate::assistant::{attachment_problem, Attachment, AutonomyMode, MAX_ATTACHMENTS};
 use crate::error::{CoreError, CoreResult};
 use crate::ids::{JobId, ProjectId};
 use crate::jobs::{
@@ -239,16 +237,9 @@ impl Orchestrator {
                     }
                 }
             };
-            let (tool, args) = match &place {
-                Place::Project(_) => ("spawn_agent", serde_json::Map::new()),
-                Place::Office(kind) => (
-                    "spawn_subagent",
-                    [("kind".to_string(), kind.as_str().into())]
-                        .into_iter()
-                        .collect(),
-                ),
-            };
-            if requires_proposal_for(self.assistant_autonomy(), tool, Some(&args)) {
+            // One that only looks something up changes nothing.
+            let reads = matches!(place, Place::Office(SubagentKind::Lookup));
+            if !reads && self.assistant_autonomy() == AutonomyMode::ProposeAll {
                 let question = format!("Start an agent {}?", describe(&place));
                 self.dispatch_ask(id, Asked::Start(place), &question, &[START, CANCEL])?;
                 return Ok(());
@@ -302,7 +293,7 @@ impl Orchestrator {
         memory: &[String],
     ) -> Option<Result<Routed, &'static str>> {
         let config = {
-            let assistant = self.assistant.config.lock().expect(LOCK_POISONED);
+            let assistant = self.assistant.lock().expect(LOCK_POISONED);
             RouterConfig::new(assistant.command.clone(), assistant.cwd.clone())
         };
         let request = router::Request {
@@ -692,7 +683,7 @@ impl Orchestrator {
     fn keep_attachments(&self, id: JobId, attachments: Vec<Attachment>) {
         let mut files = Vec::new();
         for (at, attachment) in attachments.into_iter().enumerate() {
-            let name = AttachmentInfo::from(&attachment).name;
+            let name = attachment.name();
             let refused = match at < MAX_ATTACHMENTS {
                 true => attachment_problem(&attachment).map(str::to_string),
                 false => Some(format!("at most {MAX_ATTACHMENTS} files go with a job")),

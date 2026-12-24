@@ -1,12 +1,8 @@
-//! Personal-assistant commands: sending a turn, replaying the stored transcript, starting over, its memory and the user's
-//! rules, the
-//! autonomy, proactivity, external-poll and
-//! message-queue settings, the trusted colleagues, deciding on a proposed action, and managing the
-//! pending-input queue (edit/remove a waiting message, interrupt the running
-//! turn), the Responses list (read, mark as read, reply), and its sub-agents
-//! (list, stop). Replies (and the
-//! outcome of a proposal, queue and Responses changes) stream back as global
-//! `assistant:event` events (see `events.rs`).
+//! Assistant commands: its settings (start at once or ask, on or off,
+//! notifications, the routine check of Slack and Teams, trusted colleagues),
+//! the user's rules, the Responses list, and the agents without a project
+//! (list, stop). Changes stream back as global `assistant:event` events (see
+//! `events.rs`). The jobs have commands of their own (`job.rs`).
 
 use tauri::State;
 
@@ -14,60 +10,12 @@ use uuid::Uuid;
 
 use podium_core::assistant::{AssistantPolling, SweepScope};
 use podium_core::{
-    Attachment, AutonomyMode, Colleagues, JobId, JobProject, LabelledResponse, PendingId,
-    ProcessId, ProposalId, ResponseId, ResponseState, Rule, Rules, SubagentInfo, TranscriptEntry,
+    AutonomyMode, Colleagues, JobId, JobProject, LabelledResponse, ProcessId, ResponseState, Rule,
+    Rules, SubagentInfo,
 };
 
 use crate::error::IpcError;
 use crate::state::AppState;
-
-/// Send a chat turn to the assistant, spawning its headless session on first
-/// use. `attachments` ride along per `podium_core::Attachment`: an image
-/// travels inline (read from disk first when only a path was given), other
-/// files pass their absolute path — or inline text when there is none — for
-/// the assistant's own `Read` tool. An attachment over the limits is refused
-/// on its own; the rest of the message still goes. The reply arrives as
-/// `assistant:event` payloads, not as the return value.
-///
-/// Returns whether the message went straight into the session; `false` means
-/// it is waiting behind a turn already running (including one Podium started
-/// for itself, which the panel has no other way of knowing about).
-#[tauri::command]
-pub async fn assistant_send(
-    state: State<'_, AppState>,
-    text: String,
-    attachments: Vec<Attachment>,
-) -> Result<bool, IpcError> {
-    Ok(state
-        .orchestrator
-        .assistant_send_with_attachments(&text, attachments)
-        .await?)
-}
-
-/// The stored chat rows, oldest first — what the panel replays on startup.
-#[tauri::command]
-pub async fn assistant_transcript(
-    state: State<'_, AppState>,
-) -> Result<Vec<TranscriptEntry>, IpcError> {
-    Ok(state.orchestrator.assistant_transcript())
-}
-
-/// Drop the conversation (session, transcript and pending proposals) and
-/// start fresh. The assistant's memory is deliberately kept. Its sub-agents
-/// keep running into the new conversation unless `stop_subagents` — the
-/// keep-or-stop choice the UI asks the user for when any are queued or
-/// running.
-#[tauri::command]
-pub async fn assistant_new_conversation(
-    state: State<'_, AppState>,
-    stop_subagents: bool,
-) -> Result<(), IpcError> {
-    state
-        .orchestrator
-        .assistant_new_conversation(stop_subagents)
-        .await;
-    Ok(())
-}
 
 /// The assistant's sub-agents, oldest first: queued, running, and ended ones
 /// still lingering. Changes stream as `assistant:event` `subagentsChanged`.
@@ -86,23 +34,6 @@ pub async fn assistant_subagent_stop(
     id: ProcessId,
 ) -> Result<(), IpcError> {
     state.orchestrator.stop_subagent(id).await?;
-    Ok(())
-}
-
-/// What the assistant remembers across conversations (empty when it has
-/// written nothing yet).
-#[tauri::command]
-pub async fn assistant_memory_get(state: State<'_, AppState>) -> Result<String, IpcError> {
-    Ok(state.orchestrator.assistant_memory())
-}
-
-/// Replace that memory; an empty `content` clears it.
-#[tauri::command]
-pub async fn assistant_memory_set(
-    state: State<'_, AppState>,
-    content: String,
-) -> Result<(), IpcError> {
-    state.orchestrator.set_assistant_memory(&content)?;
     Ok(())
 }
 
@@ -136,45 +67,44 @@ pub async fn rule_remove(state: State<'_, AppState>, id: Uuid) -> Result<Rules, 
     Ok(state.orchestrator.rules().remove(id)?)
 }
 
-/// The assistant's current autonomy mode (how much it may do unasked).
+/// Whether an agent starts on a request without asking.
 #[tauri::command]
 pub async fn assistant_autonomy_get(state: State<'_, AppState>) -> Result<AutonomyMode, IpcError> {
     Ok(state.orchestrator.assistant_autonomy())
 }
 
-/// Change the autonomy mode; returns what was stored.
+/// Change that; returns what was stored.
 #[tauri::command]
 pub async fn assistant_autonomy_set(
     state: State<'_, AppState>,
     mode: AutonomyMode,
 ) -> Result<AutonomyMode, IpcError> {
-    Ok(state.orchestrator.set_assistant_autonomy(mode).await?)
+    Ok(state.orchestrator.set_assistant_autonomy(mode)?)
 }
 
-/// Whether the personal assistant is turned on.
+/// Whether the assistant is turned on.
 #[tauri::command]
 pub async fn assistant_enabled_get(state: State<'_, AppState>) -> Result<bool, IpcError> {
     Ok(state.orchestrator.assistant_enabled())
 }
 
-/// Turn the assistant off or on; returns what was stored. Off kills its
-/// session and stops its sub-agents; transcript, memory and Responses stay.
+/// Turn the assistant off or on; returns what was stored. Agents that already
+/// work go on.
 #[tauri::command]
 pub async fn assistant_enabled_set(
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<bool, IpcError> {
-    Ok(state.orchestrator.set_assistant_enabled(enabled).await?)
+    Ok(state.orchestrator.set_assistant_enabled(enabled)?)
 }
 
-/// Whether Podium sends desktop notifications for Responses items and runs
-/// the external Slack/Teams sweep.
+/// Whether Podium sends desktop notifications.
 #[tauri::command]
 pub async fn assistant_proactivity_get(state: State<'_, AppState>) -> Result<bool, IpcError> {
     Ok(state.orchestrator.assistant_proactivity())
 }
 
-/// Turn those nudges on or off; returns what was stored.
+/// Turn those on or off; returns what was stored.
 #[tauri::command]
 pub async fn assistant_proactivity_set(
     state: State<'_, AppState>,
@@ -246,63 +176,6 @@ pub async fn assistant_colleague_remove(
     Ok(state.orchestrator.remove_colleague(&source, &id)?)
 }
 
-/// Confirm (`approved`) or reject one proposed action. A confirmed proposal
-/// runs now; the outcome arrives as `assistant:event` payloads.
-#[tauri::command]
-pub async fn assistant_resolve_proposal(
-    state: State<'_, AppState>,
-    id: ProposalId,
-    approved: bool,
-) -> Result<(), IpcError> {
-    state
-        .orchestrator
-        .resolve_assistant_proposal(id, approved)
-        .await?;
-    Ok(())
-}
-
-/// Change a waiting user message's text before it is delivered. Nudges and
-/// proposal-outcome notices are not editable — they are Podium's own text.
-#[tauri::command]
-pub async fn assistant_queue_edit(
-    state: State<'_, AppState>,
-    id: PendingId,
-    text: String,
-) -> Result<(), IpcError> {
-    state.orchestrator.assistant_queue_edit(id, &text).await?;
-    Ok(())
-}
-
-/// Push a waiting user message into the running turn instead of letting it
-/// wait for its own — the per-message escape hatch from the queue.
-#[tauri::command]
-pub async fn assistant_queue_send_now(
-    state: State<'_, AppState>,
-    id: PendingId,
-) -> Result<(), IpcError> {
-    state.orchestrator.assistant_queue_send_now(id).await?;
-    Ok(())
-}
-
-/// Withdraw a waiting user message so nothing is delivered for it.
-#[tauri::command]
-pub async fn assistant_queue_remove(
-    state: State<'_, AppState>,
-    id: PendingId,
-) -> Result<(), IpcError> {
-    state.orchestrator.assistant_queue_remove(id).await?;
-    Ok(())
-}
-
-/// Stop the assistant's current turn, if any, and immediately hand the next
-/// waiting message over rather than for a `TurnEnd` that would never come.
-/// With nothing running this is a no-op.
-#[tauri::command]
-pub async fn assistant_interrupt(state: State<'_, AppState>) -> Result<(), IpcError> {
-    state.orchestrator.assistant_interrupt().await?;
-    Ok(())
-}
-
 /// The assistant's Responses list, newest first.
 #[tauri::command]
 pub async fn assistant_responses_list(
@@ -325,19 +198,4 @@ pub async fn assistant_set_response_state(
 ) -> Result<(), IpcError> {
     app.orchestrator.set_assistant_response_state(&key, state)?;
     Ok(())
-}
-
-/// Answer one Responses item: the reply goes to the assistant as the user's
-/// message and the item is removed. Returns delivered-or-queued, as
-/// `assistant_send`.
-#[tauri::command]
-pub async fn assistant_response_reply(
-    state: State<'_, AppState>,
-    id: ResponseId,
-    text: String,
-) -> Result<bool, IpcError> {
-    Ok(state
-        .orchestrator
-        .reply_assistant_response(id, &text)
-        .await?)
 }

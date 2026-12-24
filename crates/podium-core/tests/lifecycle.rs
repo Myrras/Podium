@@ -174,9 +174,7 @@ async fn run(
         });
     orch.set_agent_settings_path(dir.join("agents.json"));
     orch.set_session_memory_path(dir.join("sessions.json"));
-    orch.set_assistant_autonomy(AutonomyMode::Full)
-        .await
-        .unwrap();
+    orch.set_assistant_autonomy(AutonomyMode::Full).unwrap();
     orch.set_jobs_path(dir.join("jobs.json"));
     orch.configure_assistant(AssistantConfig {
         // Everything that names no project is work for the Front office.
@@ -1051,7 +1049,6 @@ async fn an_office_agent_at_a_prompt_is_the_job_s_to_say() {
     assert_eq!(question.text, "Wants your permission to go on");
     sleep(Duration::from_millis(100)).await;
     assert!(rig.orch.assistant_responses().is_empty());
-    assert!(rig.orch.assistant_transcript().is_empty());
 
     // It ends its turn like any other.
     rig.says(process, "idle", None);
@@ -1084,9 +1081,7 @@ async fn a_real_agent_still_knows_the_code_word() {
     let orch = Orchestrator::new();
     orch.set_agent_settings_path(dir.path().join("agents.json"));
     orch.set_jobs_path(dir.path().join("jobs.json"));
-    orch.set_assistant_autonomy(AutonomyMode::Full)
-        .await
-        .unwrap();
+    orch.set_assistant_autonomy(AutonomyMode::Full).unwrap();
     let orch = Arc::new(orch);
     let server = mcp::start(Arc::clone(&orch), dir.path().join("mcp"))
         .await

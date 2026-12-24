@@ -17,16 +17,13 @@ use crate::agent::{
     AdapterInfo, AdapterRegistry, AgentLaunchCtx, LiveProcess, McpConnectInfo, RestartCommands,
 };
 use crate::assignment::AssignedAgent;
-use crate::assistant::{
-    AssistantConfig, AssistantEvent, AssistantManager, AssistantPolling, Attachment, AutonomyMode,
-    ExternalReply, ExternalView, ProposalAction, ProposalInfo, TranscriptEntry,
-};
+use crate::assistant::{AssistantConfig, AssistantEvent, AssistantPolling, AutonomyMode};
 use crate::boards::{BoardStore, CachedBoard};
 use crate::config::AgentsConfig;
 use crate::error::{CoreError, CoreResult};
 use crate::events::{EventBus, PodiumEvent};
 use crate::ids::{CommentId, JobId, LinkId, TodoId};
-use crate::ids::{PendingId, ProcessId, ProjectId, ProposalId, ResponseId, ScratchpadId};
+use crate::ids::{ProcessId, ProjectId, ResponseId, ScratchpadId};
 use crate::jobs::{JobAgent, JobOrigin, JobState, JobStore, OwnWorktree};
 use crate::platform::WslBackend;
 use crate::process::pty::{ExitCallback, PtyProcess, TermChunk};
@@ -377,14 +374,11 @@ pub struct Orchestrator {
     /// Agent sessions to resume on the next open of their project, keyed by
     /// root (`AgentSettings.remember_sessions`).
     session_memory: SessionMemoryStore,
-    /// The workspace-wide personal assistant session (chat panel). Also
-    /// holds the Responses list ([`Self::responses`]). Shared with the
-    /// sub-agent machinery's own tasks, which nudge it (see [`Hub`]).
-    assistant: Arc<AssistantManager>,
-    /// Serialises [`Self::set_assistant_enabled`]: the stored setting and the
-    /// manager's flag are two writes, and two toggles interleaving them could
-    /// leave the setting on while the flag is off (sends refused until restart).
-    assistant_toggle: tokio::sync::Mutex<()>,
+    /// How Podium runs the `claude` CLI for itself.
+    assistant: Mutex<AssistantConfig>,
+    /// The user's rules.
+    rules: crate::rules::RuleStore,
+    responses: ResponseStore,
     /// The external sweep's own Haiku session ([`crate::sweep`]).
     sweep: Arc<SweepManager>,
     /// The sub-agents' cap and timings.
@@ -414,8 +408,9 @@ impl Orchestrator {
         let events = EventBus::new();
         Self {
             inner: Arc::new(Mutex::new(Inner::default())),
-            assistant: Arc::new(AssistantManager::new(events.clone())),
-            assistant_toggle: tokio::sync::Mutex::new(()),
+            assistant: Mutex::default(),
+            rules: crate::rules::RuleStore::default(),
+            responses: ResponseStore::new(),
             sweep: Arc::new(SweepManager::new()),
             jobs: Arc::new(JobStore::new(events.clone())),
             answer_waiters: Mutex::default(),
@@ -485,22 +480,22 @@ impl Orchestrator {
         self.responses().set_path(path);
     }
 
-    /// The assistant's Responses list (survives restarts and new
-    /// conversations). Kept in the assistant's store so its queue can put
-    /// back the item of a reply it never delivered.
+    /// The assistant's Responses list (survives restarts).
     fn responses(&self) -> &ResponseStore {
-        self.assistant.store().responses()
+        &self.responses
     }
 
-    /// Point the assistant at its CLI binary, working directory and the dir
-    /// holding its transcript + memory. Until this is called it uses the
-    /// `claude` on `PATH`, Podium's own cwd, and keeps the conversation in
-    /// memory only. The external sweep's session ([`crate::sweep`]) runs the
-    /// same binary in the same directory.
+    /// Set the CLI binary and working directory of the router and the external
+    /// sweep, and load the user's rules from the data dir. Until this is
+    /// called they use the `claude` on `PATH` and Podium's own cwd, and the
+    /// rules are in memory only.
     pub fn configure_assistant(&self, config: AssistantConfig) {
         self.sweep
             .set_launch(config.command.clone(), config.cwd.clone());
-        self.assistant.configure(config);
+        if let Some(dir) = &config.data_dir {
+            self.rules.load(dir);
+        }
+        *self.assistant.lock().expect(LOCK_POISONED) = config;
     }
 
     /// Point the external sweep's session at a binary / cwd and set its turn
@@ -519,125 +514,23 @@ impl Orchestrator {
             .map(|run| run.announce(self.events.clone()))
     }
 
-    /// Send a chat turn to the personal assistant, spawning its session on
-    /// first use. Replies arrive as [`PodiumEvent::AssistantEvent`]s.
-    ///
-    /// Returns whether it went straight into the session (`false` = it is
-    /// waiting behind a turn already running).
-    pub async fn assistant_send(&self, text: &str) -> CoreResult<bool> {
-        self.assistant_send_with_attachments(text, Vec::new()).await
-    }
-
-    /// Send a chat turn with attachments: an image always rides along inline
-    /// (read from disk first when only a path was given), anything else is
-    /// an absolute path for the assistant's own `Read` tool, or — with no
-    /// file on disk — inline text. An attachment over the limits is refused
-    /// on its own (a chat notice names it); the rest of the message still
-    /// goes.
-    pub async fn assistant_send_with_attachments(
-        &self,
-        text: &str,
-        attachments: Vec<Attachment>,
-    ) -> CoreResult<bool> {
-        if !self.assistant_enabled() {
-            return Err(CoreError::AssistantDisabled);
-        }
-        let mcp = self.mcp.lock().expect(LOCK_POISONED).clone();
-        self.assistant.send(text, attachments, mcp).await
-    }
-
-    /// Send the assistant a message on behalf of an external app and wait up
-    /// to `wait` for its reply. A turn that outlasts the wait goes on; its
-    /// reply is in [`Self::external_assistant_view`] later.
-    pub async fn message_assistant_externally(
-        &self,
-        text: &str,
-        wait: std::time::Duration,
-    ) -> CoreResult<ExternalReply> {
-        if !self.assistant_enabled() {
-            return Err(CoreError::AssistantDisabled);
-        }
-        let mcp = self.mcp.lock().expect(LOCK_POISONED).clone();
-        let receiver = self.assistant.send_external(text, mcp).await?;
-        Ok(self.assistant.external_reply(receiver, wait).await)
-    }
-
-    /// The assistant's recent conversation, for an external app.
-    pub async fn external_assistant_view(&self) -> ExternalView {
-        self.assistant.external_view().await
-    }
-
-    /// The persisted chat rows the panel replays after a restart.
-    pub fn assistant_transcript(&self) -> Vec<TranscriptEntry> {
-        self.assistant.store().transcript()
-    }
-
-    /// Start a fresh conversation: the session is killed and the transcript,
-    /// session id and pending proposals are dropped. Memory is kept — that is
-    /// the point of it.
-    ///
-    /// The assistant's sub-agents keep running unless `stop_subagents`: the
-    /// results of the ones kept are delivered into the new conversation,
-    /// like any nudge — including a result that was still waiting in the
-    /// old conversation's queue. Stopped ones are stopped quietly — there is
-    /// no conversation left to tell.
-    pub async fn assistant_new_conversation(&self, stop_subagents: bool) {
-        if stop_subagents {
-            self.stop_all_subagents();
-        }
-        let owed = self.assistant.new_conversation(!stop_subagents).await;
-        // Again once the old session is gone: one it spawned while the reset
-        // ran would otherwise outlive the reset that was to stop them all.
-        if stop_subagents {
-            self.stop_all_subagents();
-        }
-        if !owed.is_empty() {
-            let mcp = self.mcp.lock().expect(LOCK_POISONED).clone();
-            for text in owed {
-                self.assistant.nudge_lasting(text, mcp.clone()).await;
-            }
-        }
-    }
-
     /// The user's rules (Settings → Assistant).
     pub fn rules(&self) -> &crate::rules::RuleStore {
-        self.assistant.store().rules()
+        &self.rules
     }
 
-    /// What the assistant remembers across conversations: the rules that are
-    /// on everywhere, one per line.
-    pub fn assistant_memory(&self) -> String {
-        self.assistant.store().memory()
-    }
-
-    /// The user's replacement of that memory; an empty `content` clears it.
-    /// The running session keeps the prompt it started with — the new text
-    /// lands on its next spawn.
-    pub fn set_assistant_memory(&self, content: &str) -> CoreResult<()> {
-        self.assistant.store().set_memory(content)
-    }
-
-    /// How much the assistant may do without asking (Settings → Assistant).
+    /// Whether an agent starts without asking (Settings → Assistant).
     pub fn assistant_autonomy(&self) -> AutonomyMode {
         self.agent_settings.get().assistant.autonomy
     }
 
-    /// Change the assistant's autonomy mode; returns what was stored.
-    ///
-    /// Moving into or out of `propose-all` also flips whether the assistant's
-    /// CLI session may use `SendMessage` — the one way it could reach an
-    /// agent without passing the gate — which replaces the session (see
-    /// [`AssistantManager::set_send_message_blocked`]).
-    pub async fn set_assistant_autonomy(&self, mode: AutonomyMode) -> CoreResult<AutonomyMode> {
-        let stored = self
+    /// Change that; returns what was stored.
+    pub fn set_assistant_autonomy(&self, mode: AutonomyMode) -> CoreResult<AutonomyMode> {
+        Ok(self
             .agent_settings
             .set_assistant_autonomy(mode)?
             .assistant
-            .autonomy;
-        self.assistant
-            .set_send_message_blocked(stored == AutonomyMode::ProposeAll)
-            .await;
-        Ok(stored)
+            .autonomy)
     }
 
     /// Whether the personal assistant is turned on (Settings → Assistant).
@@ -645,37 +538,22 @@ impl Orchestrator {
         self.agent_settings.get().assistant.enabled
     }
 
-    /// Turn the assistant on or off; returns what was stored. Off: the
-    /// session is killed quietly, proposals and the queue are dropped (the
-    /// undelivered messages reported), the sub-agents are stopped quietly,
-    /// and nothing starts a session again until it is turned back on and the
-    /// next send or nudge comes. Transcript, memory and Responses stay.
-    pub async fn set_assistant_enabled(&self, enabled: bool) -> CoreResult<bool> {
-        // Held for the whole save + manager update: the last toggle wins in both.
-        let _toggle = self.assistant_toggle.lock().await;
-        let stored = self
+    /// Turn the assistant on or off; returns what was stored. Agents that
+    /// already work go on.
+    pub fn set_assistant_enabled(&self, enabled: bool) -> CoreResult<bool> {
+        Ok(self
             .agent_settings
             .set_assistant_enabled(enabled)?
             .assistant
-            .enabled;
-        if stored {
-            self.assistant.preset_enabled(true);
-        } else {
-            self.stop_all_subagents();
-            self.assistant.disable().await;
-            // Again once the session is gone, for a spawn that raced it.
-            self.stop_all_subagents();
-        }
-        Ok(stored)
+            .enabled)
     }
 
-    /// Whether Podium may nudge the assistant unprompted (Settings →
-    /// Assistant). Off silences [`crate::proactivity`] entirely.
+    /// Whether Podium sends desktop notifications (Settings → Assistant).
     pub fn assistant_proactivity(&self) -> bool {
         self.agent_settings.get().assistant.proactive
     }
 
-    /// Turn proactive nudges on or off; returns what was stored.
+    /// Turn them on or off; returns what was stored.
     pub fn set_assistant_proactivity(&self, enabled: bool) -> CoreResult<bool> {
         Ok(self
             .agent_settings
@@ -684,29 +562,11 @@ impl Orchestrator {
             .proactive)
     }
 
-    /// Hand the assistant something Podium noticed. Delivered to a live
-    /// session, or — with none — into one started for it, so the user hears
-    /// about a finished agent when it finishes rather than whenever they next
-    /// happen to type.
-    pub async fn assistant_nudge(&self, text: String) {
-        if !self.assistant_enabled() {
-            return;
-        }
-        let mcp = self.mcp.lock().expect(LOCK_POISONED).clone();
-        self.assistant.nudge(text, mcp).await;
-    }
-
-    /// Hand the assistant what the external sweep found (the sweep itself
-    /// runs in its own session, [`crate::sweep`]). Like a nudge it starts the
-    /// session if there is none, and goes in as a `Poll` turn.
-    pub async fn assistant_poll(&self, text: String) {
-        // A sweep that finished as the app quits must not start a session
-        // after the assistant was stopped; nor while the assistant is off.
-        if !self.assistant_enabled() || self.inner.lock().expect(LOCK_POISONED).shutting_down {
-            return;
-        }
-        let mcp = self.mcp.lock().expect(LOCK_POISONED).clone();
-        self.assistant.poll(text, mcp).await;
+    /// Tell the user something the external sweep ran into.
+    pub(crate) fn sweep_failed(&self, text: String) {
+        self.events.publish(PodiumEvent::AssistantEvent {
+            event: AssistantEvent::SweepFailed { text },
+        });
     }
 
     /// The assistant's external-sweep settings (Settings → Assistant).
@@ -913,66 +773,22 @@ impl Orchestrator {
             .contains(&id)
     }
 
-    /// The user stopped a sub-agent from the panel. Ungated — it is the
-    /// user's own click — and the assistant is told, without a summary to
-    /// give. A queued one is simply cancelled; a running one is stopped and
-    /// ends `stopped` once it exits; one that already ended is only made
-    /// sure of (a `done` one still in its grace is stopped now).
+    /// The user stopped a sub-agent. A queued one is simply cancelled; a
+    /// running one is stopped and ends `stopped` once it exits; one that
+    /// already ended is only made sure of (a `done` one still in its grace is
+    /// stopped now).
     pub async fn stop_subagent(&self, id: ProcessId) -> CoreResult<()> {
-        let cancelled = {
-            let mut guard = self.inner.lock().expect(LOCK_POISONED);
-            let inner = &mut *guard;
-            let unstarted = subagent_unstarted(inner, id);
-            let record = inner
-                .subagents
-                .get_mut(&id)
-                .ok_or(CoreError::ProcessNotFound)?;
-            match record.phase {
-                _ if unstarted => {
-                    record.stopped_by_user = true;
-                    let (kind, task) = (record.kind, record.task.clone());
-                    inner.subagents.finish(
-                        &id,
-                        SubagentPhase::Stopped,
-                        None,
-                        Utc::now(),
-                        Instant::now(),
-                    );
-                    publish_subagents(inner, &self.events);
-                    Some(crate::subagent::stopped_by_user_nudge(
-                        &process_name(inner, id),
-                        id,
-                        kind,
-                        &task,
-                    ))
-                }
-                SubagentPhase::Running | SubagentPhase::Waiting => {
-                    // Read by the driver when the exit comes in.
-                    record.stopped_by_user = true;
-                    None
-                }
-                _ => None,
-            }
-        };
-        match cancelled {
-            Some(text) => {
-                let hub = self.hub();
-                hub.left_line(id);
-                hub.nudge(id, text).await
-            }
-            None => match request_stop(&self.inner, &self.events, id) {
-                Ok(()) | Err(CoreError::ProcessNotRunning) => {}
-                Err(e) => return Err(e),
-            },
+        if !self.is_subagent(id) {
+            return Err(CoreError::ProcessNotFound);
         }
-        Ok(())
+        match self.stop_process(id).await {
+            Ok(()) | Err(CoreError::ProcessNotRunning) => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     /// The user's own stop of any process — the terminal pane, `process_stop`.
-    /// One of the assistant's sub-agents goes through [`Self::stop_subagent`],
-    /// so the assistant hears the user stopped it; anything else is a plain
-    /// [`Self::stop_process`]. (`stop_process` on a sub-agent is the
-    /// assistant's own, quiet stop.)
+    /// One of the assistant's sub-agents goes through [`Self::stop_subagent`].
     pub async fn user_stop_process(&self, id: ProcessId) -> CoreResult<()> {
         if self.is_subagent(id) {
             self.stop_subagent(id).await
@@ -982,9 +798,7 @@ impl Orchestrator {
     }
 
     /// A sub-agent called `report_to_assistant`: it is `done`, its slot goes
-    /// to the next queued one, the assistant gets the result as a nudge
-    /// (summarise it in two lines, add a to-do where follow-up is needed),
-    /// and the session is stopped after [`SubagentConfig::report_grace`], so
+    /// to the next queued one, and the session is stopped after [`SubagentConfig::report_grace`], so
     /// the tool call it is in can finish. A second report, or one from a
     /// sub-agent already stopped, changes nothing.
     pub async fn report_subagent_result(&self, id: ProcessId, summary: &str) -> CoreResult<()> {
@@ -994,45 +808,22 @@ impl Orchestrator {
                 "summary must not be blank".to_string(),
             ));
         }
-        let text = {
+        {
             let mut guard = self.inner.lock().expect(LOCK_POISONED);
             let inner = &mut *guard;
             let record = inner.subagents.get(&id).ok_or(CoreError::ProcessNotFound)?;
             // A waiting one may report too: a stale `waiting` never blocks it.
             if !record.phase.is_active() {
-                None
-            } else {
-                let (kind, task) = (record.kind, record.task.clone());
-                inner.subagents.finish(
-                    &id,
-                    SubagentPhase::Done,
-                    Some(summary.to_string()),
-                    Utc::now(),
-                    Instant::now(),
-                );
-                publish_subagents(inner, &self.events);
-                // The row's result (memory-capped only); the nudge clips it itself.
-                let result = inner
-                    .subagents
-                    .get(&id)
-                    .and_then(|r| r.result.clone())
-                    .unwrap_or_default();
-                Some(crate::subagent::finished_nudge(
-                    &process_name(inner, id),
-                    id,
-                    kind,
-                    &task,
-                    &result,
-                ))
+                return Ok(());
             }
-        };
-        let Some(text) = text else {
-            return Ok(());
-        };
+            let (done, result) = (SubagentPhase::Done, Some(summary.to_string()));
+            let (now, at) = (Utc::now(), Instant::now());
+            inner.subagents.finish(&id, done, result, now, at);
+            publish_subagents(inner, &self.events);
+        }
         let hub = self.hub();
         hub.stop_after(id, self.subagent_config.report_grace);
         hub.fill_slots().await;
-        hub.nudge(id, text).await;
         Ok(())
     }
 
@@ -1048,21 +839,9 @@ impl Orchestrator {
                 "question must not be blank".to_string(),
             ));
         }
-        let text = {
-            let mut guard = self.inner.lock().expect(LOCK_POISONED);
-            let inner = &mut *guard;
-            inner.subagents.ask(&id, question)?;
-            publish_subagents(inner, &self.events);
-            let record = inner.subagents.get(&id).ok_or(CoreError::ProcessNotFound)?;
-            crate::subagent::question_nudge(
-                &process_name(inner, id),
-                id,
-                record.kind,
-                &record.task,
-                question,
-            )
-        };
-        self.hub().nudge(id, text).await;
+        let mut inner = self.inner.lock().expect(LOCK_POISONED);
+        inner.subagents.ask(&id, question)?;
+        publish_subagents(&inner, &self.events);
         Ok(())
     }
 
@@ -1110,51 +889,12 @@ impl Orchestrator {
         }
     }
 
-    /// Stop every sub-agent and cancel the queued ones, telling no one —
-    /// what a new conversation that drops them does. Those on a job go on:
-    /// they are not the conversation's. Each one still going
-    /// ends `stopped` right here, under the lock, before its process is even
-    /// signalled: a report racing the stop then finds it ended and changes
-    /// nothing, so no result is nudged into the conversation being cleared.
-    fn stop_all_subagents(&self) {
-        let live = {
-            let mut guard = self.inner.lock().expect(LOCK_POISONED);
-            let inner = &mut *guard;
-            let mut live = Vec::new();
-            for id in inner.subagents.ids() {
-                if inner.subagents.get(&id).is_some_and(|r| r.job.is_some()) {
-                    continue;
-                }
-                let unstarted = subagent_unstarted(inner, id);
-                inner.subagents.finish(
-                    &id,
-                    SubagentPhase::Stopped,
-                    None,
-                    Utc::now(),
-                    Instant::now(),
-                );
-                // A running one, or a done one still in its grace.
-                if !unstarted {
-                    live.push(id);
-                }
-            }
-            publish_subagents(inner, &self.events);
-            live
-        };
-        for id in live {
-            // Not running (any more) is exactly what is wanted.
-            let _ = request_stop(&self.inner, &self.events, id);
-        }
-    }
-
     /// Everything the sub-agent machinery's own tasks need, owned.
     fn hub(&self) -> Hub {
         Hub {
             inner: Arc::clone(&self.inner),
             events: self.events.clone(),
             supervisor: self.supervisor,
-            assistant: Arc::clone(&self.assistant),
-            mcp: Arc::clone(&self.mcp),
             jobs: Arc::clone(&self.jobs),
             config: self.subagent_config.clone(),
         }
@@ -1313,59 +1053,6 @@ impl Orchestrator {
             .iter()
             .find(|(_, p)| p.viewing)
             .map(|(id, _)| *id)
-    }
-
-    /// Park a tool call the autonomy gate held back, for the user to decide
-    /// on. Called from the MCP layer, which owns the deferred action.
-    /// `project` is the project the call acts on, if any, so closing that
-    /// project can invalidate the proposal.
-    pub fn propose_assistant_action(
-        &self,
-        tool: String,
-        summary: String,
-        project: Option<ProjectId>,
-        action: ProposalAction,
-    ) -> ProposalId {
-        self.assistant.propose(tool, summary, project, action)
-    }
-
-    /// The assistant's proposals still awaiting the user, oldest first.
-    pub fn assistant_proposals(&self) -> Vec<ProposalInfo> {
-        self.assistant.proposals()
-    }
-
-    /// Confirm or reject one assistant proposal. A confirmed proposal runs its
-    /// stored action now; the assistant is told the outcome either way.
-    pub async fn resolve_assistant_proposal(
-        &self,
-        id: ProposalId,
-        approved: bool,
-    ) -> CoreResult<()> {
-        self.assistant.resolve_proposal(id, approved).await
-    }
-
-    /// Change a waiting user message's text before it is delivered.
-    pub async fn assistant_queue_edit(&self, id: PendingId, text: &str) -> CoreResult<()> {
-        self.assistant.edit_pending(id, text).await
-    }
-
-    /// Push a waiting user message into the running turn now, instead of
-    /// letting it wait for its own.
-    pub async fn assistant_queue_send_now(&self, id: PendingId) -> CoreResult<()> {
-        self.assistant.send_pending_now(id).await
-    }
-
-    /// Withdraw a waiting user message so nothing is delivered for it.
-    pub async fn assistant_queue_remove(&self, id: PendingId) -> CoreResult<()> {
-        self.assistant.remove_pending(id).await
-    }
-
-    /// Stop the assistant's current turn, if any, and immediately hand the
-    /// next waiting message over rather than for a `TurnEnd` that would never
-    /// come. With nothing running this is a no-op.
-    pub async fn assistant_interrupt(&self) -> CoreResult<()> {
-        let mcp = self.mcp.lock().expect(LOCK_POISONED).clone();
-        self.assistant.interrupt(mcp).await
     }
 
     /// The assistant's Responses list, newest first.
@@ -1610,47 +1297,18 @@ impl Orchestrator {
             .set_state(key, state, |items| self.publish_responses(items))
     }
 
-    /// Answer one Responses item: `text` goes to the assistant as the user's
-    /// message, carrying which item it answers, and the item is removed.
-    /// Taken off the list *before* sending, so a double submit finds nothing
-    /// the second time instead of sending the reply twice; a send that fails
-    /// puts it back to try again. Returns delivered-or-queued, as
-    /// [`assistant_send`](Self::assistant_send).
-    pub async fn reply_assistant_response(&self, id: ResponseId, text: &str) -> CoreResult<bool> {
-        if !self.assistant_enabled() {
-            return Err(CoreError::AssistantDisabled);
-        }
-        if text.trim().is_empty() {
-            return Err(CoreError::InvalidInput(
-                "reply must not be blank".to_string(),
-            ));
-        }
-        let item = self
-            .responses()
-            .take(id, |items| self.publish_responses(items))?;
-        let mcp = self.mcp.lock().expect(LOCK_POISONED).clone();
-        match self.assistant.send_reply(text, item.clone(), mcp).await {
-            Ok(delivered) => Ok(delivered),
-            Err(e) => {
-                self.responses()
-                    .restore(item, |items| self.publish_responses(items));
-                Err(e)
-            }
-        }
-    }
-
     fn publish_responses(&self, items: &[ResponseItem]) {
-        crate::assistant::publish_responses(&self.events, items);
+        self.events.publish(PodiumEvent::AssistantEvent {
+            event: AssistantEvent::ResponsesChanged {
+                items: items.to_vec(),
+            },
+        });
     }
 
     /// Point the global agent settings at their backing file (app data dir)
     /// and load them. Until this is called, settings are held in memory only.
     pub fn set_agent_settings_path(&self, path: PathBuf) {
         self.agent_settings.set_path(path);
-        // The assistant's first session must already match the stored mode.
-        self.assistant
-            .preset_send_message_blocked(self.assistant_autonomy() == AutonomyMode::ProposeAll);
-        self.assistant.preset_enabled(self.assistant_enabled());
     }
 
     /// Point the remembered-sessions store at its backing file (app data
@@ -2113,9 +1771,6 @@ impl Orchestrator {
                 process_id: pid,
             });
         }
-        // A proposal against a project that is gone could only ever fail on
-        // confirm, so drop it now and say why.
-        self.assistant.invalidate_proposals_for_project(id).await;
         self.sync_job_projects();
         self.events
             .publish(PodiumEvent::ProjectClosed { project_id: id });
@@ -4235,12 +3890,8 @@ impl Orchestrator {
     /// (see [`Self::capture_agent_sessions`]) so the next open can resume them.
     pub async fn shutdown(&self) {
         self.inner.lock().expect(LOCK_POISONED).shutting_down = true;
-        // The sweep first: one that finishes while the assistant is already
-        // gone would hand it a finding and start a new assistant child that
-        // nothing kills.
         self.sweep.shutdown().await;
         self.dispatcher.stop();
-        self.assistant.shutdown().await;
         if self.agent_settings.get().remember_sessions {
             self.capture_agent_sessions().await;
         }
@@ -4454,15 +4105,6 @@ fn subagent_unstarted(inner: &Inner, id: ProcessId) -> bool {
     }
 }
 
-/// A process's display name, empty once it is gone.
-fn process_name(inner: &Inner, id: ProcessId) -> String {
-    inner
-        .processes
-        .get(&id)
-        .map(|p| p.spec.name.clone())
-        .unwrap_or_default()
-}
-
 /// Request a graceful stop (SIGTERM, then SIGKILL after a grace period) and
 /// cancel a pending supervised restart; when only a restart was pending (the
 /// process already exited), that cancellation is success. The core of
@@ -4503,8 +4145,6 @@ struct Hub {
     inner: Arc<Mutex<Inner>>,
     events: EventBus,
     supervisor: SupervisorConfig,
-    assistant: Arc<AssistantManager>,
-    mcp: Arc<Mutex<Option<McpConnectInfo>>>,
     jobs: Arc<JobStore>,
     config: SubagentConfig,
 }
@@ -4515,8 +4155,6 @@ struct WeakHub {
     inner: Weak<Mutex<Inner>>,
     events: EventBus,
     supervisor: SupervisorConfig,
-    assistant: Weak<AssistantManager>,
-    mcp: Weak<Mutex<Option<McpConnectInfo>>>,
     jobs: Weak<JobStore>,
     config: SubagentConfig,
 }
@@ -4527,8 +4165,6 @@ impl WeakHub {
             inner: self.inner.upgrade()?,
             events: self.events.clone(),
             supervisor: self.supervisor,
-            assistant: self.assistant.upgrade()?,
-            mcp: self.mcp.upgrade()?,
             jobs: self.jobs.upgrade()?,
             config: self.config.clone(),
         })
@@ -4541,31 +4177,9 @@ impl Hub {
             inner: Arc::downgrade(&self.inner),
             events: self.events.clone(),
             supervisor: self.supervisor,
-            assistant: Arc::downgrade(&self.assistant),
-            mcp: Arc::downgrade(&self.mcp),
             jobs: Arc::downgrade(&self.jobs),
             config: self.config.clone(),
         }
-    }
-
-    /// Tell the assistant how a sub-agent ended. Not behind the
-    /// proactivity switch: the result is what the
-    /// user asked the assistant for. Nothing is said once the app quits —
-    /// a nudge would only start a fresh assistant session on the way out.
-    /// Nor about one on a job: that has its thread. One that is gone by now
-    /// was on a job too, since any other keeps its row for a while.
-    async fn nudge(&self, id: ProcessId, text: String) {
-        {
-            let inner = self.inner.lock().expect(LOCK_POISONED);
-            let record = inner.subagents.get(&id);
-            if inner.shutting_down || record.is_none_or(|r| r.job.is_some()) {
-                return;
-            }
-        }
-        let mcp = self.mcp.lock().expect(LOCK_POISONED).clone();
-        // Lasting: a reset that keeps the sub-agents running still owes the
-        // new conversation this, should it be waiting in the queue then.
-        self.assistant.nudge_lasting(text, mcp).await;
     }
 
     /// Get the workspace ready for the next sub-agent start: clear what an
@@ -4625,8 +4239,7 @@ impl Hub {
     }
 
     /// Start queued sub-agents, oldest first, while slots are free. One that
-    /// fails to start ends `failed` (the assistant is told) and its slot goes
-    /// to the next.
+    /// fails to start ends `failed` and its slot goes to the next.
     async fn fill_slots(&self) {
         loop {
             let promoted = {
@@ -4647,9 +4260,7 @@ impl Hub {
                 match do_start(&self.inner, &self.events, self.supervisor, id, true, None) {
                     Ok(()) => self.watch_trust_prompt(id),
                     Err(e) => {
-                        if let Some(text) = self.fail(id, format!("it could not start: {e}")) {
-                            self.nudge(id, text).await;
-                        }
+                        self.fail(id, format!("it could not start: {e}"));
                     }
                 }
                 self.left_line(id);
@@ -4657,108 +4268,45 @@ impl Hub {
         }
     }
 
-    /// End sub-agent `id` `failed` with `reason`, returning the nudge that
-    /// says so (`None` when it had ended already — say, the user stopped it
-    /// before it could start).
-    fn fail(&self, id: ProcessId, reason: String) -> Option<String> {
-        let mut guard = self.inner.lock().expect(LOCK_POISONED);
-        let inner = &mut *guard;
-        let record = inner.subagents.get(&id)?;
-        let (kind, task) = (record.kind, record.task.clone());
-        if !inner.subagents.finish(
-            &id,
-            SubagentPhase::Failed,
-            Some(reason.clone()),
-            Utc::now(),
-            Instant::now(),
-        ) {
-            return None;
+    /// End sub-agent `id` `failed` with `reason`, unless it had ended already
+    /// (say, the user stopped it before it could start).
+    fn fail(&self, id: ProcessId, reason: String) {
+        let mut inner = self.inner.lock().expect(LOCK_POISONED);
+        let failed = SubagentPhase::Failed;
+        let (now, at) = (Utc::now(), Instant::now());
+        if inner.subagents.finish(&id, failed, Some(reason), now, at) {
+            publish_subagents(&inner, &self.events);
         }
-        publish_subagents(inner, &self.events);
-        Some(crate::subagent::failed_nudge(
-            &process_name(inner, id),
-            id,
-            kind,
-            &task,
-            &reason,
-        ))
     }
 
     /// A sub-agent's process exited. Unless it already ended (reported, or
     /// was cancelled), that decides how: `stopped` when Podium stopped it,
     /// else `failed` — a crash, or a CLI that quit without a result. Either
-    /// way its slot goes to the next queued one; the assistant hears about a
-    /// failure, and about a stop only when the user made it.
+    /// way its slot goes to the next queued one.
     async fn on_exit(&self, id: ProcessId) {
-        let text = {
+        {
             let mut guard = self.inner.lock().expect(LOCK_POISONED);
             let inner = &mut *guard;
-            let exited = inner.processes.get(&id).and_then(|p| match p.status {
-                ProcessStatus::Exited {
-                    code,
-                    crashed,
-                    stopped,
-                    ..
-                } => Some((code, crashed, stopped)),
+            let ended = inner.processes.get(&id).and_then(|p| match p.status {
+                ProcessStatus::Exited { stopped: true, .. } => Some((SubagentPhase::Stopped, None)),
+                ProcessStatus::Exited { code, crashed, .. } => {
+                    let reason = match (crashed, code) {
+                        (true, Some(code)) => format!("it crashed (exit code {code})"),
+                        (true, None) => "it crashed".to_string(),
+                        (false, _) => "it exited without reporting a result".to_string(),
+                    };
+                    Some((SubagentPhase::Failed, Some(reason)))
+                }
                 _ => None,
             });
-            let record = inner
-                .subagents
-                .get(&id)
-                .filter(|r| r.phase.is_active())
-                .map(|r| (r.kind, r.task.clone(), r.stopped_by_user));
-            match (exited, record) {
-                (Some((_, _, true)), Some((kind, task, by_user))) => {
-                    inner.subagents.finish(
-                        &id,
-                        SubagentPhase::Stopped,
-                        None,
-                        Utc::now(),
-                        Instant::now(),
-                    );
+            if let Some((phase, reason)) = ended {
+                let (now, at) = (Utc::now(), Instant::now());
+                if inner.subagents.finish(&id, phase, reason, now, at) {
                     publish_subagents(inner, &self.events);
-                    by_user.then(|| {
-                        crate::subagent::stopped_by_user_nudge(
-                            &process_name(inner, id),
-                            id,
-                            kind,
-                            &task,
-                        )
-                    })
                 }
-                (Some((code, crashed, false)), Some((kind, task, _))) => {
-                    let reason = if crashed {
-                        match code {
-                            Some(code) => format!("it crashed (exit code {code})"),
-                            None => "it crashed".to_string(),
-                        }
-                    } else {
-                        "it exited without reporting a result".to_string()
-                    };
-                    inner.subagents.finish(
-                        &id,
-                        SubagentPhase::Failed,
-                        Some(reason.clone()),
-                        Utc::now(),
-                        Instant::now(),
-                    );
-                    publish_subagents(inner, &self.events);
-                    Some(crate::subagent::failed_nudge(
-                        &process_name(inner, id),
-                        id,
-                        kind,
-                        &task,
-                        &reason,
-                    ))
-                }
-                _ => None,
             }
-        };
-        // The next one first: the nudge may have to start the assistant.
-        self.fill_slots().await;
-        if let Some(text) = text {
-            self.nudge(id, text).await;
         }
+        self.fill_slots().await;
     }
 
     /// The driver's slow tick: end any running sub-agent whose exit was
@@ -9116,40 +8664,6 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     #[cfg_attr(windows, ignore = "POSIX shell in SubFake")]
-    async fn a_new_conversation_keeps_sub_agents_unless_asked_to_stop_them() {
-        let data = tempfile::tempdir().unwrap();
-        let (orch, _) = sub_orch(data.path(), sub_config(1));
-        let running = orch
-            .spawn_subagent(SubagentKind::Full, "keep me", None, None)
-            .await
-            .unwrap()
-            .process_id;
-        let queued = orch
-            .spawn_subagent(SubagentKind::Full, "and me", None, None)
-            .await
-            .unwrap()
-            .process_id;
-
-        orch.assistant_new_conversation(false).await;
-        assert_eq!(phase_of(&orch, running), Some(SubagentPhase::Running));
-        assert_eq!(phase_of(&orch, queued), Some(SubagentPhase::Queued));
-
-        orch.assistant_new_conversation(true).await;
-        assert_eq!(phase_of(&orch, queued), Some(SubagentPhase::Stopped));
-        wait_until("the running one to stop", || {
-            phase_of(&orch, running) == Some(SubagentPhase::Stopped)
-        })
-        .await;
-        // Nothing queued was started by the stop freeing its slot.
-        assert_eq!(
-            orch.process_info(queued).unwrap().status,
-            ProcessStatus::NotStarted
-        );
-        orch.shutdown().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    #[cfg_attr(windows, ignore = "POSIX shell in SubFake")]
     async fn a_sub_agents_session_is_never_remembered() {
         let data = tempfile::tempdir().unwrap();
         let (orch, _) = sub_orch(data.path(), sub_config(4));
@@ -9243,39 +8757,6 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     #[cfg_attr(windows, ignore = "POSIX shell in SubFake")]
-    async fn a_new_conversation_that_stops_them_ends_them_before_a_report_can_land() {
-        let data = tempfile::tempdir().unwrap();
-        let (orch, _) = sub_orch(data.path(), sub_config(4));
-        let id = orch
-            .spawn_subagent(SubagentKind::Lookup, "look it up", None, None)
-            .await
-            .unwrap()
-            .process_id;
-        orch.assistant_new_conversation(true).await;
-        // Ended at once, before its process is even down…
-        assert_eq!(phase_of(&orch, id), Some(SubagentPhase::Stopped));
-        // …so a report racing the stop is a no-op: no result, no nudge.
-        orch.report_subagent_result(id, "Found it.").await.unwrap();
-        let info = orch
-            .list_subagents()
-            .into_iter()
-            .find(|s| s.id == id)
-            .unwrap();
-        assert_eq!(info.phase, SubagentPhase::Stopped);
-        assert!(info.result.is_none());
-        wait_until("its process to be down", || {
-            matches!(
-                orch.process_info(id).unwrap().status,
-                ProcessStatus::Exited { .. }
-            )
-        })
-        .await;
-        assert_eq!(phase_of(&orch, id), Some(SubagentPhase::Stopped));
-        orch.shutdown().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    #[cfg_attr(windows, ignore = "POSIX shell in SubFake")]
     async fn the_users_stop_of_a_sub_agent_goes_through_its_own_path() {
         let data = tempfile::tempdir().unwrap();
         let project_dir = tempfile::tempdir().unwrap();
@@ -9290,35 +8771,14 @@ mod tests {
             .await
             .unwrap()
             .process_id;
-        let by_user = |id: ProcessId| {
-            orch.inner
-                .lock()
-                .unwrap()
-                .subagents
-                .get(&id)
-                .map(|r| r.stopped_by_user)
-        };
 
-        // The terminal pane's stop (IPC `process_stop`) on a sub-agent is the
-        // user's, like the panel's: the assistant is to be told.
         orch.user_stop_process(queued).await.unwrap();
         assert_eq!(phase_of(&orch, queued), Some(SubagentPhase::Stopped));
-        assert_eq!(by_user(queued), Some(true));
         orch.user_stop_process(running).await.unwrap();
-        assert_eq!(by_user(running), Some(true));
         wait_until("the running one to stop", || {
             phase_of(&orch, running) == Some(SubagentPhase::Stopped)
         })
         .await;
-
-        // The assistant's own stop of one stays quiet.
-        let quiet = orch
-            .spawn_subagent(SubagentKind::Full, "quiet", None, None)
-            .await
-            .unwrap()
-            .process_id;
-        orch.stop_process(quiet).await.unwrap();
-        assert_eq!(by_user(quiet), Some(false));
 
         // Anything else is a plain stop.
         let project = orch

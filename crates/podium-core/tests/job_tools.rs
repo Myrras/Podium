@@ -5,9 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use podium_core::mcp::{
-    self, McpServer, ASSISTANT_PATH, CALLER_HEADER, EXTERNAL_PATH, LOOKUP_PATH,
-};
+use podium_core::mcp::{self, McpServer, CALLER_HEADER, LOOKUP_PATH};
 use podium_core::{
     AdapterRegistry, AgentAdapter, AgentLaunchCtx, CoreResult, Job, JobAgent, JobId, JobOrigin,
     JobState, LaunchPlan, Orchestrator, ProcessId, ProjectId, QuestionTo, SubagentConfig,
@@ -477,7 +475,7 @@ async fn a_report_from_an_agent_on_a_job_is_its_result() {
     assert_eq!(job.summary.state, JobState::Ready);
     assert_eq!(job.thread.last().unwrap().text, "Fixed.");
 
-    rig.orch.set_assistant_enabled(false).await.unwrap();
+    rig.orch.set_assistant_enabled(false).unwrap();
     let reply = session
         .call(
             Some(&agent.key),
@@ -666,7 +664,7 @@ async fn only_an_agent_on_the_users_own_project_job_reaches_other_jobs() {
         assert!(!has(&tools), "{tools:?}");
         assert!(tools.iter().any(|t| t == "job_done"), "{tools:?}");
     }
-    for path in ["/mcp", LOOKUP_PATH, ASSISTANT_PATH] {
+    for path in ["/mcp", LOOKUP_PATH] {
         let session = Session::open(&rig.server, path, rig.server.token()).await;
         for key in [&theirs.key, &no_project.key, &jobless] {
             let note = json!({ "to": own.job.to_string(), "note": "Hello" });
@@ -725,28 +723,16 @@ async fn an_agent_that_makes_a_worktree_works_there() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn only_the_agents_route_lists_the_job_tools() {
+async fn without_the_key_of_an_agent_there_are_no_job_tools() {
     let rig = Rig::new(TEST_TIMEOUT).await;
-    let bridge: Value = serde_json::from_str(
-        &std::fs::read_to_string(rig.dir.path().join("mcp/server.json")).unwrap(),
-    )
-    .unwrap();
-    let external = bridge["token"].as_str().unwrap().to_string();
-    let own = rig.server.token().to_string();
-    for (path, token, listed) in [
-        ("/mcp", &own, true),
-        (ASSISTANT_PATH, &own, false),
-        (LOOKUP_PATH, &own, false),
-        (EXTERNAL_PATH, &external, false),
-    ] {
-        let session = Session::open(&rig.server, path, token).await;
+    for path in ["/mcp", LOOKUP_PATH] {
+        let session = Session::open(&rig.server, path, rig.server.token()).await;
         let tools = session.tools(None).await;
         for tool in JOB_TOOLS {
-            assert_eq!(tools.iter().any(|t| t == tool), listed, "{tool} on {path}");
-            if !listed {
-                let args = json!({ "status": "s", "question": "q", "result": "r", "to": "t", "note": "n" });
-                session.call(None, tool, args).await.unwrap_err();
-            }
+            assert!(!tools.iter().any(|t| t == tool), "{tool} on {path}");
+            let args =
+                json!({ "status": "s", "question": "q", "result": "r", "to": "user", "note": "n" });
+            session.call(None, tool, args).await.unwrap_err();
         }
     }
 }

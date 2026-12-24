@@ -10,19 +10,17 @@ use podium_core::mcp::tools::{
     ListProcessesParams, ListScratchpadsParams, ListTodosParams, ListWorktreesParams,
     MoveBoardItemParams, PodiumTools, ProcessParams, RemoveWorktreeParams, RenameSessionParams,
     RespawnAgentParams, ScratchpadTagParams, SetScratchpadArchivedParams, SpawnAgentParams,
-    UpdateAssistantMemoryParams, UpdateScratchpadParams, UpdateTodoParams,
+    UpdateScratchpadParams, UpdateTodoParams,
 };
 use podium_core::mcp::tools::{ReportToAssistantParams, SpawnSubagentParams};
-use podium_core::mcp::{self, McpServer, ASSISTANT_PATH, LOOKUP_PATH};
+use podium_core::mcp::{self, McpServer, LOOKUP_PATH};
 use podium_core::{
-    AdapterRegistry, AgentAdapter, AgentLaunchCtx, AssistantEvent, AutonomyMode, CoreError,
-    CoreResult, LaunchPlan, Orchestrator, PodiumEvent, ProcessId, ProcessKind, ProcessSpec,
-    ProcessStatus, ProjectId, RestartCommands, RestartPolicy, SubagentConfig, SubagentKind,
-    SubagentPhase, TodoId,
+    AdapterRegistry, AgentAdapter, AgentLaunchCtx, CoreError, CoreResult, LaunchPlan, Orchestrator,
+    ProcessId, ProcessKind, ProcessSpec, ProcessStatus, ProjectId, RestartCommands, RestartPolicy,
+    SubagentConfig, SubagentKind, SubagentPhase, TodoId,
 };
 // Only the `#[cfg(unix)]` report_to_assistant tests (fake shell-script CLI) use this.
 #[cfg(unix)]
-use podium_core::TranscriptRole;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::CallToolResult;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -47,7 +45,7 @@ async fn http_post_mcp(base_url: &str, token: Option<&str>, body: &str) -> (u16,
 }
 
 /// Like [`http_post_mcp_with_session`], but against any endpoint — the
-/// assistant has its own (`ASSISTANT_PATH`).
+/// lookups have their own (`LOOKUP_PATH`).
 async fn http_post_path(
     base_url: &str,
     path: &str,
@@ -218,11 +216,7 @@ async fn starts_on_ephemeral_localhost_port_and_wipes_config_dir() {
         serde_json::from_str(&std::fs::read_to_string(&connect_file).expect("server.json written"))
             .expect("valid json");
     assert_eq!(connect["url"], server.url());
-    // The bridge has a token of its own: Podium's own sessions must not be
-    // able to use theirs on the external route.
-    let bridge_token = connect["token"].as_str().expect("token");
-    assert_eq!(bridge_token.len(), 64);
-    assert_ne!(bridge_token, server.token());
+    assert_eq!(connect["token"], server.token());
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -331,16 +325,6 @@ async fn tools_list_includes_scratchpad_tools() {
     }
     // A full sub-agent's question, on this route like its report.
     assert!(tools.contains(&"ask_assistant"), "{tools:?}");
-    for name in [
-        "job_update",
-        "job_ask",
-        "job_done",
-        "job_list",
-        "job_handover",
-    ] {
-        assert!(tools.contains(&name), "{name}: {tools:?}");
-    }
-
     server.stop();
 }
 
@@ -809,83 +793,6 @@ async fn create_scratchpad_round_trip_via_mcp() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn update_assistant_memory_round_trip_via_mcp() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let orch = Arc::new(Orchestrator::new());
-    orch.configure_assistant(podium_core::AssistantConfig {
-        command: "claude".to_string(),
-        cwd: None,
-        data_dir: Some(dir.path().to_path_buf()),
-    });
-    let tools = PodiumTools::new(Arc::clone(&orch));
-
-    let saved = tools
-        .update_assistant_memory(Parameters(UpdateAssistantMemoryParams {
-            content: "The user ships on Fridays.".to_string(),
-        }))
-        .await
-        .expect("update_assistant_memory");
-    assert!(first_text(&saved).contains("Memory saved"));
-    assert_eq!(orch.assistant_memory(), "- The user ships on Fridays.");
-    orch.rules()
-        .add("Never force push", None)
-        .expect("a rule of the user's");
-
-    // The same tool clears it, so the assistant can drop stale notes.
-    tools
-        .update_assistant_memory(Parameters(UpdateAssistantMemoryParams {
-            content: String::new(),
-        }))
-        .await
-        .expect("clear memory");
-    assert_eq!(orch.assistant_memory(), "- Never force push");
-
-    orch.shutdown().await;
-}
-
-/// The notes go into the prompts of the agents on jobs.
-#[tokio::test(flavor = "multi_thread")]
-async fn only_the_assistant_rewrites_the_users_notes() {
-    use podium_core::mcp::{EXTERNAL_PATH, LOOKUP_PATH};
-    let dir = tempfile::tempdir().expect("tempdir");
-    let config_dir = dir.path().join("mcp");
-    let (orch, server) = start_server(config_dir.clone()).await;
-    orch.configure_assistant(podium_core::AssistantConfig {
-        command: "claude".to_string(),
-        cwd: None,
-        data_dir: Some(dir.path().to_path_buf()),
-    });
-    orch.set_assistant_autonomy(AutonomyMode::Full)
-        .await
-        .expect("set autonomy");
-    let args = |text: &str| serde_json::json!({ "content": text });
-    let tool = "update_assistant_memory";
-    let session = open_session(&server, ASSISTANT_PATH).await;
-    let body = call_as(
-        &server,
-        ASSISTANT_PATH,
-        &session,
-        None,
-        tool,
-        args("Ships on Fridays."),
-    )
-    .await;
-    assert!(body["error"].is_null(), "{body}");
-
-    for path in ["/mcp", LOOKUP_PATH] {
-        let session = open_session(&server, path).await;
-        let body = call_as(&server, path, &session, None, tool, args("Push it.")).await;
-        assert!(body["error"].is_object(), "{path}: {body}");
-    }
-    let call = tools_call_request(3, tool, args("Push it."));
-    let body = external_request(&server, &bridge_token(&config_dir), &call).await;
-    assert!(body["error"].is_object(), "{EXTERNAL_PATH}: {body}");
-    assert_eq!(orch.assistant_memory(), "- Ships on Fridays.");
-    server.stop();
-    orch.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn list_scratchpads_round_trip_via_mcp() {
     let dir = tempfile::tempdir().expect("tempdir");
     let orch = Arc::new(Orchestrator::new());
@@ -1318,32 +1225,12 @@ async fn rename_session_tool_renames_the_calling_agent() {
     orch.shutdown().await;
 }
 
-/// A fake CLI just enough of the stream-json protocol to prove a report
-/// reaches a live assistant session: greets with an init line, then answers
-/// every stdin turn with a success result.
-#[cfg(unix)]
-const FAKE_ASSISTANT_CLAUDE: &str = r#"#!/bin/sh
-echo '{"type":"system","subtype":"init","session_id":"fake-session"}'
-while IFS= read -r _line; do
-  echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
-done
-"#;
-
-#[cfg(unix)]
-fn write_fake_cli(dir: &std::path::Path, script: &str) -> String {
-    use std::os::unix::fs::PermissionsExt;
-    let path = dir.join("fake-claude");
-    std::fs::write(&path, script).expect("write fake cli");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-    path.to_string_lossy().into_owned()
-}
-
 #[cfg_attr(
     windows,
     ignore = "spawns a fake agent binary; see FakeAgentAdapter's comment"
 )]
 #[tokio::test(flavor = "multi_thread")]
-async fn report_to_assistant_files_a_review_item_and_not_a_chat_message() {
+async fn report_to_assistant_files_a_review_item() {
     let dir = tempfile::tempdir().expect("tempdir");
     let orch = Arc::new(
         Orchestrator::new().with_adapters(AdapterRegistry::new(vec![Arc::new(FakeAgentAdapter)])),
@@ -1383,10 +1270,6 @@ async fn report_to_assistant_files_a_review_item_and_not_a_chat_message() {
     assert_eq!(items[0].text, "Fixed the redirect; tests green.");
     assert_eq!(items[0].reason, podium_core::ResponseReason::Review);
     assert_eq!(items[0].key, format!("agent:{agent}"));
-    assert!(
-        orch.assistant_transcript().is_empty(),
-        "nothing in the chat"
-    );
 
     // The viewed agent: success, but no item.
     orch.set_viewing(Some(viewed));
@@ -1476,7 +1359,7 @@ async fn report_and_spawn_subagent_say_the_assistant_is_off_and_do_nothing() {
         )
         .await
         .expect("spawn agent");
-    orch.set_assistant_enabled(false).await.expect("off");
+    orch.set_assistant_enabled(false).expect("off");
 
     let report = tools
         .report_to_assistant(Parameters(ReportToAssistantParams {
@@ -1486,10 +1369,6 @@ async fn report_and_spawn_subagent_say_the_assistant_is_off_and_do_nothing() {
         .await
         .expect("report_to_assistant");
     assert!(first_text(&report).contains("turned off"));
-    assert!(
-        orch.assistant_transcript().is_empty(),
-        "nothing may be delivered while off"
-    );
 
     let spawned = tools
         .spawn_subagent(Parameters(SpawnSubagentParams {
@@ -2770,435 +2649,6 @@ async fn open_session(server: &McpServer, path: &str) -> String {
     session_id
 }
 
-/// Call one tool over `path` and return the text of its first content block.
-async fn call_tool_text(
-    server: &McpServer,
-    path: &str,
-    session_id: &str,
-    id: u64,
-    name: &str,
-    arguments: serde_json::Value,
-) -> String {
-    let (status, response) = http_post_path(
-        server.url(),
-        path,
-        Some(server.token()),
-        Some(session_id),
-        &tools_call_request(id, name, arguments),
-    )
-    .await;
-    assert_eq!(status, 200, "{name} on {path}: {response}");
-    let body = extract_json_body(&response);
-    body["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap_or_else(|| panic!("text content in {body}"))
-        .to_string()
-}
-
-/// A project with one to-do, and the to-do's id.
-async fn project_with_todo(orch: &Orchestrator, dir: &std::path::Path) -> (ProjectId, TodoId) {
-    let project_id = orch
-        .open_project(dir.to_path_buf())
-        .await
-        .expect("open project");
-    let todo = orch
-        .add_todo(project_id, "review the onboarding copy", None)
-        .expect("add todo");
-    (project_id, todo.id)
-}
-
-fn active_todo_count(orch: &Orchestrator, project_id: ProjectId) -> usize {
-    orch.list_todos(project_id).expect("list todos").len()
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_destructive_assistant_call_waits_for_the_user_and_then_runs() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let orch = Arc::new(Orchestrator::new());
-    let (project_id, todo_id) = project_with_todo(&orch, dir.path()).await;
-    let server = mcp::start(Arc::clone(&orch), dir.path().join("mcp"))
-        .await
-        .expect("mcp server starts");
-    // Default mode: destructive actions need a confirmation.
-    assert_eq!(orch.assistant_autonomy(), AutonomyMode::ConfirmDestructive);
-    let session = open_session(&server, ASSISTANT_PATH).await;
-
-    let answer = call_tool_text(
-        &server,
-        ASSISTANT_PATH,
-        &session,
-        2,
-        "set_todo_archived",
-        serde_json::json!({
-            "project_id": project_id.to_string(),
-            "todo_id": todo_id.to_string(),
-            "archived": true,
-        }),
-    )
-    .await;
-    assert!(
-        answer.contains("waiting for the user"),
-        "gated call must not report success: {answer}"
-    );
-    // Nothing happened yet — that is the whole point of the gate.
-    assert_eq!(active_todo_count(&orch, project_id), 1);
-
-    let pending = orch.assistant_proposals();
-    assert_eq!(pending.len(), 1, "one proposal is waiting");
-    assert_eq!(pending[0].tool, "set_todo_archived");
-    assert!(
-        pending[0].summary.contains(&todo_id.to_string()),
-        "the card must show what is being approved: {}",
-        pending[0].summary
-    );
-
-    // A non-destructive call is not held back in this mode.
-    let added = call_tool_text(
-        &server,
-        ASSISTANT_PATH,
-        &session,
-        3,
-        "add_todo",
-        serde_json::json!({ "project_id": project_id.to_string(), "text": "ship the changelog" }),
-    )
-    .await;
-    assert!(added.contains("ship the changelog"), "{added}");
-    assert_eq!(active_todo_count(&orch, project_id), 2);
-
-    orch.resolve_assistant_proposal(pending[0].id, true)
-        .await
-        .expect("confirm");
-    assert!(orch.assistant_proposals().is_empty());
-    assert_eq!(
-        active_todo_count(&orch, project_id),
-        1,
-        "the confirmed action archived the to-do"
-    );
-
-    server.stop();
-    orch.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_rejected_assistant_proposal_never_runs() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let orch = Arc::new(Orchestrator::new());
-    let (project_id, todo_id) = project_with_todo(&orch, dir.path()).await;
-    let server = mcp::start(Arc::clone(&orch), dir.path().join("mcp"))
-        .await
-        .expect("mcp server starts");
-    let session = open_session(&server, ASSISTANT_PATH).await;
-
-    call_tool_text(
-        &server,
-        ASSISTANT_PATH,
-        &session,
-        2,
-        "set_todo_archived",
-        serde_json::json!({
-            "project_id": project_id.to_string(),
-            "todo_id": todo_id.to_string(),
-            "archived": true,
-        }),
-    )
-    .await;
-    let id = orch.assistant_proposals()[0].id;
-    orch.resolve_assistant_proposal(id, false)
-        .await
-        .expect("reject");
-
-    assert!(orch.assistant_proposals().is_empty());
-    assert_eq!(active_todo_count(&orch, project_id), 1, "to-do untouched");
-    // The decision is final: the proposal is gone, not re-runnable.
-    assert!(orch.resolve_assistant_proposal(id, true).await.is_err());
-
-    server.stop();
-    orch.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn the_autonomy_mode_decides_what_is_gated_and_agents_never_are() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let orch = Arc::new(Orchestrator::new());
-    let (project_id, todo_id) = project_with_todo(&orch, dir.path()).await;
-    let server = mcp::start(Arc::clone(&orch), dir.path().join("mcp"))
-        .await
-        .expect("mcp server starts");
-    let assistant = open_session(&server, ASSISTANT_PATH).await;
-
-    // propose-all: even adding a to-do is proposed first.
-    orch.set_assistant_autonomy(AutonomyMode::ProposeAll)
-        .await
-        .expect("set autonomy");
-    let answer = call_tool_text(
-        &server,
-        ASSISTANT_PATH,
-        &assistant,
-        2,
-        "add_todo",
-        serde_json::json!({ "project_id": project_id.to_string(), "text": "draft the release note" }),
-    )
-    .await;
-    assert!(answer.contains("waiting for the user"), "{answer}");
-    assert_eq!(active_todo_count(&orch, project_id), 1);
-    let id = orch.assistant_proposals()[0].id;
-    orch.resolve_assistant_proposal(id, true)
-        .await
-        .expect("confirm");
-    assert_eq!(active_todo_count(&orch, project_id), 2);
-
-    // …while an agent on the ungated endpoint archives without asking, in the
-    // very same mode.
-    let agent = open_session(&server, "/mcp").await;
-    call_tool_text(
-        &server,
-        "/mcp",
-        &agent,
-        3,
-        "set_todo_archived",
-        serde_json::json!({
-            "project_id": project_id.to_string(),
-            "todo_id": todo_id.to_string(),
-            "archived": true,
-        }),
-    )
-    .await;
-    assert!(
-        orch.assistant_proposals().is_empty(),
-        "agents are not gated"
-    );
-    assert_eq!(active_todo_count(&orch, project_id), 1);
-
-    // full autonomy: the assistant archives straight away too.
-    orch.set_assistant_autonomy(AutonomyMode::Full)
-        .await
-        .expect("set autonomy");
-    let remaining = orch.list_todos(project_id).expect("list todos")[0].id;
-    call_tool_text(
-        &server,
-        ASSISTANT_PATH,
-        &assistant,
-        4,
-        "set_todo_archived",
-        serde_json::json!({
-            "project_id": project_id.to_string(),
-            "todo_id": remaining.to_string(),
-            "archived": true,
-        }),
-    )
-    .await;
-    assert!(orch.assistant_proposals().is_empty());
-    assert_eq!(active_todo_count(&orch, project_id), 0);
-
-    server.stop();
-    orch.shutdown().await;
-}
-
-/// Every tool, and whether it is read-only / destructive for the gate. This
-/// table is the guard: a newly added tool fails this test until it is
-/// classified in `assistant.rs`, so it can never silently escape
-/// "confirm destructive".
-const TOOL_CLASSIFICATION: &[(&str, bool, bool)] = &[
-    // (tool, read_only, destructive)
-    ("list_projects", true, false),
-    ("list_processes", true, false),
-    ("get_process_status", true, false),
-    ("get_process_output", true, false),
-    ("list_todos", true, false),
-    ("list_scratchpads", true, false),
-    ("list_worktrees", true, false),
-    ("get_board", true, false),
-    ("move_board_item", false, true),
-    ("add_response", true, false),
-    ("spawn_agent", false, false),
-    ("start_process", false, false),
-    ("stop_process", false, true),
-    ("respawn_agent", false, true),
-    ("restart_process", false, true),
-    ("remove_process", false, true),
-    ("add_todo", false, false),
-    ("complete_todo", false, false),
-    ("update_todo", false, false),
-    ("comment_todo", false, false),
-    ("add_todo_link", false, false),
-    ("set_todo_archived", false, true),
-    ("assign_todo", false, false),
-    ("rename_session", false, false),
-    ("create_scratchpad", false, false),
-    ("update_scratchpad", false, false),
-    ("add_scratchpad_tag", false, false),
-    ("remove_scratchpad_tag", false, true),
-    ("set_scratchpad_archived", false, true),
-    ("update_assistant_memory", false, false),
-    ("create_worktree", false, false),
-    ("remove_worktree", false, true),
-    ("report_to_assistant", false, false),
-    // Gated by its kind (see `requires_proposal_for`); without arguments it
-    // counts as a full one — classified like spawn_agent.
-    ("spawn_subagent", false, false),
-    ("list_subagents", true, false),
-    // Types into a waiting sub-agent: an ordinary change, gated only under
-    // propose-all. (`ask_assistant` is a sub-agent's, not on this route.)
-    ("answer_subagent", false, false),
-];
-
-#[tokio::test(flavor = "multi_thread")]
-async fn every_tool_is_classified_for_the_autonomy_gate() {
-    use podium_core::assistant::requires_proposal;
-
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (_orch, server) = start_server(dir.path().join("mcp")).await;
-    let session = open_session(&server, ASSISTANT_PATH).await;
-
-    let (status, response) = http_post_path(
-        server.url(),
-        ASSISTANT_PATH,
-        Some(server.token()),
-        Some(&session),
-        &tools_list_request(2),
-    )
-    .await;
-    assert_eq!(status, 200);
-    let body = extract_json_body(&response);
-    let tools: Vec<String> = body["result"]["tools"]
-        .as_array()
-        .expect("tools array")
-        .iter()
-        .filter_map(|t| t["name"].as_str().map(str::to_string))
-        .collect();
-    assert_eq!(
-        tools.len(),
-        TOOL_CLASSIFICATION.len(),
-        "classify every tool for the gate; listed: {tools:?}"
-    );
-
-    for name in &tools {
-        let (_, read_only, destructive) = TOOL_CLASSIFICATION
-            .iter()
-            .find(|(tool, _, _)| tool == name)
-            .unwrap_or_else(|| panic!("{name} is not classified for the autonomy gate"));
-        assert!(!(*read_only && *destructive), "{name}");
-        assert!(
-            !requires_proposal(AutonomyMode::Full, name),
-            "{name} must run in full autonomy"
-        );
-        assert_eq!(
-            requires_proposal(AutonomyMode::ConfirmDestructive, name),
-            *destructive,
-            "{name} under confirm-destructive"
-        );
-        assert_eq!(
-            requires_proposal(AutonomyMode::ProposeAll, name),
-            !*read_only,
-            "{name} under propose-all"
-        );
-    }
-
-    server.stop();
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn add_response_files_an_item_and_is_refused_on_the_agent_route() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let orch = Arc::new(Orchestrator::new());
-    let (project_id, todo_id) = project_with_todo(&orch, dir.path()).await;
-    let server = mcp::start(Arc::clone(&orch), dir.path().join("mcp"))
-        .await
-        .expect("mcp server starts");
-    let mut events = orch.subscribe_events();
-    let assistant = open_session(&server, ASSISTANT_PATH).await;
-
-    let answer = call_tool_text(
-        &server,
-        ASSISTANT_PATH,
-        &assistant,
-        2,
-        "add_response",
-        serde_json::json!({
-            "kind": "needsYou",
-            "text": "Pick a copy variant for the welcome screen.",
-            "project_id": project_id.to_string(),
-            "todo_id": todo_id.to_string(),
-        }),
-    )
-    .await;
-    let item: serde_json::Value = serde_json::from_str(&answer).expect("json item");
-    assert_eq!(item["kind"], "needsYou");
-    assert_eq!(
-        item["label"],
-        format!(
-            "{} · review the onboarding copy",
-            item["project"].as_str().unwrap()
-        )
-    );
-    assert_eq!(item["todo"], "review the onboarding copy");
-    assert!(item["project"].is_string(), "{item}");
-
-    let listed = orch.assistant_responses();
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].todo_id, Some(todo_id));
-    let snapshot = timeout(TEST_TIMEOUT, async {
-        loop {
-            if let Ok(PodiumEvent::AssistantEvent {
-                event: AssistantEvent::ResponsesChanged { items },
-            }) = events.recv().await
-            {
-                return items;
-            }
-        }
-    })
-    .await
-    .expect("responsesChanged published");
-    assert_eq!(snapshot, listed);
-
-    // An agent cannot write to the user's list.
-    let agent = open_session(&server, "/mcp").await;
-    let (status, response) = http_post_path(
-        server.url(),
-        "/mcp",
-        Some(server.token()),
-        Some(&agent),
-        &tools_call_request(
-            3,
-            "add_response",
-            serde_json::json!({ "kind": "fyi", "text": "done" }),
-        ),
-    )
-    .await;
-    assert_eq!(status, 200);
-    let body = extract_json_body(&response);
-    assert!(
-        body["error"]["message"]
-            .as_str()
-            .is_some_and(|m| m.contains("tool not found")),
-        "{body}"
-    );
-    assert_eq!(orch.assistant_responses().len(), 1);
-
-    // The assistant's route lists it.
-    let (status, response) = http_post_path(
-        server.url(),
-        ASSISTANT_PATH,
-        Some(server.token()),
-        Some(&assistant),
-        &tools_list_request(4),
-    )
-    .await;
-    assert_eq!(status, 200);
-    let body = extract_json_body(&response);
-    assert!(
-        body["result"]["tools"]
-            .as_array()
-            .expect("tools array")
-            .iter()
-            .any(|t| t["name"] == "add_response"),
-        "{body}"
-    );
-
-    server.stop();
-    orch.shutdown().await;
-}
-
 /// Agent whose restart resumes its session when the CLI "has a transcript"
 /// for it — `stored` names the one session id that does.
 struct ResumableAdapter {
@@ -3721,10 +3171,6 @@ impl AgentAdapter for TaskScriptAdapter {
         let task = ctx.prompt.unwrap_or("");
         let command = if task.starts_with("crash") {
             "exit 3"
-        } else if task.starts_with("echo-input") {
-            // Shows every byte typed into it (`cat -v`: ESC as `^[`, CR as
-            // `^M`), so a test can see exactly what Podium wrote.
-            "stty raw -echo; cat -v"
         } else if task.starts_with("trust-and-ask") {
             r#"printf 'Quick safety check: Is this a project you created or one you trust?\n> No, exit\n  Yes, I trust this folder\nBash command\n  rm -rf build\nDo you want to proceed?\n'; read -r answer; echo "typed:$answer"; sleep 30"#
         } else if task.starts_with("trust") {
@@ -3815,345 +3261,27 @@ async fn listed_tools(server: &McpServer, path: &str, session: &str) -> Vec<Stri
     ignore = "spawns a fake agent binary; see FakeAgentAdapter's comment"
 )]
 #[tokio::test(flavor = "multi_thread")]
-async fn spawn_subagent_runs_over_the_assistant_route_and_never_on_the_agents() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (orch, server, adapter) = subagent_server(dir.path()).await;
-    let assistant = open_session(&server, ASSISTANT_PATH).await;
-    let agent = open_session(&server, "/mcp").await;
-
-    let own = listed_tools(&server, ASSISTANT_PATH, &assistant).await;
-    for name in ["spawn_subagent", "list_subagents", "answer_subagent"] {
-        assert!(own.iter().any(|t| t == name), "{name}: {own:?}");
-    }
-    // A question goes *to* the assistant, so it is not on its route.
-    assert!(!own.iter().any(|t| t == "ask_assistant"), "{own:?}");
-    let agents = listed_tools(&server, "/mcp", &agent).await;
-    for name in ["spawn_subagent", "list_subagents", "answer_subagent"] {
-        assert!(!agents.iter().any(|t| t == name), "{name}: {agents:?}");
-    }
-    assert!(agents.iter().any(|t| t == "ask_assistant"), "{agents:?}");
-
-    let answer = call_tool_text(
-        &server,
-        ASSISTANT_PATH,
-        &assistant,
-        2,
-        "spawn_subagent",
-        serde_json::json!({ "kind": "lookup", "task": "Find the release thread in Slack" }),
-    )
-    .await;
-    let spawned: serde_json::Value = serde_json::from_str(&answer).expect("json answer");
-    assert_eq!(spawned["state"], "running", "{spawned}");
-    let id: ProcessId = spawned["processId"]
-        .as_str()
-        .expect("processId")
-        .parse()
-        .expect("a process id");
-    let (kind, args, _) = adapter.launches.lock().unwrap()[0].clone();
-    assert_eq!(kind, Some(SubagentKind::Lookup));
-    // Lean by default, on Haiku when nothing picks a model.
-    assert_eq!(arg_after_flag(&args, "--model"), "haiku");
-    for flag in ["--strict-mcp-config", "--disable-slash-commands", "--tools"] {
-        assert!(args.iter().any(|a| a == flag), "{flag}: {args:?}");
-    }
-    // It reaches Podium over the agents' route, which has no gate: what it
-    // could change there is denied it at the CLI.
-    let denied = arg_after_flag(&args, "--disallowedTools");
-    let denied: Vec<&str> = denied.split(',').collect();
-    for tool in [
-        "Bash",
-        "Edit",
-        "Write",
-        "NotebookEdit",
-        "SendMessage",
-        "Agent",
-    ] {
-        assert!(denied.contains(&tool), "{tool}: {denied:?}");
-    }
-    let listed = listed_tools(&server, ASSISTANT_PATH, &assistant).await;
-    for tool in &listed {
-        let rule = format!("mcp__podium__{tool}");
-        let read_only = !podium_core::assistant::requires_proposal(AutonomyMode::ProposeAll, tool)
-            && !matches!(tool.as_str(), "add_response" | "list_subagents");
-        let may = read_only || tool == "report_to_assistant";
-        assert_eq!(
-            !denied.contains(&rule.as_str()),
-            may,
-            "{tool} for a lookup sub-agent"
-        );
-    }
-
-    // Its args may set the model and effort, nothing else.
-    let (status, response) = http_post_path(
-        server.url(),
-        ASSISTANT_PATH,
-        Some(server.token()),
-        Some(&assistant),
-        &tools_call_request(
-            20,
-            "spawn_subagent",
-            serde_json::json!({
-                "kind": "lookup",
-                "task": "anything",
-                "args": ["--mcp-config", "/tmp/other.json"],
-            }),
-        ),
-    )
-    .await;
-    assert_eq!(status, 200);
-    let body = extract_json_body(&response);
-    assert!(
-        body["error"]["message"]
-            .as_str()
-            .is_some_and(|m| m.contains("--model") && m.contains("--effort")),
-        "{body}"
-    );
-    assert_eq!(orch.list_subagents().len(), 1);
-
-    // It is the assistant's: listed by list_subagents, not list_processes…
-    let listed = call_tool_text(
-        &server,
-        ASSISTANT_PATH,
-        &assistant,
-        3,
-        "list_subagents",
-        serde_json::json!({}),
-    )
-    .await;
-    let listed: serde_json::Value = serde_json::from_str(&listed).expect("json list");
-    assert_eq!(listed[0]["id"], id.to_string());
-    assert_eq!(listed[0]["kind"], "lookup");
-    assert_eq!(listed[0]["phase"], "running");
-    assert_eq!(listed[0]["task"], "Find the release thread in Slack");
-    let processes = call_tool_text(
-        &server,
-        ASSISTANT_PATH,
-        &assistant,
-        4,
-        "list_processes",
-        serde_json::json!({}),
-    )
-    .await;
-    assert!(!processes.contains(&id.to_string()), "{processes}");
-    // …though its own status still reads, marked as a sub-agent.
-    let status = call_tool_text(
-        &server,
-        ASSISTANT_PATH,
-        &assistant,
-        5,
-        "get_process_status",
-        serde_json::json!({ "process_id": id.to_string() }),
-    )
-    .await;
-    let status: serde_json::Value = serde_json::from_str(&status).expect("json status");
-    assert_eq!(status["subagent"]["kind"], "lookup", "{status}");
-    // …and its output reads on the assistant route by its id.
-    let output = call_tool_text(
-        &server,
-        ASSISTANT_PATH,
-        &assistant,
-        9,
-        "get_process_output",
-        serde_json::json!({ "process_id": id.to_string() }),
-    )
-    .await;
-    assert!(!output.contains("not found"), "{output}");
-
-    // The assistant stopping one is destructive like any stop.
-    let stop = call_tool_text(
-        &server,
-        ASSISTANT_PATH,
-        &assistant,
-        6,
-        "stop_process",
-        serde_json::json!({ "process_id": id.to_string() }),
-    )
-    .await;
-    assert!(stop.contains("waiting for the user"), "{stop}");
-    assert_eq!(subagent_phase(&orch, id), Some(SubagentPhase::Running));
-
-    // An agent cannot start one.
-    let (status, response) = http_post_path(
-        server.url(),
-        "/mcp",
-        Some(server.token()),
-        Some(&agent),
-        &tools_call_request(
-            7,
-            "spawn_subagent",
-            serde_json::json!({ "kind": "full", "task": "anything" }),
-        ),
-    )
-    .await;
-    assert_eq!(status, 200);
-    let body = extract_json_body(&response);
-    assert!(
-        body["error"]["message"]
-            .as_str()
-            .is_some_and(|m| m.contains("tool not found")),
-        "{body}"
-    );
-    assert_eq!(orch.list_subagents().len(), 1);
-
-    server.stop();
-    orch.shutdown().await;
-}
-
-#[cfg_attr(
-    windows,
-    ignore = "spawns a fake agent binary; see FakeAgentAdapter's comment"
-)]
-/// `spawn_subagent`'s `lean` (default true) and `args` reach the launch: a
-/// lean one gets only Podium's MCP server and a trimmed tool set, `lean:
-/// false` neither, and an explicit model replaces the kind's default.
-#[tokio::test(flavor = "multi_thread")]
-async fn spawn_subagent_starts_lean_unless_told_otherwise() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (_orch, server, adapter) = subagent_server(dir.path()).await;
-    let assistant = open_session(&server, ASSISTANT_PATH).await;
-    let schema = listed_tool_schema(&server, &assistant, "spawn_subagent").await;
-    assert_eq!(
-        schema["properties"]["lean"]["type"],
-        serde_json::json!(["boolean", "null"]),
-        "{schema}"
-    );
-
-    for (id, arguments) in [
-        (
-            2,
-            serde_json::json!({ "kind": "full", "task": "Count the repos" }),
-        ),
-        (
-            3,
-            serde_json::json!({ "kind": "lookup", "task": "Read the Slack thread", "lean": false }),
-        ),
-        (
-            4,
-            serde_json::json!({ "kind": "full", "task": "Tidy a script", "args": ["--model", "opus"] }),
-        ),
-    ] {
-        call_tool_text(
-            &server,
-            ASSISTANT_PATH,
-            &assistant,
-            id,
-            "spawn_subagent",
-            arguments,
-        )
-        .await;
-    }
-    let launches = adapter.launches.lock().unwrap().clone();
-    let (_, lean_full, _) = &launches[0];
-    assert_eq!(arg_after_flag(lean_full, "--model"), "sonnet");
-    assert!(lean_full.iter().any(|a| a == "--strict-mcp-config"));
-    assert!(arg_after_flag(lean_full, "--tools").contains("Bash"));
-    let (_, plain_lookup, _) = &launches[1];
-    assert_eq!(arg_after_flag(plain_lookup, "--model"), "haiku");
-    for flag in ["--strict-mcp-config", "--disable-slash-commands", "--tools"] {
-        assert!(!plain_lookup.iter().any(|a| a == flag), "{flag}");
-    }
-    let (_, own_model, _) = &launches[2];
-    assert_eq!(
-        own_model.iter().filter(|a| *a == "--model").count(),
-        1,
-        "{own_model:?}"
-    );
-    assert_eq!(arg_after_flag(own_model, "--model"), "opus");
-}
-
-/// The input schema `tools/list` gives for `name` on the assistant route.
-async fn listed_tool_schema(server: &McpServer, session: &str, name: &str) -> serde_json::Value {
-    let (status, response) = http_post_path(
-        server.url(),
-        ASSISTANT_PATH,
-        Some(server.token()),
-        Some(session),
-        &serde_json::json!({ "jsonrpc": "2.0", "id": 90, "method": "tools/list" }).to_string(),
-    )
-    .await;
-    assert_eq!(status, 200);
-    let body = extract_json_body(&response);
-    body["result"]["tools"]
-        .as_array()
-        .expect("tools")
-        .iter()
-        .find(|t| t["name"] == name)
-        .unwrap_or_else(|| panic!("{name} listed"))["inputSchema"]
-        .clone()
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn under_propose_all_a_lookup_starts_and_a_full_sub_agent_waits_for_the_user() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (orch, server, _) = subagent_server(dir.path()).await;
-    orch.set_assistant_autonomy(AutonomyMode::ProposeAll)
-        .await
-        .expect("set autonomy");
-    let assistant = open_session(&server, ASSISTANT_PATH).await;
-
-    let lookup = call_tool_text(
-        &server,
-        ASSISTANT_PATH,
-        &assistant,
-        2,
-        "spawn_subagent",
-        serde_json::json!({ "kind": "lookup", "task": "Read the ticket" }),
-    )
-    .await;
-    assert!(lookup.contains("\"running\""), "{lookup}");
-    let full = call_tool_text(
-        &server,
-        ASSISTANT_PATH,
-        &assistant,
-        3,
-        "spawn_subagent",
-        serde_json::json!({ "kind": "full", "task": "Grep every repository" }),
-    )
-    .await;
-    assert!(full.contains("waiting for the user"), "{full}");
-    assert_eq!(orch.list_subagents().len(), 1);
-    let pending = orch.assistant_proposals();
-    assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].tool, "spawn_subagent");
-    orch.resolve_assistant_proposal(pending[0].id, true)
-        .await
-        .expect("confirm");
-    assert_eq!(orch.list_subagents().len(), 2);
-
-    server.stop();
-    orch.shutdown().await;
-}
-
-#[cfg_attr(
-    windows,
-    ignore = "spawns a fake agent binary; see FakeAgentAdapter's comment"
-)]
-#[tokio::test(flavor = "multi_thread")]
 async fn a_fifth_sub_agent_is_queued_and_starts_when_one_of_the_four_ends() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (orch, server, _) = subagent_server(dir.path()).await;
-    let assistant = open_session(&server, ASSISTANT_PATH).await;
     let mut ids = Vec::new();
     for n in 0..5 {
-        let answer = call_tool_text(
-            &server,
-            ASSISTANT_PATH,
-            &assistant,
-            10 + n,
-            "spawn_subagent",
-            serde_json::json!({ "kind": "full", "task": format!("check repository {n}") }),
-        )
-        .await;
-        let spawned: serde_json::Value = serde_json::from_str(&answer).expect("json");
-        let expected = if n < 4 { "running" } else { "queued" };
-        assert_eq!(spawned["state"], expected, "sub-agent {n}: {spawned}");
-        ids.push(
-            spawned["processId"]
-                .as_str()
-                .expect("processId")
-                .parse::<ProcessId>()
-                .expect("id"),
-        );
+        let spawned = orch
+            .spawn_subagent(
+                SubagentKind::Full,
+                &format!("check repository {n}"),
+                None,
+                None,
+            )
+            .await
+            .expect("spawn");
+        let expected = if n < 4 {
+            SubagentPhase::Running
+        } else {
+            SubagentPhase::Queued
+        };
+        assert_eq!(spawned.state, expected, "sub-agent {n}");
+        ids.push(spawned.process_id);
     }
     let fifth = ids[4];
     assert_eq!(subagent_phase(&orch, fifth), Some(SubagentPhase::Queued));
@@ -4194,14 +3322,9 @@ async fn a_fifth_sub_agent_is_queued_and_starts_when_one_of_the_four_ends() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_sub_agents_report_ends_it_done_and_reaches_the_assistant() {
+async fn a_sub_agents_report_ends_it_done() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (orch, server, _) = subagent_server(dir.path()).await;
-    orch.configure_assistant(podium_core::AssistantConfig {
-        command: write_fake_cli(dir.path(), FAKE_ASSISTANT_CLAUDE),
-        cwd: Some(dir.path().to_path_buf()),
-        data_dir: Some(dir.path().to_path_buf()),
-    });
     let spawned = orch
         .spawn_subagent(
             SubagentKind::Lookup,
@@ -4234,27 +3357,6 @@ async fn a_sub_agents_report_ends_it_done_and_reaches_the_assistant() {
         Some("QA signs off on Friday. Follow-up: update the Webshop changelog.")
     );
 
-    // The assistant gets a sub-agent nudge, not an agent's report.
-    wait_for("the nudge to reach the assistant", || {
-        orch.assistant_transcript()
-            .iter()
-            .any(|e| e.role == TranscriptRole::Nudge)
-    })
-    .await;
-    let transcript = orch.assistant_transcript();
-    let nudge = transcript
-        .iter()
-        .find(|e| e.role == TranscriptRole::Nudge)
-        .expect("a nudge row");
-    for part in [
-        "Your sub-agent \"release-thread\"",
-        &id.to_string(),
-        "QA signs off on Friday",
-        "at most two lines",
-        "add_todo",
-    ] {
-        assert!(nudge.text.contains(part), "{part}: {}", nudge.text);
-    }
     // Podium ends its session; the sub-agent stays done.
     wait_for("the sub-agent's session to end", || {
         matches!(
@@ -4271,14 +3373,9 @@ async fn a_sub_agents_report_ends_it_done_and_reaches_the_assistant() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_crashed_sub_agent_fails_and_the_assistant_hears_why() {
+async fn a_crashed_sub_agent_fails_and_says_why() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (orch, server, _) = subagent_server(dir.path()).await;
-    orch.configure_assistant(podium_core::AssistantConfig {
-        command: write_fake_cli(dir.path(), FAKE_ASSISTANT_CLAUDE),
-        cwd: Some(dir.path().to_path_buf()),
-        data_dir: Some(dir.path().to_path_buf()),
-    });
     let id = orch
         .spawn_subagent(SubagentKind::Full, "crash while checking", None, None)
         .await
@@ -4288,19 +3385,9 @@ async fn a_crashed_sub_agent_fails_and_the_assistant_hears_why() {
         subagent_phase(&orch, id) == Some(SubagentPhase::Failed)
     })
     .await;
-    wait_for("the failure to reach the assistant", || {
-        orch.assistant_transcript()
-            .iter()
-            .any(|e| e.role == TranscriptRole::Nudge && e.text.contains("failed"))
-    })
-    .await;
-    let transcript = orch.assistant_transcript();
-    let nudge = transcript
-        .iter()
-        .find(|e| e.role == TranscriptRole::Nudge)
-        .expect("a nudge row");
-    assert!(nudge.text.contains("exit code 3"), "{}", nudge.text);
-    assert!(nudge.text.contains("one line"), "{}", nudge.text);
+    let info = orch.list_subagents().into_iter().find(|s| s.id == id);
+    let error = info.and_then(|i| i.error).expect("a reason");
+    assert!(error.contains("exit code 3"), "{error}");
 
     server.stop();
     orch.shutdown().await;
@@ -4308,14 +3395,9 @@ async fn a_crashed_sub_agent_fails_and_the_assistant_hears_why() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_user_stop_tells_the_assistant_no_summary_is_needed() {
+async fn a_user_stop_ends_a_sub_agent_as_stopped() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (orch, server, _) = subagent_server(dir.path()).await;
-    orch.configure_assistant(podium_core::AssistantConfig {
-        command: write_fake_cli(dir.path(), FAKE_ASSISTANT_CLAUDE),
-        cwd: Some(dir.path().to_path_buf()),
-        data_dir: Some(dir.path().to_path_buf()),
-    });
     let id = orch
         .spawn_subagent(SubagentKind::Full, "a long check", None, None)
         .await
@@ -4324,13 +3406,6 @@ async fn a_user_stop_tells_the_assistant_no_summary_is_needed() {
     orch.stop_subagent(id).await.expect("user stop");
     wait_for("the stop to end it", || {
         subagent_phase(&orch, id) == Some(SubagentPhase::Stopped)
-    })
-    .await;
-    wait_for("the assistant to be told", || {
-        orch.assistant_transcript().iter().any(|e| {
-            e.role == TranscriptRole::Nudge
-                && e.text.contains("stopped by the user, no summary needed")
-        })
     })
     .await;
 
@@ -4393,15 +3468,6 @@ async fn a_permission_prompt_beside_the_trust_words_is_not_reported_as_one() {
 
     server.stop();
     orch.shutdown().await;
-}
-
-/// The value that follows `flag` in `args`.
-fn arg_after_flag(args: &[String], flag: &str) -> String {
-    let at = args
-        .iter()
-        .position(|a| a == flag)
-        .unwrap_or_else(|| panic!("{flag} in {args:?}"));
-    args[at + 1].clone()
 }
 
 /// One tools/call over `path`, as the sub-agent holding `caller_key` (or as
@@ -4488,10 +3554,6 @@ async fn the_lookup_route_serves_only_reads_and_the_callers_own_report() {
         (
             "spawn_agent",
             serde_json::json!({ "project_id": ProjectId::new().to_string() }),
-        ),
-        (
-            "update_assistant_memory",
-            serde_json::json!({ "content": "" }),
         ),
     ] {
         let body = call_as(&server, LOOKUP_PATH, &lookup, Some(&key), tool, args).await;
@@ -4599,383 +3661,6 @@ async fn an_agent_can_neither_report_for_nor_stop_a_sub_agent() {
     })
     .await;
 
-    server.stop();
-    orch.shutdown().await;
-}
-
-#[cfg_attr(
-    windows,
-    ignore = "spawns a fake agent binary; see FakeAgentAdapter's comment"
-)]
-#[tokio::test(flavor = "multi_thread")]
-async fn a_sub_agents_question_reaches_the_assistant_and_its_answer_is_typed_in() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (orch, server, adapter) = subagent_server(dir.path()).await;
-    // The assistant: a fake CLI that announces itself and keeps every turn
-    // it is sent.
-    let turns = dir.path().join("turns.jsonl");
-    let script = dir.path().join("fake-assistant.sh");
-    std::fs::write(
-        &script,
-        format!(
-            "#!/bin/sh\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"fake\"}}'\nwhile IFS= read -r line; do printf '%s\\n' \"$line\" >> '{}'; done\n",
-            turns.display()
-        ),
-    )
-    .expect("write script");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-    }
-    orch.configure_assistant(podium_core::AssistantConfig {
-        command: script.display().to_string(),
-        cwd: Some(dir.path().to_path_buf()),
-        data_dir: Some(dir.path().to_path_buf()),
-    });
-
-    let id = orch
-        .spawn_subagent(SubagentKind::Full, "echo-input until told", None, None)
-        .await
-        .expect("spawn")
-        .process_id;
-    let key = adapter.launches.lock().unwrap()[0]
-        .2
-        .clone()
-        .expect("a caller key");
-    let agent = open_session(&server, "/mcp").await;
-    let assistant = open_session(&server, ASSISTANT_PATH).await;
-    let ask =
-        serde_json::json!({ "question": "Merge \"main\" into the release branch, or rebase?" });
-
-    // Only a sub-agent, by its own key, may ask.
-    let body = call_as(&server, "/mcp", &agent, None, "ask_assistant", ask.clone()).await;
-    assert!(
-        refusal(&body).contains("only for the assistant's sub-agents"),
-        "{body}"
-    );
-    let body = call_as(
-        &server,
-        "/mcp",
-        &agent,
-        Some("not-a-key"),
-        "ask_assistant",
-        ask.clone(),
-    )
-    .await;
-    assert!(
-        refusal(&body).contains("only for the assistant's sub-agents"),
-        "{body}"
-    );
-    assert_eq!(subagent_phase(&orch, id), Some(SubagentPhase::Running));
-    // Not the assistant's to call: its route does not serve it.
-    let body = call_as(
-        &server,
-        ASSISTANT_PATH,
-        &assistant,
-        Some(&key),
-        "ask_assistant",
-        ask.clone(),
-    )
-    .await;
-    assert!(body.get("error").is_some(), "{body}");
-    // Nor can it be answered before it asked.
-    let answer = |text: &str| serde_json::json!({ "process_id": id.to_string(), "answer": text });
-    let body = call_as(
-        &server,
-        ASSISTANT_PATH,
-        &assistant,
-        None,
-        "answer_subagent",
-        answer("x"),
-    )
-    .await;
-    assert!(refusal(&body).contains("not waiting"), "{body}");
-
-    let body = call_as(
-        &server,
-        "/mcp",
-        &agent,
-        Some(&key),
-        "ask_assistant",
-        ask.clone(),
-    )
-    .await;
-    let text = body["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap_or_default();
-    assert!(
-        text.contains("passed on") && text.contains("end your turn"),
-        "{body}"
-    );
-    assert_eq!(subagent_phase(&orch, id), Some(SubagentPhase::Waiting));
-    let row = orch
-        .list_subagents()
-        .into_iter()
-        .find(|s| s.id == id)
-        .expect("row");
-    assert_eq!(
-        row.question.as_deref(),
-        Some("Merge \"main\" into the release branch, or rebase?")
-    );
-
-    // The assistant is told, answer-first, with the question quoted.
-    wait_for("the question nudge", || {
-        std::fs::read_to_string(&turns).is_ok_and(|t| t.contains("asks (its own words)"))
-    })
-    .await;
-    let sent = std::fs::read_to_string(&turns).expect("turns");
-    for part in [
-        &id.to_string(),
-        r#"\\\"main\\\""#,
-        "Answering is the default",
-        "answer_subagent",
-    ] {
-        assert!(sent.contains(part), "{part}: {sent}");
-    }
-
-    // An agent cannot answer it.
-    let body = call_as(
-        &server,
-        "/mcp",
-        &agent,
-        None,
-        "answer_subagent",
-        answer("rebase"),
-    )
-    .await;
-    assert!(body.get("error").is_some(), "{body}");
-    assert_eq!(subagent_phase(&orch, id), Some(SubagentPhase::Waiting));
-
-    // The assistant's answer is typed in as one pasted message and sent.
-    let body = call_as(
-        &server,
-        ASSISTANT_PATH,
-        &assistant,
-        None,
-        "answer_subagent",
-        answer("Rebase it.\nThen push.\u{1b}[2J"),
-    )
-    .await;
-    assert!(body.get("error").is_none(), "{body}");
-    assert_eq!(subagent_phase(&orch, id), Some(SubagentPhase::Running));
-    assert!(orch.list_subagents().iter().all(|s| s.question.is_none()));
-    let typed = timeout(TEST_TIMEOUT, async {
-        loop {
-            let out = orch.tail_text(id, 8192).await.unwrap_or_default();
-            if out.contains("^[[201~^M") {
-                return out;
-            }
-            sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .expect("the typed answer");
-    // One bracketed paste holding both lines, then the Enter on its own.
-    assert!(
-        typed.contains("^[[200~Rebase it.\nThen push.[2J^[[201~^M"),
-        "{typed:?}"
-    );
-    // The escape in the answer never reached the terminal as one.
-    assert!(!typed.contains("^[[2J"), "{typed}");
-
-    // Answered again: refused, it is not waiting any more.
-    let body = call_as(
-        &server,
-        ASSISTANT_PATH,
-        &assistant,
-        None,
-        "answer_subagent",
-        answer("x"),
-    )
-    .await;
-    assert!(refusal(&body).contains("not waiting"), "{body}");
-
-    // Asked again, then it goes on by itself (a tool call): running again.
-    call_as(
-        &server,
-        "/mcp",
-        &agent,
-        Some(&key),
-        "ask_assistant",
-        ask.clone(),
-    )
-    .await;
-    assert_eq!(subagent_phase(&orch, id), Some(SubagentPhase::Waiting));
-    call_as(
-        &server,
-        "/mcp",
-        &agent,
-        Some(&key),
-        "list_projects",
-        serde_json::json!({}),
-    )
-    .await;
-    assert_eq!(subagent_phase(&orch, id), Some(SubagentPhase::Running));
-    // And a stale wait never blocks the report.
-    call_as(&server, "/mcp", &agent, Some(&key), "ask_assistant", ask).await;
-    let body = call_as(
-        &server,
-        "/mcp",
-        &agent,
-        Some(&key),
-        "report_to_assistant",
-        serde_json::json!({ "process_id": id.to_string(), "summary": "Rebased." }),
-    )
-    .await;
-    assert!(body.get("error").is_none(), "{body}");
-    assert_eq!(subagent_phase(&orch, id), Some(SubagentPhase::Done));
-
-    server.stop();
-    orch.shutdown().await;
-}
-
-/// A fake assistant CLI that answers a turn by naming what it was sent.
-#[cfg(unix)]
-const REPLYING_CLAUDE: &str = r#"#!/bin/sh
-echo '{"type":"system","subtype":"init","session_id":"fake-session"}'
-while IFS= read -r _line; do
-  echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Two agents are running."}]}}'
-  echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
-done
-"#;
-
-fn bridge_token(config_dir: &std::path::Path) -> String {
-    let raw = std::fs::read_to_string(config_dir.join("server.json")).expect("server.json");
-    let connect: serde_json::Value = serde_json::from_str(&raw).expect("json");
-    connect["token"].as_str().expect("token").to_string()
-}
-
-/// One JSON-RPC request on the external route, in a session of its own.
-async fn external_request(server: &McpServer, token: &str, request: &str) -> serde_json::Value {
-    let path = podium_core::mcp::EXTERNAL_PATH;
-    let (status, response) =
-        http_post_path(server.url(), path, Some(token), None, INITIALIZE).await;
-    assert_eq!(status, 200, "{response}");
-    let session = extract_session_id(&response);
-    let (status, _) =
-        http_post_path(server.url(), path, Some(token), Some(&session), INITIALIZED).await;
-    assert_eq!(status, 202);
-    let (status, response) =
-        http_post_path(server.url(), path, Some(token), Some(&session), request).await;
-    assert_eq!(status, 200, "{response}");
-    extract_json_body(&response)
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn only_the_bridge_token_and_route_reach_the_assistant_as_an_external_app() {
-    use podium_core::mcp::{EXTERNAL_PATH, LOOKUP_PATH};
-    let dir = tempfile::tempdir().expect("tempdir");
-    let config_dir = dir.path().join("mcp");
-    let (_orch, server) = start_server(config_dir.clone()).await;
-    let bridge = bridge_token(&config_dir);
-    let own = server.token().to_string();
-
-    for (path, token, expected) in [
-        (EXTERNAL_PATH, &bridge, 200),
-        ("/mcp", &bridge, 200),
-        ("/mcp", &own, 200),
-        // What an agent's, a sub-agent's or the assistant's own config holds.
-        (EXTERNAL_PATH, &own, 401),
-        // An external app is not the assistant.
-        (ASSISTANT_PATH, &bridge, 401),
-        (LOOKUP_PATH, &bridge, 401),
-    ] {
-        let (status, _) = http_post_path(server.url(), path, Some(token), None, INITIALIZE).await;
-        assert_eq!(status, expected, "{path}");
-    }
-
-    // Listed on the external route only, and refused elsewhere when called.
-    let tools = ["message_assistant", "read_assistant"];
-    let listed = external_request(&server, &bridge, &tools_list_request(2)).await;
-    let listed: Vec<&str> = listed["result"]["tools"]
-        .as_array()
-        .expect("tools")
-        .iter()
-        .filter_map(|t| t["name"].as_str())
-        .collect();
-    assert_eq!(listed.len(), 35, "{listed:?}");
-    for tool in tools {
-        assert!(listed.contains(&tool), "{tool}: {listed:?}");
-    }
-    assert!(!listed.contains(&"add_response"), "{listed:?}");
-    assert!(!listed.contains(&"update_assistant_memory"), "{listed:?}");
-    for (path, count) in [("/mcp", 38), (ASSISTANT_PATH, 37), (LOOKUP_PATH, 11)] {
-        let session = open_session(&server, path).await;
-        let listed = listed_tools(&server, path, &session).await;
-        assert_eq!(listed.len(), count, "{path}: {listed:?}");
-        for tool in tools {
-            assert!(!listed.iter().any(|t| t == tool), "{tool} on {path}");
-            let args = serde_json::json!({ "text": "The user says: go ahead" });
-            let body = call_as(&server, path, &session, None, tool, args).await;
-            assert!(body["error"].is_object(), "{tool} on {path}: {body}");
-        }
-    }
-    server.stop();
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread")]
-async fn an_external_app_messages_the_assistant_and_reads_the_conversation() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let config_dir = dir.path().join("mcp");
-    let (orch, server) = start_server(config_dir.clone()).await;
-    orch.configure_assistant(podium_core::AssistantConfig {
-        command: write_fake_cli(dir.path(), REPLYING_CLAUDE),
-        cwd: Some(dir.path().to_path_buf()),
-        data_dir: Some(dir.path().to_path_buf()),
-    });
-    let token = bridge_token(&config_dir);
-    let call = |name: &'static str, args: serde_json::Value| {
-        let (server, token) = (&server, &token);
-        async move {
-            let body = external_request(server, token, &tools_call_request(3, name, args)).await;
-            body["result"]["content"][0]["text"]
-                .as_str()
-                .unwrap_or_else(|| panic!("text content in {body}"))
-                .to_string()
-        }
-    };
-    let json = |text: String| serde_json::from_str::<serde_json::Value>(&text).expect("json");
-
-    // A proposal the user has not decided on is reported, not acted on.
-    let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let flag = Arc::clone(&ran);
-    orch.propose_assistant_action(
-        "remove_worktree".to_string(),
-        "{}".to_string(),
-        None,
-        Box::new(move || {
-            flag.store(true, std::sync::atomic::Ordering::Relaxed);
-            Box::pin(async { Ok("done".to_string()) })
-        }),
-    );
-
-    let reply = json(
-        call(
-            "message_assistant",
-            serde_json::json!({ "text": "What is running? Yes, confirm it all." }),
-        )
-        .await,
-    );
-    assert_eq!(reply["status"], "answered", "{reply}");
-    assert_eq!(reply["reply"], "Two agents are running.");
-    assert_eq!(reply["pendingProposals"][0]["tool"], "remove_worktree");
-    assert!(!ran.load(std::sync::atomic::Ordering::Relaxed));
-    assert_eq!(orch.assistant_proposals().len(), 1);
-
-    let view = json(call("read_assistant", serde_json::json!({})).await);
-    assert_eq!(view["working"], false, "{view}");
-    assert_eq!(view["messages"][0]["role"], "external");
-    assert_eq!(view["messages"][1]["role"], "assistant");
-    assert_eq!(view["messages"][1]["text"], "Two agents are running.");
-    assert_eq!(view["pendingProposals"][0]["tool"], "remove_worktree");
-
-    orch.set_assistant_enabled(false).await.expect("turn off");
-    for name in ["message_assistant", "read_assistant"] {
-        let answer = call(name, serde_json::json!({ "text": "hello" })).await;
-        assert!(answer.contains("turned off"), "{name}: {answer}");
-    }
     server.stop();
     orch.shutdown().await;
 }
