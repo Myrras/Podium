@@ -169,6 +169,33 @@ describe("a snapshot replayed into an unopened terminal", () => {
   });
 });
 
+describe("the first snapshot of a just-started process", () => {
+  it("is answered once, unlike an old process's", async () => {
+    vi.mocked(processWrite).mockClear().mockResolvedValue(undefined);
+    const options = { fontSize: 12, fontFamily: "monospace", theme: {} };
+    const dataB64 = btoa("\x1b[c"); // device attributes query
+    const replay = async (id: ProcessId, recent: boolean) => {
+      const term = acquireTerminal(id, options, recent);
+      const onEvent = vi.mocked(processAttach).mock.lastCall![1];
+      const snapshot = async () => {
+        onEvent({ type: "snapshot", seq: 1, dataB64 });
+        await new Promise<void>((done) => term.write("", done));
+      };
+      await snapshot();
+      return snapshot;
+    };
+
+    const again = await replay("p-recent" as ProcessId, true);
+    expect(processWrite).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(processWrite).mock.lastCall![0]).toBe("p-recent");
+    await again();
+    await replay("p-old" as ProcessId, false);
+    expect(processWrite).toHaveBeenCalledTimes(1);
+    disposeTerminal("p-recent" as ProcessId);
+    disposeTerminal("p-old" as ProcessId);
+  });
+});
+
 describe("focusTerminal", () => {
   it("focuses a mounted terminal only", () => {
     const options = { fontSize: 12, fontFamily: "monospace", theme: {} };

@@ -49,7 +49,12 @@ export function Floor() {
           kind.kind === "terminal" ||
           (kind.kind === "agent" && details[id]?.reported === false);
         if (needsScreen && isActive(status) && !hasTerminal(id))
-          acquireTerminal(id, readTerminalOptions());
+          acquireTerminal(
+            id,
+            readTerminalOptions(),
+            status.state === "running" &&
+              Date.now() - Date.parse(status.since) < 5000,
+          );
       }
     };
     acquire();

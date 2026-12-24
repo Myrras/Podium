@@ -17,7 +17,10 @@ vi.mock("./FloorWaypoints", () => ({
 vi.mock("./FocusBeacons", () => ({ FocusBeacons: () => null }));
 const terminals = vi.hoisted(() => new Set<string>());
 const acquireTerminal = vi.hoisted(() =>
-  vi.fn((id: string) => void terminals.add(id)),
+  vi.fn(
+    (id: string, _options?: unknown, _recent?: boolean) =>
+      void terminals.add(id),
+  ),
 );
 vi.mock("../../lib/terminalRegistry", () => ({
   acquireTerminal,
@@ -133,5 +136,26 @@ describe("Floor", () => {
       } as never),
     );
     expect(acquired()).toEqual(["shell", "quiet", "later"]);
+  });
+
+  it("acquires only a just-started process as recent", () => {
+    const proc = (id: string, ageMs: number) => ({
+      id,
+      kind: { kind: "terminal" },
+      status: {
+        state: "running",
+        since: new Date(Date.now() - ageMs).toISOString(),
+      },
+    });
+    useProcessStore.setState({
+      processes: [proc("fresh", 0), proc("old", 3_600_000)],
+    } as never);
+    render(<Floor />);
+    expect(
+      acquireTerminal.mock.calls.map(([id, , recent]) => [id, recent]),
+    ).toEqual([
+      ["fresh", true],
+      ["old", false],
+    ]);
   });
 });
