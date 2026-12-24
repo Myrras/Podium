@@ -106,7 +106,7 @@ describe("SubagentsSection", () => {
       "title",
       "Check the open support tickets for the Webshop release",
     );
-    expect(running.getByText("lookup")).toBeInTheDocument();
+    expect(running.getByText("read-only")).toBeInTheDocument();
     expect(running.getByText("Running")).toBeInTheDocument();
     expect(running.getByText("1m 05s")).toBeInTheDocument();
     // The task differs from the name, so it gets its own line too.
@@ -242,7 +242,7 @@ describe("SubagentsSection", () => {
     seed([subagent()]);
     render(<SubagentsSection />);
 
-    fireEvent.click(screen.getByRole("button", { name: /Sub-agents/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Helpers/ }));
     expect(screen.queryByRole("listitem")).toBeNull();
     expect(screen.getByText("1 running")).toBeInTheDocument();
   });

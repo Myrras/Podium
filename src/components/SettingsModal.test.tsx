@@ -493,7 +493,7 @@ describe("SettingsModal — Assistant tab", () => {
     );
     // No sub-agents running: nothing to ask.
     expect(
-      screen.queryByRole("group", { name: "Sub-agents still running" }),
+      screen.queryByRole("group", { name: "Helpers still running" }),
     ).toBeNull();
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("assistant_new_conversation", {
@@ -547,10 +547,10 @@ describe("SettingsModal — Assistant tab", () => {
         await screen.findByRole("button", { name: "Reset conversation" }),
       );
       const question = screen.getByRole("group", {
-        name: "Sub-agents still running",
+        name: "Helpers still running",
       });
       expect(question).toHaveTextContent(
-        "2 sub-agents are still running or queued.",
+        "2 helpers are still running or queued.",
       );
       // Nothing is reset before the user picks.
       expect(invoke).not.toHaveBeenCalledWith(
@@ -568,7 +568,7 @@ describe("SettingsModal — Assistant tab", () => {
         }),
       );
       expect(
-        screen.queryByRole("group", { name: "Sub-agents still running" }),
+        screen.queryByRole("group", { name: "Helpers still running" }),
       ).toBeNull();
     });
 
@@ -591,7 +591,7 @@ describe("SettingsModal — Assistant tab", () => {
         useAssistantStore.setState({ subagents: ended });
       });
       expect(
-        screen.queryByRole("group", { name: "Sub-agents still running" }),
+        screen.queryByRole("group", { name: "Helpers still running" }),
       ).toBeNull();
       expect(invoke).not.toHaveBeenCalledWith(
         "assistant_new_conversation",
@@ -612,7 +612,7 @@ describe("SettingsModal — Assistant tab", () => {
       await askReset();
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
       expect(
-        screen.queryByRole("group", { name: "Sub-agents still running" }),
+        screen.queryByRole("group", { name: "Helpers still running" }),
       ).toBeNull();
       expect(invoke).not.toHaveBeenCalledWith(
         "assistant_new_conversation",

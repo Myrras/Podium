@@ -54,7 +54,7 @@ export function SubagentsSection() {
   const summary = subagentSummary(subagents);
 
   return (
-    <section className={styles.section} aria-label="Sub-agents">
+    <section className={styles.section} aria-label="Helpers">
       <button
         type="button"
         className={styles.header}
@@ -64,7 +64,7 @@ export function SubagentsSection() {
         <span className={styles.caret} data-open={open}>
           <CaretIcon />
         </span>
-        Sub-agents
+        Helpers
         {summary && <span className={styles.summary}>{summary}</span>}
       </button>
       {open && (
@@ -136,7 +136,7 @@ function SubagentRow({ item, now }: { item: SubagentInfo; now: number }) {
             {item.name}
           </span>
           <span className={styles.kind} data-kind={item.kind}>
-            {item.kind}
+            {item.kind === "lookup" ? "read-only" : item.kind}
           </span>
           <span className={styles.phase} data-phase={item.phase} title={detail}>
             {PHASE_LABELS[item.phase]}

@@ -572,12 +572,12 @@ function AssistantTab() {
           <div
             className={styles.confirmBox}
             role="group"
-            aria-label="Sub-agents still running"
+            aria-label="Helpers still running"
           >
             <p className={styles.confirmText}>
               {liveSubagents === 1
-                ? "A sub-agent is still running or queued."
-                : `${liveSubagents} sub-agents are still running or queued.`}{" "}
+                ? "A helper is still running or queued."
+                : `${liveSubagents} helpers are still running or queued.`}{" "}
               Kept, they report into the new conversation.
             </p>
             <div className={styles.editActions}>

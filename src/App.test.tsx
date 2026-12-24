@@ -284,7 +284,7 @@ describe("App — assistant sub-agents", () => {
     render(<App />);
 
     expect(
-      await screen.findByText("Assistant sub-agent · full"),
+      await screen.findByText("Assistant helper · full"),
     ).toBeInTheDocument();
     expect(screen.queryByText("Welcome to Podium")).toBeNull();
   });

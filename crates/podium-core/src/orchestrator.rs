@@ -856,16 +856,14 @@ impl Orchestrator {
         };
         let scope = scope.ok_or_else(|| {
             CoreError::InvalidInput(
-                "the assistant workspace is not set up, so a sub-agent has nowhere to run"
-                    .to_string(),
+                "the assistant workspace is not set up, so a helper has nowhere to run".to_string(),
             )
         })?;
         // Its result can only come back over MCP: without the server, a
         // sub-agent would work and then have no way to say so.
         if self.mcp.lock().expect(LOCK_POISONED).is_none() {
             return Err(CoreError::InvalidInput(
-                "Podium's MCP server is not running, so a sub-agent could not report back"
-                    .to_string(),
+                "Podium's MCP server is not running, so a helper could not report back".to_string(),
             ));
         }
         self.ensure_subagent_driver();
@@ -5265,7 +5263,7 @@ fn do_start(
     // stopped (see `subagent_unstarted`).
     if guard.subagents.get(&id).is_some_and(|r| r.phase.is_ended()) {
         return Err(CoreError::InvalidInput(
-            "this sub-agent has already ended".to_string(),
+            "this helper has already ended".to_string(),
         ));
     }
     let hooks = Arc::clone(&guard.hooks);

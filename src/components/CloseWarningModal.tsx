@@ -59,8 +59,8 @@ export function CloseWarningModal({
       ? "Podium may still have active processes. Any in-progress work will be interrupted."
       : liveSubagents.length === total
         ? total === 1
-          ? "Closing Podium will stop the assistant's sub-agent. Its work will be interrupted."
-          : `Closing Podium will stop the assistant's ${total} sub-agents. Their work will be interrupted.`
+          ? "Closing Podium will stop the assistant's helper. Its work will be interrupted."
+          : `Closing Podium will stop the assistant's ${total} helpers. Their work will be interrupted.`
         : total === 1
           ? "Closing Podium will stop this process. Any in-progress work will be interrupted."
           : `Closing Podium will stop these ${total} processes. Any in-progress work will be interrupted.`;
@@ -119,7 +119,8 @@ export function CloseWarningModal({
               <span className={styles.itemText}>
                 <span className={styles.name}>{a.name}</span>
                 <span className={styles.meta}>
-                  Assistant · {a.kind} sub-agent
+                  Assistant ·{" "}
+                  {a.kind === "lookup" ? "read-only helper" : "helper"}
                   {a.phase === "queued"
                     ? " · queued"
                     : a.phase === "waiting"
