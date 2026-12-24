@@ -13,6 +13,7 @@ const { openUrlMock } = vi.hoisted(() => ({ openUrlMock: vi.fn() }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: openUrlMock }));
 
 import type { TodoComment, TodoInfo } from "../ipc/types";
+import { editCommentDrafts, newCommentDrafts } from "../lib/commentDrafts";
 import { useLayoutStore } from "../state/layoutStore";
 import { useTodoStore } from "../state/todoStore";
 import { Popover } from "./Popover";
@@ -89,6 +90,8 @@ describe("TodoDetailPane", () => {
     useTodoStore.setState(initialTodo, true);
     useLayoutStore.setState(initialLayout, true);
     openUrlMock.mockClear();
+    newCommentDrafts.clear();
+    editCommentDrafts.clear();
   });
 
   it("renders the to-do title, description, and comments", () => {
@@ -403,4 +406,82 @@ describe("TodoDetailPane", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(clear).not.toHaveBeenCalled();
   });
+
+  const pane = (todoId = TODO) => (
+    <TodoDetailPane projectId={PROJECT} todoId={todoId} />
+  );
+  const composer = () => screen.getByPlaceholderText("Add a comment…");
+  const editor = () => screen.queryByRole("textbox", { name: "Edit comment" });
+  const type = (box: HTMLElement, value: string) =>
+    fireEvent.change(box, { target: { value } });
+
+  it("keeps a new comment being typed, per to-do", () => {
+    seed();
+    useTodoStore.setState({
+      todosByProject: { [PROJECT]: [todo(), todo({ id: "todo-2" })] },
+    });
+    const first = render(pane());
+    type(composer(), "Half a thought");
+    first.rerender(pane("todo-2"));
+    expect(composer()).toHaveValue("");
+    first.unmount();
+
+    render(pane());
+    expect(composer()).toHaveValue("Half a thought");
+  });
+
+  it("drops the new-comment draft once sent or emptied", async () => {
+    const { commentTodo } = seed();
+    commentTodo.mockResolvedValue(todo() as never);
+    const first = render(pane());
+    type(composer(), "Sent");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+    });
+    first.unmount();
+    const second = render(pane());
+    expect(composer()).toHaveValue("");
+
+    type(composer(), "Never mind");
+    type(composer(), "");
+    second.unmount();
+    render(pane());
+    expect(composer()).toHaveValue("");
+  });
+
+  it("reopens the comment edit typed in last", () => {
+    seed({
+      comments: [comment(), comment({ id: "comment-2", text: "Second." })],
+    });
+    const first = render(pane());
+    fireEvent.click(screen.getAllByLabelText("Edit comment")[0]!);
+    type(editor()!, "First, reworded");
+    // The first comment's edit buttons are hidden while it is being edited.
+    fireEvent.click(screen.getByRole("button", { name: "Edit comment" }));
+    type(editor()!, "Second, reworded");
+    first.unmount();
+
+    render(pane());
+    expect(editor()).toHaveValue("Second, reworded");
+  });
+
+  it.each(["Cancel", "Save", "emptied"])(
+    "drops the edit draft on %s",
+    async (how) => {
+      const { editComment } = seed({ comments: [comment()] });
+      editComment.mockResolvedValue(todo() as never);
+      const first = render(pane());
+      fireEvent.click(screen.getByLabelText("Edit comment"));
+      type(editor()!, "Reworded");
+      if (how === "emptied") type(editor()!, "");
+      else
+        await act(async () => {
+          fireEvent.click(screen.getByRole("button", { name: how }));
+        });
+      first.unmount();
+
+      render(pane());
+      expect(editor()).toBeNull();
+    },
+  );
 });

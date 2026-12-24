@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProcessId } from "../../ipc/types";
 import { useFloorStore } from "../../state/floorStore";
+import { useProcessStore } from "../../state/processStore";
 import { useTodoStore } from "../../state/todoStore";
 import { FocusBeacons } from "./FocusBeacons";
 
@@ -90,6 +91,7 @@ describe("FocusBeacons", () => {
     expect(jumpTo).toHaveBeenCalledWith("p1");
     fireEvent.click(beacon(), { shiftKey: true });
     expect(useFloorStore.getState().terminalId).toBe("a1");
+    expect(useProcessStore.getState().activeProcessId).toBe("a1");
     expect(jumpTo).toHaveBeenCalledTimes(1);
   });
 

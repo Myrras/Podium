@@ -5,6 +5,7 @@ import { useLayoutEffect, useRef, useState, type FocusEvent } from "react";
 import type { ProcessInfo, ProjectInfo } from "../../ipc/types";
 import { type Beacon, beacons } from "../../lib/floor/beacons";
 import { jumpTo } from "../../lib/floor/camera";
+import { openProcess } from "../../lib/floor/menus";
 import { deskState, useRooms } from "../../lib/floor/rooms";
 import { waypoints } from "../../lib/floor/waypoints";
 import { formatSince } from "../../lib/processStatus";
@@ -96,9 +97,7 @@ function BeaconMarker({
         className={styles.marker}
         aria-label={`${process.name}, ${WORD[state]}, off screen. Jump to desk`}
         onClick={(e) =>
-          e.shiftKey
-            ? useFloorStore.getState().openTerminal(process.id)
-            : jumpTo(project.id)
+          e.shiftKey ? openProcess(process.id) : jumpTo(project.id)
         }
       >
         <span className={styles.arrow} aria-hidden />

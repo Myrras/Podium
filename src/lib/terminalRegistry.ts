@@ -40,6 +40,8 @@ interface Entry {
   nextSeq: number;
   /** Bumped on every (re-)attach; stale channel callbacks check it. */
   generation: number;
+  /** Snapshots still being parsed. */
+  replaying: number;
 }
 
 const entries = new Map<ProcessId, Entry>();
@@ -64,7 +66,10 @@ function handleTermEvent(
   switch (event.type) {
     case "snapshot":
       entry.terminal.reset();
-      entry.terminal.write(base64ToBytes(event.dataB64));
+      entry.replaying += 1;
+      entry.terminal.write(base64ToBytes(event.dataB64), () => {
+        entry.replaying -= 1;
+      });
       entry.nextSeq = event.seq;
       break;
     case "data":
@@ -110,16 +115,17 @@ export function acquireTerminal(
     scrollback: 10_000,
     theme: options.theme,
   });
-  terminal.onData((data) => writeInput(processId, data));
+  const entry: Entry = { terminal, nextSeq: 0, generation: 0, replaying: 0 };
+  // Unopened, xterm's replies to queries in replayed scrollback are stale: not input.
+  terminal.onData((data) => {
+    if (entry.replaying > 0 && !terminal.element) return;
+    writeInput(processId, data);
+  });
   // A terminal renders to a canvas, so its selection never reaches the
   // document — push it to the assistant's context tracker by hand.
   terminal.onSelectionChange(() => setSelectedText(terminal.getSelection()));
 
-  entries.set(processId, {
-    terminal,
-    nextSeq: 0,
-    generation: 0,
-  });
+  entries.set(processId, entry);
   attach(processId);
   return terminal;
 }

@@ -166,7 +166,7 @@ bot head, state dot and time in that state; needs input adds an opacity-only
 pulsing halo. Hover or focus opens a card with project, to-do, worktree and the
 last 3 non-frame lines of `readViewportText` (the live xterm screen, read on
 render, never logged; empty without a registry terminal) and an × that
-calls `unfocus`. Click is `jumpTo` the agent's room; Shift-click `openTerminal`.
+calls `unfocus`. Click is `jumpTo` the agent's room; Shift-click `openProcess`.
 
 ## Terminals for prompt detection
 
@@ -174,7 +174,8 @@ The activity monitor reads input prompts off the xterm screen, and Floor opens a
 terminal only in the modal. While mounted, `Floor` therefore calls
 `acquireTerminal` (never opened in the DOM) for each running terminal, and each
 running agent whose activity is not `reported`; services and stopped processes
-get none. An unopened xterm has the PTY's default 80x24 grid. Sub-agents are not
+get none. An unopened xterm has the PTY's default 80x24 grid, and its replies to
+queries in a replayed snapshot are not sent to the PTY. Sub-agents are not
 covered.
 
 ## Esc and terminal rules

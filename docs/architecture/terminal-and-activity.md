@@ -11,7 +11,10 @@ xterm.js instances live **outside React** in `src/lib/terminalRegistry.ts`
 (keyed by processId, reparentable host div). This survives StrictMode
 double-mounts and keeps scrollback across tab switches. The registry owns
 attach/re-attach (including the `lagged` recovery) and re-themes live
-terminals on theme change.
+terminals on theme change. While a snapshot is parsed into a terminal never
+opened in the DOM, `onData` is not forwarded: xterm's replies to device queries
+in old scrollback would reach the live PTY as input. Live data still gets its
+replies.
 
 ## Activity
 

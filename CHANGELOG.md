@@ -20,6 +20,7 @@ when it merges.
 
 - Agents whose Claude Code uses another config folder (`CLAUDE_CONFIG_DIR`, e.g. `~/.claude-personal`) are resumed after a restart again.
 - A dialog takes the keyboard focus when it opens, and closing it gives the focus back to where it was.
+- A comment being typed or edited on a to-do is kept when you close the to-do or switch to another.
 
 ## [3.6.1] - 2026-12-23
 
