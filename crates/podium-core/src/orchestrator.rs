@@ -341,6 +341,8 @@ pub struct Orchestrator {
     boards: BoardStore,
     /// Every request with its thread ([`crate::jobs`]).
     jobs: JobStore,
+    /// Calls holding on for the answer to a job's question.
+    answer_waiters: jobs::AnswerWaiters,
     /// Global, cross-project agent settings (command override + default args
     /// per adapter, plus the merge mode).
     agent_settings: AgentSettingsStore,
@@ -386,6 +388,7 @@ impl Orchestrator {
             assistant_toggle: tokio::sync::Mutex::new(()),
             sweep: Arc::new(SweepManager::new()),
             jobs: JobStore::new(events.clone()),
+            answer_waiters: Mutex::default(),
             events,
             supervisor,
             adapters: AdapterRegistry::default(),
@@ -1773,6 +1776,7 @@ impl Orchestrator {
         if let Some(legacy_root) = &legacy_root {
             self.todos.migrate_legacy_root(&path, legacy_root);
             self.scratchpads.migrate_legacy_root(&path, legacy_root);
+            self.jobs.migrate_legacy_root(&path, legacy_root);
         }
         // Idempotent: opening an already-open folder returns the existing
         // project rather than minting a duplicate record. This is what keeps
@@ -1850,6 +1854,7 @@ impl Orchestrator {
             }
             insert_configured(&mut inner, id, configured)
         };
+        self.sync_job_projects();
         self.events
             .publish(PodiumEvent::ProjectOpened { project_id: id });
         for pid in added {
@@ -2093,6 +2098,7 @@ impl Orchestrator {
         // A proposal against a project that is gone could only ever fail on
         // confirm, so drop it now and say why.
         self.assistant.invalidate_proposals_for_project(id).await;
+        self.sync_job_projects();
         self.events
             .publish(PodiumEvent::ProjectClosed { project_id: id });
         Ok(())

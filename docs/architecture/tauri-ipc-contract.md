@@ -180,7 +180,7 @@ See [Jobs](jobs.md).
 | `job_get`               | `{ id }` (unknown id: `jobNotFound`)        | `Job` (with `thread`) |
 | `job_create`            | `{ text, projectId?, attachments }` (`Attachment[]`, absolute paths; the origin is always `you`) | `JobSummary` |
 | `job_send`              | `{ id, text }` (reopens a `ready` or `done` job) | –            |
-| `job_answer`            | `{ id, answer }` (refused without an open question for the user) | – |
+| `job_answer`            | `{ id, questionId, answer }` (refused unless that is the open question for the user) | – |
 | `job_seen`              | `{ id }` (`ready` becomes `done`)           | –                 |
 | `job_reopen`            | `{ id }` (only `ready` or `done`)           | –                 |
 

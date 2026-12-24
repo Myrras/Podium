@@ -1,19 +1,71 @@
-//! Jobs on the [`Orchestrator`]: the store ([`crate::jobs`]) plus the seams
-//! that start, reach and resume the agent on a job.
+//! Jobs on the [`Orchestrator`]: the store ([`crate::jobs`]), the calls that
+//! wait for an answer, and the seams that start, reach and resume the agent
+//! on a job.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use tokio::sync::oneshot;
 
 use super::{Orchestrator, LOCK_POISONED};
 use crate::assistant::{Attachment, AttachmentInfo};
 use crate::error::{CoreError, CoreResult};
-use crate::ids::{JobId, ProcessId, ProjectId};
-use crate::jobs::{Job, JobAgent, JobOrigin, JobQuestion, JobSummary, ThreadFrom};
+use crate::ids::{JobId, ProcessId, ProjectId, QuestionId};
+use crate::jobs::{
+    Job, JobAgent, JobOrigin, JobProject, JobSummary, QuestionTo, ThreadFrom, Updated,
+};
+
+/// An answer on its way to a waiting call, which confirms that it has it. An
+/// answer sent to a call that ends before reading it goes unconfirmed, so it
+/// is not lost.
+type Answer = (String, oneshot::Sender<()>);
+
+/// The calls in [`Orchestrator::job_wait_answer`], by question.
+pub(super) type AnswerWaiters = Mutex<HashMap<QuestionId, oneshot::Sender<Answer>>>;
+
+/// One waiting call; takes itself off the map however it ends, also when its
+/// future is dropped.
+struct Waiter<'a> {
+    waiters: &'a AnswerWaiters,
+    question: QuestionId,
+    answer: oneshot::Receiver<Answer>,
+}
+
+impl<'a> Waiter<'a> {
+    /// Wait for `question`, ending an earlier call that did.
+    fn register(waiters: &'a AnswerWaiters, question: QuestionId) -> Self {
+        let (sender, answer) = oneshot::channel();
+        waiters
+            .lock()
+            .expect(LOCK_POISONED)
+            .insert(question, sender);
+        Self {
+            waiters,
+            question,
+            answer,
+        }
+    }
+}
+
+impl Drop for Waiter<'_> {
+    fn drop(&mut self) {
+        // Closed first, to tell its own sender from that of a later call.
+        self.answer.close();
+        let mut waiters = self.waiters.lock().expect(LOCK_POISONED);
+        if waiters.get(&self.question).is_some_and(|s| s.is_closed()) {
+            waiters.remove(&self.question);
+        }
+    }
+}
 
 impl Orchestrator {
     /// Point the job store at its backing file (app data dir) and load it.
     /// Until this is called, jobs are held in memory only.
     pub fn set_jobs_path(&self, path: PathBuf) {
         self.jobs.set_path(path);
+        self.sync_job_projects();
     }
 
     /// Every job, newest update first.
@@ -35,12 +87,22 @@ impl Orchestrator {
         origin: JobOrigin,
         attachments: Vec<Attachment>,
     ) -> CoreResult<JobSummary> {
-        if let Some(id) = project_id {
-            let inner = self.inner.lock().expect(LOCK_POISONED);
-            if !inner.projects.contains_key(&id) {
-                return Err(CoreError::ProjectNotFound);
+        let project = match project_id {
+            None => None,
+            Some(id) => {
+                let inner = self.inner.lock().expect(LOCK_POISONED);
+                let info = inner
+                    .projects
+                    .get(&id)
+                    .ok_or(CoreError::ProjectNotFound)?
+                    .info(id);
+                Some(JobProject {
+                    id: Some(id),
+                    root: info.root.to_string_lossy().into_owned(),
+                    name: info.name,
+                })
             }
-        }
+        };
         if attachments
             .iter()
             .any(|a| matches!(a, Attachment::Path { path } if !Path::new(path).is_absolute()))
@@ -53,21 +115,31 @@ impl Orchestrator {
             .iter()
             .map(|a| AttachmentInfo::from(a).name)
             .collect();
-        let id = self.jobs.create(text, project_id, origin, names)?;
+        let id = self.jobs.create(text, project, origin, names)?;
+        // The project may have closed since it was looked up.
+        self.sync_job_projects();
         self.dispatch_job(id, attachments).await?;
         Ok(self.jobs.get(id)?.summary)
     }
 
-    /// A message from the user; reopens a finished job.
+    /// A message from the user; reopens a finished job. Not an answer: a call
+    /// waiting for one ends without.
     pub async fn job_send(&self, id: JobId, text: &str) -> CoreResult<()> {
-        self.jobs.send(id, text)?;
-        self.tell_job_agent(id, text).await
+        let updated = self.jobs.send(id, text)?;
+        self.end_wait(updated.closed);
+        self.tell_job_agent(id, &updated.text).await
     }
 
-    /// The user's answer to the job's open question.
-    pub async fn job_answer(&self, id: JobId, answer: &str) -> CoreResult<()> {
-        self.jobs.answer(id, answer)?;
-        self.tell_job_agent(id, answer).await
+    /// The user's answer to `question`, refused unless that is the job's open
+    /// one.
+    pub async fn job_answer(
+        &self,
+        id: JobId,
+        question: QuestionId,
+        answer: &str,
+    ) -> CoreResult<()> {
+        let updated = self.jobs.answer(id, question, answer)?;
+        self.pass_answer_on(id, updated).await
     }
 
     /// The user looked at the job: a `ready` one is `done`.
@@ -81,10 +153,52 @@ impl Orchestrator {
         self.resume_job_agent(id).await
     }
 
-    /// Pass on what the user wrote: to the running agent, else by resuming
-    /// it. A job without an agent is still being dispatched, and its agent
-    /// will start from the thread.
+    /// Match every job to the projects open right now. The orchestrator lock
+    /// is held throughout, so an open and a close cannot apply out of order.
+    pub(super) fn sync_job_projects(&self) {
+        let inner = self.inner.lock().expect(LOCK_POISONED);
+        let open = inner
+            .projects
+            .iter()
+            .map(|(id, p)| (p.root.to_string_lossy().into_owned(), *id))
+            .collect();
+        self.jobs.sync_projects(&open);
+    }
+
+    /// Hand an answer to the call waiting for it, else to the agent as a
+    /// message: exactly one of the two.
+    async fn pass_answer_on(&self, id: JobId, updated: Updated) -> CoreResult<()> {
+        let sender = updated.closed.and_then(|question| {
+            self.answer_waiters
+                .lock()
+                .expect(LOCK_POISONED)
+                .remove(&question)
+        });
+        if let Some(sender) = sender {
+            let (confirm, confirmed) = oneshot::channel();
+            if sender.send((updated.text.clone(), confirm)).is_ok() && confirmed.await.is_ok() {
+                return Ok(());
+            }
+        }
+        self.tell_job_agent(id, &updated.text).await
+    }
+
+    /// End the call waiting for a question that closed without an answer.
+    fn end_wait(&self, closed: Option<QuestionId>) {
+        if let Some(question) = closed {
+            self.answer_waiters
+                .lock()
+                .expect(LOCK_POISONED)
+                .remove(&question);
+        }
+    }
+
+    /// Pass on a message: to the running agent, else by resuming it. A job
+    /// without an agent is still being dispatched, and its agent will start
+    /// from the thread.
     async fn tell_job_agent(&self, id: JobId, text: &str) -> CoreResult<()> {
+        #[cfg(test)]
+        tests::TOLD.with_borrow_mut(|told| told.push(text.to_string()));
         match self.jobs.get(id)?.summary.agent {
             Some(JobAgent {
                 process_id: Some(process),
@@ -96,35 +210,285 @@ impl Orchestrator {
     }
 }
 
-// Called by the dispatcher, the job MCP tools and the lifecycle task.
+// Called by the dispatcher, the job MCP tools, the lifecycle task and the
+// Slack/Teams intake.
 #[allow(dead_code)]
 impl Orchestrator {
     /// Put an agent on the job; a `starting` job is `working` from then on.
     pub(crate) fn job_set_agent(&self, id: JobId, agent: JobAgent) -> CoreResult<()> {
-        self.jobs.set_agent(id, agent)
+        self.jobs.set_agent(id, agent).map(|_| ())
     }
 
     pub(crate) fn job_add_entry(&self, id: JobId, from: ThreadFrom, text: &str) -> CoreResult<()> {
-        self.jobs.add_entry(id, from, text)
+        self.jobs.add_entry(id, from, text).map(|_| ())
     }
 
     pub(crate) fn job_set_status_line(&self, id: JobId, line: &str) -> CoreResult<()> {
-        self.jobs.set_status_line(id, line)
+        self.jobs.set_status_line(id, line).map(|_| ())
     }
 
-    /// Open a question, replacing the one that was open. Adds no thread
-    /// entry.
-    pub(crate) fn job_ask(&self, id: JobId, question: JobQuestion) -> CoreResult<()> {
-        self.jobs.ask(id, question)
+    /// Ask a question, which also adds it to the thread and replaces the one
+    /// that was open. `recommended` is an index into `options`.
+    pub(crate) fn job_ask(
+        &self,
+        id: JobId,
+        text: &str,
+        options: &[String],
+        recommended: Option<usize>,
+        to: QuestionTo,
+    ) -> CoreResult<QuestionId> {
+        let (question, updated) = self.jobs.ask(id, text, options, recommended, to)?;
+        self.end_wait(updated.closed);
+        Ok(question)
+    }
+
+    /// Wait up to `timeout` for the answer to `question`, asked with
+    /// [`Self::job_ask`]. An answer comes back from here or reaches the agent
+    /// as a message, never both and never neither.
+    ///
+    /// `None` means there is nothing to wait for any more: the time is up, or
+    /// the question closed or was already answered. Whatever the user or the
+    /// colleague writes then arrives as a message.
+    pub(crate) async fn job_wait_answer(
+        &self,
+        id: JobId,
+        question: QuestionId,
+        timeout: Duration,
+    ) -> Option<String> {
+        let mut waiter = Waiter::register(&self.answer_waiters, question);
+        // Checked only once registered. An answer closes the question first
+        // and looks for a waiter next, so one that came before this call
+        // either finds the waiter gone unread or never saw it: both deliver.
+        if !self.jobs.has_question(id, question) {
+            return None;
+        }
+        let (text, confirm) = tokio::time::timeout(timeout, &mut waiter.answer)
+            .await
+            .ok()?
+            .ok()?;
+        let _ = confirm.send(());
+        Some(text)
+    }
+
+    /// A colleague wrote back on the job: closes a question that was theirs
+    /// and passes the text on. A question for the user stays open.
+    pub(crate) async fn job_colleague_reply(&self, id: JobId, text: &str) -> CoreResult<()> {
+        let updated = self.jobs.colleague_reply(id, text)?;
+        self.pass_answer_on(id, updated).await
     }
 
     /// The agent's result: the job is `ready`.
     pub(crate) fn job_finish(&self, id: JobId, result: &str) -> CoreResult<()> {
-        self.jobs.finish(id, result)
+        let updated = self.jobs.finish(id, result)?;
+        self.end_wait(updated.closed);
+        Ok(())
     }
 
     /// The job the agent in this process works on.
     pub(crate) fn job_by_process(&self, process: ProcessId) -> Option<JobId> {
         self.jobs.by_process(process)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::future::{poll_fn, Future};
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use std::task::Poll;
+
+    use super::*;
+    use crate::jobs::JobState;
+
+    thread_local! {
+        /// What `tell_job_agent` passed on. Per thread, and `tokio::test`
+        /// keeps a test and its tasks on one.
+        pub(super) static TOLD: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Longer than any test may take: a wait that hangs fails on it.
+    const LONG: Duration = Duration::from_secs(60);
+
+    fn told() -> Vec<String> {
+        TOLD.take()
+    }
+
+    fn waiting(orch: &Orchestrator) -> usize {
+        orch.answer_waiters.lock().unwrap().len()
+    }
+
+    async fn job(orch: &Orchestrator) -> JobId {
+        told();
+        let id = orch
+            .job_create("Fix the login redirect", None, JobOrigin::You, vec![])
+            .await
+            .unwrap()
+            .id;
+        orch.job_set_agent(
+            id,
+            JobAgent {
+                process_id: Some(ProcessId::new()),
+                session_id: None,
+                name: "checkout-fix".to_string(),
+                color: None,
+            },
+        )
+        .unwrap();
+        id
+    }
+
+    fn ask(orch: &Orchestrator, id: JobId, to: QuestionTo) -> QuestionId {
+        let options = ["Yes".to_string(), "No".to_string()];
+        orch.job_ask(id, "Merge now?", &options, Some(0), to)
+            .unwrap()
+    }
+
+    /// A job with an open question and a call waiting for its answer.
+    async fn job_waiting(
+        to: QuestionTo,
+        timeout: Duration,
+    ) -> (
+        Arc<Orchestrator>,
+        JobId,
+        QuestionId,
+        tokio::task::JoinHandle<Option<String>>,
+    ) {
+        let orch = Arc::new(Orchestrator::new());
+        let id = job(&orch).await;
+        let question = ask(&orch, id, to);
+        let wait = tokio::spawn({
+            let orch = Arc::clone(&orch);
+            async move { orch.job_wait_answer(id, question, timeout).await }
+        });
+        while waiting(&orch) == 0 {
+            tokio::task::yield_now().await;
+        }
+        (orch, id, question, wait)
+    }
+
+    /// Poll once, which must not finish it.
+    async fn poll_once<F: Future>(future: &mut Pin<Box<F>>) {
+        let pending = poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx).is_pending())).await;
+        assert!(pending);
+    }
+
+    #[tokio::test]
+    async fn an_answer_goes_to_the_waiting_call_only() {
+        let (orch, id, question, wait) = job_waiting(QuestionTo::You, LONG).await;
+        orch.job_answer(id, question, "Yes").await.unwrap();
+        assert_eq!(wait.await.unwrap().as_deref(), Some("Yes"));
+        assert!(told().is_empty());
+        assert_eq!(waiting(&orch), 0);
+        // The next message has nobody waiting.
+        orch.job_send(id, "Thanks").await.unwrap();
+        assert_eq!(told(), vec!["Thanks"]);
+    }
+
+    #[tokio::test]
+    async fn an_answer_before_the_wait_starts_is_delivered_and_not_waited_for() {
+        let orch = Orchestrator::new();
+        let id = job(&orch).await;
+        let question = ask(&orch, id, QuestionTo::You);
+        orch.job_answer(id, question, "Yes").await.unwrap();
+        assert_eq!(told(), vec!["Yes"]);
+        assert_eq!(orch.job_wait_answer(id, question, LONG).await, None);
+        assert!(told().is_empty());
+        assert_eq!(waiting(&orch), 0);
+    }
+
+    #[tokio::test]
+    async fn an_answer_after_the_timeout_is_delivered() {
+        let (orch, id, question, wait) =
+            job_waiting(QuestionTo::You, Duration::from_millis(10)).await;
+        assert_eq!(wait.await.unwrap(), None);
+        assert_eq!(waiting(&orch), 0);
+        orch.job_answer(id, question, "Yes").await.unwrap();
+        assert_eq!(told(), vec!["Yes"]);
+    }
+
+    #[tokio::test]
+    async fn an_answer_after_the_caller_left_is_delivered() {
+        let (orch, id, question, wait) = job_waiting(QuestionTo::You, LONG).await;
+        wait.abort();
+        assert!(wait.await.unwrap_err().is_cancelled());
+        assert_eq!(waiting(&orch), 0);
+        orch.job_answer(id, question, "Yes").await.unwrap();
+        assert_eq!(told(), vec!["Yes"]);
+    }
+
+    #[tokio::test]
+    async fn an_answer_the_leaving_caller_never_read_is_delivered() {
+        let orch = Orchestrator::new();
+        let id = job(&orch).await;
+        let question = ask(&orch, id, QuestionTo::You);
+        let mut wait = Box::pin(orch.job_wait_answer(id, question, LONG));
+        poll_once(&mut wait).await;
+        // Sent to the waiter, which is dropped before it looks.
+        let mut answer = Box::pin(orch.job_answer(id, question, "Yes"));
+        poll_once(&mut answer).await;
+        assert!(told().is_empty());
+        drop(wait);
+        answer.await.unwrap();
+        assert_eq!(told(), vec!["Yes"]);
+        assert_eq!(waiting(&orch), 0);
+    }
+
+    #[tokio::test]
+    async fn a_question_that_closes_unanswered_ends_the_wait() {
+        let (orch, id, question, wait) = job_waiting(QuestionTo::You, LONG).await;
+        let newer = ask(&orch, id, QuestionTo::You);
+        assert_eq!(wait.await.unwrap(), None, "replaced");
+        // A late click on the old one does not answer the new one.
+        assert!(orch.job_answer(id, question, "Yes").await.is_err());
+        assert!(orch.jobs.has_question(id, newer));
+        assert!(told().is_empty());
+
+        let (orch, id, _, wait) = job_waiting(QuestionTo::You, LONG).await;
+        orch.job_finish(id, "Merged").unwrap();
+        assert_eq!(wait.await.unwrap(), None, "finished");
+        assert!(told().is_empty());
+
+        let (orch, id, _, wait) = job_waiting(QuestionTo::You, LONG).await;
+        orch.job_send(id, "Wait for the tests").await.unwrap();
+        assert_eq!(wait.await.unwrap(), None, "a message instead");
+        assert_eq!(told(), vec!["Wait for the tests"]);
+        assert_eq!(waiting(&orch), 0);
+    }
+
+    #[tokio::test]
+    async fn a_second_wait_takes_over_from_the_first() {
+        let (orch, id, question, first) = job_waiting(QuestionTo::You, LONG).await;
+        let mut second = Box::pin(orch.job_wait_answer(id, question, LONG));
+        poll_once(&mut second).await;
+        assert_eq!(first.await.unwrap(), None);
+        assert_eq!(waiting(&orch), 1, "the first took only itself off");
+        let (answered, text) = tokio::join!(orch.job_answer(id, question, "No"), second);
+        answered.unwrap();
+        assert_eq!(text.as_deref(), Some("No"));
+        assert!(told().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_colleague_s_reply_answers_their_question_and_not_the_user_s() {
+        let (orch, id, question, wait) = job_waiting(QuestionTo::Colleague, LONG).await;
+        orch.job_colleague_reply(id, "\u{1b}[2JStaging, please")
+            .await
+            .unwrap();
+        // Cleaned, since it may end up in a terminal.
+        assert_eq!(wait.await.unwrap().as_deref(), Some("[2JStaging, please"));
+        assert!(!orch.jobs.has_question(id, question));
+        assert!(told().is_empty());
+        let job = orch.job_get(id).unwrap();
+        assert_eq!(job.thread.last().unwrap().from, ThreadFrom::Colleague);
+        assert_eq!(job.summary.state, JobState::Working);
+
+        let (orch, id, question, wait) = job_waiting(QuestionTo::You, LONG).await;
+        orch.job_colleague_reply(id, "Any news?").await.unwrap();
+        assert_eq!(told(), vec!["Any news?"]);
+        assert!(orch.jobs.has_question(id, question));
+        assert_eq!(orch.job_get(id).unwrap().summary.state, JobState::NeedsYou);
+        orch.job_answer(id, question, "Yes").await.unwrap();
+        assert_eq!(wait.await.unwrap().as_deref(), Some("Yes"));
     }
 }

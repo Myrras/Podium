@@ -50,8 +50,8 @@ interface JobStoreState {
   ) => Promise<JobId | null>;
   /** Send a message; returns whether it was accepted (clear the input then). */
   send: (id: JobId, text: string) => Promise<boolean>;
-  /** Answer the open question; returns whether it was accepted. */
-  answer: (id: JobId, answer: string) => Promise<boolean>;
+  /** Answer the question on screen; returns whether it was accepted. */
+  answer: (id: JobId, questionId: string, answer: string) => Promise<boolean>;
   seen: (id: JobId) => Promise<void>;
   reopen: (id: JobId) => Promise<void>;
   /** Event applier for `jobs:changed`. */
@@ -127,8 +127,8 @@ export const useJobStore = create<JobStoreState>((set, get) => ({
   },
 
   send: (id, text) => attempt("Could not send the message", jobSend(id, text)),
-  answer: (id, answer) =>
-    attempt("Could not send the answer", jobAnswer(id, answer)),
+  answer: (id, questionId, answer) =>
+    attempt("Could not send the answer", jobAnswer(id, questionId, answer)),
   seen: async (id) => {
     await attempt("Could not mark the job as seen", jobSeen(id));
   },

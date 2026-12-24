@@ -49,13 +49,13 @@ pub use boards::CachedBoard;
 pub use error::{CoreError, CoreResult};
 pub use events::{EventBus, PodiumEvent};
 pub use ids::{
-    CommentId, JobId, LinkId, PendingId, ProcessId, ProjectId, ProposalId, ResponseId,
+    CommentId, JobId, LinkId, PendingId, ProcessId, ProjectId, ProposalId, QuestionId, ResponseId,
     ScratchpadId, TodoId,
 };
 pub use issues::{Board, IssueProvider, IssuesOverview, ItemKind};
 pub use jobs::{
-    Job, JobAgent, JobOrigin, JobQuestion, JobState, JobSummary, QuestionTo, ThreadEntry,
-    ThreadFrom,
+    Job, JobAgent, JobOrigin, JobProject, JobQuestion, JobState, JobSummary, QuestionTo,
+    ThreadEntry, ThreadFrom,
 };
 pub use mcp::McpServer;
 pub use orchestrator::{normalize_project_name, Orchestrator, ProjectInfo};

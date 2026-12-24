@@ -4,10 +4,12 @@
 use std::path::Path;
 
 use podium_core::{
-    Attachment, CoreError, JobId, JobOrigin, JobState, Orchestrator, PodiumEvent, ProjectId,
-    ThreadFrom,
+    Attachment, CoreError, JobId, JobOrigin, JobProject, JobState, Orchestrator, PodiumEvent,
+    ProjectId, QuestionId, ThreadFrom,
 };
 use tokio::sync::broadcast::Receiver;
+
+const QUESTION: &str = "7d9a2c4e-1b3f-4c5d-8e6f-0a1b2c3d4e5f";
 
 fn orchestrator(file: &Path) -> Orchestrator {
     let orch = Orchestrator::new();
@@ -44,6 +46,7 @@ fn write_question(file: &Path) {
         "name": "checkout-fix",
     });
     jobs[0]["question"] = serde_json::json!({
+        "id": QUESTION,
         "text": "Merge now?",
         "options": ["Yes", "No"],
         "recommended": 0,
@@ -96,9 +99,11 @@ async fn a_job_goes_from_request_to_answer_and_survives_restarts() {
         assert_eq!(agent.session_id.as_deref(), Some("session-1"));
 
         let mut events = orch.subscribe_events();
-        orch.job_answer(id, "Yes").await.unwrap();
+        let question = QUESTION.parse().unwrap();
+        assert!(orch.job_answer(id, QuestionId::new(), "No").await.is_err());
+        orch.job_answer(id, question, "Yes").await.unwrap();
         assert!(matches!(
-            orch.job_answer(id, "Yes").await,
+            orch.job_answer(id, question, "Yes").await,
             Err(CoreError::InvalidInput(_))
         ));
         orch.job_send(id, "And add a test").await.unwrap();
@@ -160,13 +165,39 @@ async fn a_bad_request_stores_nothing() {
 }
 
 #[tokio::test]
-async fn a_job_in_an_open_project_keeps_its_project() {
+async fn a_job_finds_its_project_again_whenever_that_is_open() {
     let dir = tempfile::tempdir().unwrap();
-    let orch = Orchestrator::new();
-    let project = orch.open_project(dir.path().to_path_buf()).await.unwrap();
+    let file = dir.path().join("jobs.json");
+    let root = dir.path().join("webshop");
+    std::fs::create_dir(&root).unwrap();
+    let project =
+        |orch: &Orchestrator| -> JobProject { orch.jobs_list()[0].project.clone().unwrap() };
+
+    let orch = orchestrator(&file);
+    let id = orch.open_project(root.clone()).await.unwrap();
     let job = orch
-        .job_create("Update the footer", Some(project), JobOrigin::You, vec![])
+        .job_create("Update the footer", Some(id), JobOrigin::You, vec![])
         .await
         .unwrap();
-    assert_eq!(job.project_id, Some(project));
+    assert_eq!(job.project, Some(project(&orch)));
+    assert_eq!(project(&orch).id, Some(id));
+    assert_eq!(project(&orch).name, "webshop");
+    orch.close_project(id).await.unwrap();
+    assert_eq!(project(&orch).id, None);
+    assert_eq!(project(&orch).name, "webshop");
+    let reopened = orch.open_project(root.clone()).await.unwrap();
+    assert_eq!(project(&orch).id, Some(reopened));
+
+    // A restart, with the file loaded before the project opens.
+    let orch = orchestrator(&file);
+    assert_eq!(project(&orch).id, None);
+    let id = orch.open_project(root.clone()).await.unwrap();
+    assert_eq!(project(&orch).id, Some(id));
+    assert_eq!(orch.jobs_list()[0].updated_at, job.updated_at);
+
+    // And after it.
+    let orch = Orchestrator::new();
+    let id = orch.open_project(root).await.unwrap();
+    orch.set_jobs_path(file);
+    assert_eq!(project(&orch).id, Some(id));
 }

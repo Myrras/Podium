@@ -27,11 +27,21 @@ export type JobOrigin =
     };
 
 export interface JobQuestion {
+  id: string;
   text: string;
   options: string[];
   /** Index into `options`. */
   recommended?: number;
   to: "you" | "colleague";
+}
+
+/** The project a job is about; still readable once that is closed. */
+export interface JobProject {
+  /** Only while the project is open. */
+  id?: ProjectId;
+  root: string;
+  /** Its name when the job was made. */
+  name: string;
 }
 
 /** The agent on a job; without a `processId` it is not running. */
@@ -55,7 +65,7 @@ export interface JobSummary {
   title: string;
   state: JobState;
   origin: JobOrigin;
-  projectId?: ProjectId;
+  project?: JobProject;
   agent?: JobAgent;
   question?: JobQuestion;
   statusLine: string;
@@ -96,9 +106,13 @@ export function jobSend(id: JobId, text: string): Promise<void> {
   return invoke("job_send", { id, text });
 }
 
-/** Answer the job's open question; refused when there is none. */
-export function jobAnswer(id: JobId, answer: string): Promise<void> {
-  return invoke("job_answer", { id, answer });
+/** Answer a question; refused unless it is the job's open one. */
+export function jobAnswer(
+  id: JobId,
+  questionId: string,
+  answer: string,
+): Promise<void> {
+  return invoke("job_answer", { id, questionId, answer });
 }
 
 /** The user looked at the job: a `ready` one becomes `done`. */

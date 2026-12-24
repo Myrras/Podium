@@ -85,6 +85,10 @@ uuid_newtype!(
     /// Identifies a job.
     JobId
 );
+uuid_newtype!(
+    /// Identifies one question on a job, so an answer cannot land on a later one.
+    QuestionId
+);
 
 #[cfg(test)]
 mod tests {

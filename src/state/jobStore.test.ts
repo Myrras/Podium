@@ -117,11 +117,11 @@ describe("jobStore", () => {
 
   it("passes the user's actions on", async () => {
     expect(await store().send("a", "go on")).toBe(true);
-    expect(await store().answer("a", "Yes")).toBe(true);
+    expect(await store().answer("a", "q1", "Yes")).toBe(true);
     await store().seen("a");
     await store().reopen("a");
     expect(mocked.jobSend).toHaveBeenCalledWith("a", "go on");
-    expect(mocked.jobAnswer).toHaveBeenCalledWith("a", "Yes");
+    expect(mocked.jobAnswer).toHaveBeenCalledWith("a", "q1", "Yes");
     expect(mocked.jobSeen).toHaveBeenCalledWith("a");
     expect(mocked.jobReopen).toHaveBeenCalledWith("a");
     expect(toasts()).toEqual([]);
@@ -131,7 +131,7 @@ describe("jobStore", () => {
     const refusal = { kind: "invalidInput", message: "already answered" };
     mocked.jobAnswer.mockRejectedValue(refusal);
     mocked.jobCreate.mockRejectedValue(refusal);
-    expect(await store().answer("a", "Yes")).toBe(false);
+    expect(await store().answer("a", "q1", "Yes")).toBe(false);
     expect(await store().create(" ")).toBeNull();
     expect(toasts()).toEqual([
       "Could not send the answer",

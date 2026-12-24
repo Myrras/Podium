@@ -2,14 +2,19 @@
 //! thread shared by the user, the agent and whoever asked.
 //!
 //! One workspace-wide list, persisted as one JSON file in the app data dir so
-//! jobs outlive a restart. Writes are atomic (temp file + rename); a missing
-//! or corrupt file is an empty list. Until [`JobStore::set_path`] is called
-//! the list is in-memory only.
+//! jobs outlive a restart. Writes are atomic (temp file + rename). Until
+//! [`JobStore::set_path`] is called the list is in-memory only.
+//!
+//! Unlike the Responses list ([`crate::responses`]), a file that cannot be
+//! read (corrupt, or from a newer version) is moved aside rather than
+//! overwritten by the next change: a job is the user's own request, not a
+//! summary that can be made again.
 //!
 //! What agents and colleagues write is untrusted: it is stripped of control
 //! characters and clipped on its way in, here, so no caller can forget to.
 //! See `docs/architecture/jobs.md`.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -19,7 +24,7 @@ use uuid::Uuid;
 
 use crate::error::{CoreError, CoreResult};
 use crate::events::{EventBus, PodiumEvent};
-use crate::ids::{JobId, ProcessId, ProjectId};
+use crate::ids::{JobId, ProcessId, ProjectId, QuestionId};
 
 const LOCK_POISONED: &str = "job store lock poisoned";
 
@@ -84,12 +89,26 @@ pub enum QuestionTo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobQuestion {
+    pub id: QuestionId,
     pub text: String,
     pub options: Vec<String>,
     /// Index into `options`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recommended: Option<usize>,
     pub to: QuestionTo,
+}
+
+/// The project a job is about, kept readable after the project is closed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobProject {
+    /// Only while the project is open: ids are new each time it opens.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<ProjectId>,
+    /// Canonical root, the same key the to-dos are stored under.
+    pub root: String,
+    /// Its name when the job was made.
+    pub name: String,
 }
 
 /// The agent on a job. Without a `process_id` it is not running;
@@ -135,7 +154,7 @@ pub struct JobSummary {
     pub state: JobState,
     pub origin: JobOrigin,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub project_id: Option<ProjectId>,
+    pub project: Option<JobProject>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<JobAgent>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -155,6 +174,15 @@ pub struct Job {
     #[serde(flatten)]
     pub summary: JobSummary,
     pub thread: Vec<ThreadEntry>,
+}
+
+/// What a change did, for passing it on to the agent.
+#[derive(Debug, Default)]
+pub(crate) struct Updated {
+    /// The added entry's text as stored, so cleaned and clipped.
+    pub text: String,
+    /// The question that was open and no longer is.
+    pub closed: Option<QuestionId>,
 }
 
 struct Inner {
@@ -183,12 +211,73 @@ impl JobStore {
         }
     }
 
-    /// Point the store at its backing file and load whatever is there.
+    /// Point the store at its backing file and load whatever is there. A file
+    /// that cannot be read is moved to `jobs.json.bad`; if that fails too, the
+    /// store stays in memory so the file survives.
     pub fn set_path(&self, path: PathBuf) {
-        let jobs = load(&path);
+        let (path, jobs) = match load(&path) {
+            Ok(jobs) => (Some(path), jobs),
+            Err(why) => match std::fs::rename(&path, path.with_extension("json.bad")) {
+                Ok(()) => {
+                    tracing::warn!("jobs file is unreadable ({why}), kept as jobs.json.bad");
+                    (Some(path), Vec::new())
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "jobs file is unreadable ({why}) and could not be moved aside ({e}): \
+                         jobs are not saved this run"
+                    );
+                    (None, Vec::new())
+                }
+            },
+        };
         let mut inner = self.inner.lock().expect(LOCK_POISONED);
-        inner.path = Some(path);
+        inner.path = path;
         inner.jobs = jobs;
+    }
+
+    /// Point every job at its project's id of the moment, by root; no id for
+    /// a project that is not in `open`. Memory only: ids are cleared on load.
+    pub fn sync_projects(&self, open: &HashMap<String, ProjectId>) {
+        let mut inner = self.inner.lock().expect(LOCK_POISONED);
+        let mut changed = false;
+        for project in inner
+            .jobs
+            .iter_mut()
+            .filter_map(|j| j.summary.project.as_mut())
+        {
+            let id = open.get(&project.root).copied();
+            changed |= project.id != id;
+            project.id = id;
+        }
+        if changed {
+            self.publish(&inner);
+        }
+    }
+
+    /// See `TodoStore::migrate_legacy_root`.
+    pub fn migrate_legacy_root(&self, root: &Path, legacy_root: &Path) {
+        let (root, legacy_root) = (root.to_string_lossy(), legacy_root.to_string_lossy());
+        let mut inner = self.inner.lock().expect(LOCK_POISONED);
+        let mut jobs = inner.jobs.clone();
+        for project in jobs.iter_mut().filter_map(|j| j.summary.project.as_mut()) {
+            if project.root == legacy_root {
+                project.root = root.clone().into_owned();
+            }
+        }
+        if jobs != inner.jobs {
+            if let Err(e) = self.commit(&mut inner, jobs, None) {
+                tracing::warn!("moving jobs to their project's new root failed: {e}");
+            }
+        }
+    }
+
+    /// Whether this very question is still open.
+    pub fn has_question(&self, id: JobId, question: QuestionId) -> bool {
+        let inner = self.inner.lock().expect(LOCK_POISONED);
+        inner.jobs.iter().any(|j| {
+            j.summary.id == id && j.summary.question.as_ref().map(|q| q.id) == Some(question)
+        })
     }
 
     /// Every job, newest update first.
@@ -223,7 +312,7 @@ impl JobStore {
     pub fn create(
         &self,
         text: &str,
-        project_id: Option<ProjectId>,
+        project: Option<JobProject>,
         origin: JobOrigin,
         attachments: Vec<String>,
     ) -> CoreResult<JobId> {
@@ -256,7 +345,7 @@ impl JobStore {
                 title: title(text),
                 state: JobState::Starting,
                 origin,
-                project_id,
+                project,
                 agent: None,
                 question: None,
                 status_line: String::new(),
@@ -287,7 +376,7 @@ impl JobStore {
 
     /// A message from the user. Reopens a finished job, and takes the place
     /// of an answer to a question that was open for them.
-    pub fn send(&self, id: JobId, text: &str) -> CoreResult<()> {
+    pub fn send(&self, id: JobId, text: &str) -> CoreResult<Updated> {
         let entry = new_entry(ThreadFrom::You, text)?;
         self.update(id, |job| {
             if job.summary.state != JobState::Starting {
@@ -297,18 +386,30 @@ impl JobStore {
         })
     }
 
-    /// The user's answer to the open question. Refused without one, so a
-    /// double click cannot answer twice.
-    pub fn answer(&self, id: JobId, answer: &str) -> CoreResult<()> {
+    /// The user's answer to `question`. Refused unless that is the open one,
+    /// so a double or late click cannot answer twice or answer a newer one.
+    pub fn answer(&self, id: JobId, question: QuestionId, answer: &str) -> CoreResult<Updated> {
         let entry = new_entry(ThreadFrom::You, answer)?;
         self.update(id, |job| {
-            if job.summary.question.as_ref().map(|q| q.to) != Some(QuestionTo::You) {
+            let open = job.summary.question.as_ref();
+            if !open.is_some_and(|q| q.id == question && q.to == QuestionTo::You) {
                 return Err(CoreError::InvalidInput(
-                    "this job has no open question for you: it was already answered".to_string(),
+                    "this question is no longer open".to_string(),
                 ));
             }
             // Clears the question.
             transition(&mut job.summary, JobState::Working)?;
+            Ok(Some(entry))
+        })
+    }
+
+    /// A colleague wrote back: closes a question that was theirs to answer.
+    pub fn colleague_reply(&self, id: JobId, text: &str) -> CoreResult<Updated> {
+        let entry = new_entry(ThreadFrom::Colleague, text)?;
+        self.update(id, |job| {
+            job.summary
+                .question
+                .take_if(|q| q.to == QuestionTo::Colleague);
             Ok(Some(entry))
         })
     }
@@ -330,7 +431,7 @@ impl JobStore {
         self.commit(&mut inner, jobs, None)
     }
 
-    pub fn reopen(&self, id: JobId) -> CoreResult<()> {
+    pub fn reopen(&self, id: JobId) -> CoreResult<Updated> {
         self.update(id, |job| {
             if !matches!(job.summary.state, JobState::Ready | JobState::Done) {
                 return Err(CoreError::InvalidInput(
@@ -343,7 +444,7 @@ impl JobStore {
     }
 
     /// Put an agent on the job; a `starting` job is `working` from then on.
-    pub fn set_agent(&self, id: JobId, agent: JobAgent) -> CoreResult<()> {
+    pub fn set_agent(&self, id: JobId, agent: JobAgent) -> CoreResult<Updated> {
         self.update(id, |job| {
             if job.summary.state == JobState::Starting {
                 transition(&mut job.summary, JobState::Working)?;
@@ -356,55 +457,62 @@ impl JobStore {
         })
     }
 
-    pub fn add_entry(&self, id: JobId, from: ThreadFrom, text: &str) -> CoreResult<()> {
+    pub fn add_entry(&self, id: JobId, from: ThreadFrom, text: &str) -> CoreResult<Updated> {
         let entry = new_entry(from, text)?;
         self.update(id, |_| Ok(Some(entry)))
     }
 
-    pub fn set_status_line(&self, id: JobId, line: &str) -> CoreResult<()> {
+    pub fn set_status_line(&self, id: JobId, line: &str) -> CoreResult<Updated> {
         self.update(id, |job| {
             job.summary.status_line = one_line(line, MAX_LINE_CHARS);
             Ok(None)
         })
     }
 
-    /// Open a question, replacing the one that was open. Only one for the
-    /// user makes the job wait.
-    pub fn ask(&self, id: JobId, question: JobQuestion) -> CoreResult<()> {
-        let options: Vec<String> = question
-            .options
+    /// Open a question, replacing the one that was open, and add its text to
+    /// the thread. Only one for the user makes the job wait.
+    pub fn ask(
+        &self,
+        id: JobId,
+        text: &str,
+        options: &[String],
+        recommended: Option<usize>,
+        to: QuestionTo,
+    ) -> CoreResult<(QuestionId, Updated)> {
+        let options: Vec<String> = options
             .iter()
             .take(MAX_OPTIONS)
             .map(|o| one_line(o, MAX_OPTION_CHARS))
             .collect();
-        let text: String = clean(&question.text)
-            .chars()
-            .take(MAX_QUESTION_CHARS)
-            .collect();
-        if text.trim().is_empty() || options.iter().any(String::is_empty) {
+        if options.iter().any(String::is_empty) {
             return Err(CoreError::InvalidInput(
-                "a question and its options must not be blank".to_string(),
+                "an option must not be blank".to_string(),
             ));
         }
+        let text: String = clean(text).chars().take(MAX_QUESTION_CHARS).collect();
+        let entry = new_entry(ThreadFrom::Agent, &text)?;
+        let question_id = QuestionId::new();
         let question = JobQuestion {
-            recommended: question.recommended.filter(|i| *i < options.len()),
+            id: question_id,
+            recommended: recommended.filter(|i| *i < options.len()),
             text,
             options,
-            to: question.to,
+            to,
         };
-        self.update(id, |job| {
-            let state = match question.to {
+        let updated = self.update(id, |job| {
+            let state = match to {
                 QuestionTo::You => JobState::NeedsYou,
                 QuestionTo::Colleague => JobState::Working,
             };
             transition(&mut job.summary, state)?;
             job.summary.question = Some(question);
-            Ok(None)
-        })
+            Ok(Some(entry))
+        })?;
+        Ok((question_id, updated))
     }
 
     /// The agent's result: the job is ready for the user.
-    pub fn finish(&self, id: JobId, result: &str) -> CoreResult<()> {
+    pub fn finish(&self, id: JobId, result: &str) -> CoreResult<Updated> {
         let entry = new_entry(ThreadFrom::Agent, result)?;
         self.update(id, |job| {
             transition(&mut job.summary, JobState::Ready)?;
@@ -419,7 +527,7 @@ impl JobStore {
         &self,
         id: JobId,
         change: impl FnOnce(&mut Job) -> CoreResult<Option<ThreadEntry>>,
-    ) -> CoreResult<()> {
+    ) -> CoreResult<Updated> {
         let mut inner = self.inner.lock().expect(LOCK_POISONED);
         let at = position(&inner, id)?;
         let mut job = inner.jobs[at].clone();
@@ -431,13 +539,19 @@ impl JobStore {
             }
         }
         if job == inner.jobs[at] {
-            return Ok(());
+            return Ok(Updated::default());
         }
+        let open = |job: &Job| job.summary.question.as_ref().map(|q| q.id);
+        let updated = Updated {
+            text: entry.as_ref().map(|e| e.text.clone()).unwrap_or_default(),
+            closed: open(&inner.jobs[at]).filter(|q| open(&job) != Some(*q)),
+        };
         job.summary.updated_at = Utc::now();
         let mut jobs = inner.jobs.clone();
         jobs.remove(at);
         jobs.insert(0, job);
-        self.commit(&mut inner, jobs, entry.map(|e| (id, e)))
+        self.commit(&mut inner, jobs, entry.map(|e| (id, e)))?;
+        Ok(updated)
     }
 
     /// Save `jobs` and only then make them the list and publish them: a
@@ -452,14 +566,18 @@ impl JobStore {
     ) -> CoreResult<()> {
         save(inner.path.as_deref(), &jobs)?;
         inner.jobs = jobs;
-        self.events.publish(PodiumEvent::JobsChanged {
-            jobs: summaries(&inner.jobs),
-        });
+        self.publish(inner);
         if let Some((job_id, entry)) = entry {
             self.events
                 .publish(PodiumEvent::JobEntryAdded { job_id, entry });
         }
         Ok(())
+    }
+
+    fn publish(&self, inner: &Inner) {
+        self.events.publish(PodiumEvent::JobsChanged {
+            jobs: summaries(&inner.jobs),
+        });
     }
 }
 
@@ -557,19 +675,26 @@ fn one_line(text: &str, max: usize) -> String {
         .collect()
 }
 
-fn load(path: &Path) -> Vec<Job> {
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return Vec::new();
+/// The jobs in `path`, none when there is no such file, or why it cannot be
+/// read, without quoting its contents (serde's own message may).
+fn load(path: &Path) -> Result<Vec<Job>, String> {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.kind().to_string()),
     };
-    let mut jobs: Vec<Job> = serde_json::from_str(&raw).unwrap_or_else(|e| {
-        tracing::warn!("jobs file is corrupt, starting fresh: {e}");
-        Vec::new()
-    });
-    // Process ids are new every run.
-    for agent in jobs.iter_mut().filter_map(|j| j.summary.agent.as_mut()) {
-        agent.process_id = None;
+    let mut jobs: Vec<Job> = serde_json::from_str(&raw)
+        .map_err(|e| format!("{:?} error at line {}", e.classify(), e.line()))?;
+    // Process and project ids are new every run.
+    for job in jobs.iter_mut().map(|j| &mut j.summary) {
+        if let Some(agent) = &mut job.agent {
+            agent.process_id = None;
+        }
+        if let Some(project) = &mut job.project {
+            project.id = None;
+        }
     }
-    jobs
+    Ok(jobs)
 }
 
 fn save(path: Option<&Path>, jobs: &[Job]) -> CoreResult<()> {
@@ -618,12 +743,19 @@ mod tests {
         }
     }
 
-    fn question(to: QuestionTo) -> JobQuestion {
-        JobQuestion {
-            text: "Merge now?".to_string(),
-            options: vec!["Yes".to_string(), "No".to_string()],
-            recommended: Some(0),
-            to,
+    fn ask(store: &JobStore, id: JobId, to: QuestionTo) -> QuestionId {
+        let options = ["Yes".to_string(), "No".to_string()];
+        store
+            .ask(id, "Merge now?", &options, Some(0), to)
+            .unwrap()
+            .0
+    }
+
+    fn project(root: &str) -> JobProject {
+        JobProject {
+            id: Some(ProjectId::new()),
+            root: root.to_string(),
+            name: "Webshop".to_string(),
         }
     }
 
@@ -640,17 +772,18 @@ mod tests {
         let id = store
             .create(
                 "Fix the login redirect",
-                Some(ProjectId::new()),
+                Some(project("/fake/webshop")),
                 colleague("Alice"),
                 vec!["screenshot.png".to_string()],
             )
             .unwrap();
         let process = ProcessId::new();
         store.set_agent(id, agent(Some(process))).unwrap();
-        store.ask(id, question(QuestionTo::You)).unwrap();
+        ask(&store, id, QuestionTo::You);
         assert_eq!(store.by_process(process), Some(id));
         let mut expected = store.get(id).unwrap();
         expected.summary.agent = Some(agent(None));
+        expected.summary.project.as_mut().unwrap().id = None;
 
         let reopened = JobStore::new(EventBus::new());
         reopened.set_path(file);
@@ -659,17 +792,93 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_or_corrupt_file_is_an_empty_list() {
+    fn a_missing_file_is_an_empty_list() {
         let dir = tempfile::tempdir().unwrap();
         let store = store();
-        store.set_path(dir.path().join("missing.json"));
+        store.set_path(dir.path().join("jobs.json"));
         assert!(store.list().is_empty());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn an_unreadable_file_is_kept_aside_and_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("jobs.json");
+        let bad = dir.path().join("jobs.json.bad");
+        // From a newer version: well-formed, with a state unknown here.
+        let origin = JobStore::new(EventBus::new());
+        origin.set_path(file.clone());
+        create(&origin, "Fix the footer");
+        let newer = std::fs::read_to_string(&file)
+            .unwrap()
+            .replace("starting", "paused");
+        for contents in ["[{ not json", newer.as_str()] {
+            std::fs::write(&file, contents).unwrap();
+            let store = store();
+            store.set_path(file.clone());
+            assert!(store.list().is_empty());
+            create(&store, "Still works");
+            assert_eq!(std::fs::read_to_string(&bad).unwrap(), contents);
+            let again = JobStore::new(EventBus::new());
+            again.set_path(file.clone());
+            assert_eq!(again.list().len(), 1, "the new file is a good one");
+        }
+        let why = load(&bad).unwrap_err();
+        assert!(!why.contains("paused"), "quotes the file: {why}");
+    }
+
+    #[test]
+    fn an_unreadable_file_that_cannot_be_moved_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("jobs.json");
         std::fs::write(&file, "[{ not json").unwrap();
-        store.set_path(file);
-        assert!(store.list().is_empty());
-        create(&store, "Still works");
+        // A directory with something in it cannot be replaced by a file.
+        std::fs::create_dir_all(dir.path().join("jobs.json.bad/x")).unwrap();
+        let store = store();
+        store.set_path(file.clone());
+        create(&store, "Kept in memory");
         assert_eq!(store.list().len(), 1);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[{ not json");
+    }
+
+    #[test]
+    fn a_job_follows_its_project_by_root_without_becoming_newer() {
+        let store = store();
+        let job = |root: &str| {
+            store
+                .create("x", Some(project(root)), JobOrigin::You, vec![])
+                .unwrap()
+        };
+        let (a, b) = (job("/fake/webshop"), job("/fake/api"));
+        store.sync_projects(&HashMap::new());
+        let before = store.list();
+        assert!(before
+            .iter()
+            .all(|j| j.project.as_ref().unwrap().id.is_none()));
+
+        let mut events = store.events.subscribe();
+        let webshop = ProjectId::new();
+        let open = HashMap::from([("/fake/webshop".to_string(), webshop)]);
+        store.sync_projects(&open);
+        assert!(matches!(
+            events.try_recv(),
+            Ok(PodiumEvent::JobsChanged { .. })
+        ));
+        store.sync_projects(&open);
+        assert!(events.try_recv().is_err(), "nothing changed");
+        let after = store.list();
+        assert_eq!(after.iter().map(|j| j.id).collect::<Vec<_>>(), vec![b, a]);
+        assert_eq!(after[1].project.as_ref().unwrap().id, Some(webshop));
+        assert_eq!(after[1].updated_at, before[1].updated_at);
+        assert_eq!(after[0], before[0]);
+
+        store.migrate_legacy_root(Path::new("/fake/api-new"), Path::new("/fake/api"));
+        let moved = store.get(b).unwrap().summary.project.unwrap();
+        assert_eq!(moved.root, "/fake/api-new");
+        assert_eq!(moved.name, "Webshop");
+        assert!(events.try_recv().is_ok());
+        store.migrate_legacy_root(Path::new("/fake/api-new"), Path::new("/fake/api"));
+        assert!(events.try_recv().is_err());
     }
 
     #[test]
@@ -683,9 +892,9 @@ mod tests {
         assert_eq!(json["statusLine"], "");
         assert_eq!(json["origin"]["type"], "colleague");
         assert_eq!(json["thread"][0]["from"], "colleague");
-        assert!(json.get("projectId").is_none());
+        assert!(json.get("project").is_none());
         assert!(json.get("question").is_none());
-        store.ask(id, question(QuestionTo::You)).unwrap();
+        ask(&store, id, QuestionTo::You);
         let json = serde_json::to_value(store.list()).unwrap();
         assert_eq!(json[0]["state"], "needsYou");
         assert_eq!(json[0]["question"]["to"], "you");
@@ -784,29 +993,20 @@ mod tests {
     fn a_question_is_clipped_and_a_blank_one_refused() {
         let store = store();
         let id = create(&store, "x");
-        let ask = |text: String, options: Vec<String>, recommended| {
-            store.ask(
-                id,
-                JobQuestion {
-                    text,
-                    options,
-                    recommended,
-                    to: QuestionTo::You,
-                },
-            )
-        };
-        ask(
-            "\u{1b}é".repeat(MAX_QUESTION_CHARS + 1),
-            vec!["o".repeat(MAX_OPTION_CHARS + 1); MAX_OPTIONS + 1],
-            Some(MAX_OPTIONS),
-        )
-        .unwrap();
+        let long = "\u{1b}é".repeat(MAX_QUESTION_CHARS + 1);
+        let options = vec!["o".repeat(MAX_OPTION_CHARS + 1); MAX_OPTIONS + 1];
+        store
+            .ask(id, &long, &options, Some(MAX_OPTIONS), QuestionTo::You)
+            .unwrap();
         let q = store.get(id).unwrap().summary.question.unwrap();
         assert_eq!(q.text, "é".repeat(MAX_QUESTION_CHARS));
         assert_eq!(q.options, vec!["o".repeat(MAX_OPTION_CHARS); MAX_OPTIONS]);
         assert_eq!(q.recommended, None, "it pointed at a dropped option");
-        assert!(ask(" ".to_string(), vec![], None).is_err());
-        assert!(ask("Which?".to_string(), vec!["\n".to_string()], None).is_err());
+        assert_eq!(store.get(id).unwrap().thread[1].text, q.text);
+        let ask =
+            |text: &str, options: &[String]| store.ask(id, text, options, None, QuestionTo::You);
+        assert!(ask(" ", &[]).is_err());
+        assert!(ask("Which?", &["\n".to_string()]).is_err());
     }
 
     #[test]
@@ -840,9 +1040,12 @@ mod tests {
         type Op = fn(&JobStore, JobId) -> CoreResult<()>;
         let to: [(JobState, Op); 5] = [
             (Starting, |_, _| Ok(())),
-            (Working, |s, id| s.set_agent(id, agent(None))),
-            (NeedsYou, |s, id| s.ask(id, question(QuestionTo::You))),
-            (Ready, |s, id| s.finish(id, "done")),
+            (Working, |s, id| s.set_agent(id, agent(None)).map(|_| ())),
+            (NeedsYou, |s, id| {
+                ask(s, id, QuestionTo::You);
+                Ok(())
+            }),
+            (Ready, |s, id| s.finish(id, "done").map(|_| ())),
             (Done, |s, id| {
                 s.finish(id, "done")?;
                 s.seen(id)
@@ -853,7 +1056,7 @@ mod tests {
         let ops: [(&str, Op, [Option<JobState>; 5]); 7] = [
             (
                 "send",
-                |s, id| s.send(id, "go on"),
+                |s, id| s.send(id, "go on").map(|_| ()),
                 [
                     Some(Starting),
                     Some(Working),
@@ -864,7 +1067,10 @@ mod tests {
             ),
             (
                 "answer",
-                |s, id| s.answer(id, "Yes"),
+                |s, id| {
+                    let open = s.get(id)?.summary.question.map(|q| q.id);
+                    s.answer(id, open.unwrap_or_default(), "Yes").map(|_| ())
+                },
                 [None, None, Some(Working), None, None],
             ),
             (
@@ -880,12 +1086,12 @@ mod tests {
             ),
             (
                 "reopen",
-                |s, id| s.reopen(id),
+                |s, id| s.reopen(id).map(|_| ()),
                 [None, None, None, Some(Working), Some(Working)],
             ),
             (
                 "set_agent",
-                |s, id| s.set_agent(id, agent(None)),
+                |s, id| s.set_agent(id, agent(None)).map(|_| ()),
                 [
                     Some(Working),
                     Some(Working),
@@ -896,10 +1102,17 @@ mod tests {
             ),
             (
                 "ask a colleague",
-                |s, id| s.ask(id, question(QuestionTo::Colleague)),
+                |s, id| {
+                    ask(s, id, QuestionTo::Colleague);
+                    Ok(())
+                },
                 [Some(Working); 5],
             ),
-            ("finish", |s, id| s.finish(id, "done"), [Some(Ready); 5]),
+            (
+                "finish",
+                |s, id| s.finish(id, "done").map(|_| ()),
+                [Some(Ready); 5],
+            ),
         ];
         for (name, op, expected) in ops {
             for ((from, setup), expected) in to.iter().zip(expected) {
@@ -915,18 +1128,35 @@ mod tests {
     }
 
     #[test]
-    fn a_second_answer_is_refused() {
+    fn only_the_open_question_can_be_answered_and_once() {
         let store = store();
         let id = create(&store, "x");
-        store.ask(id, question(QuestionTo::You)).unwrap();
-        store.answer(id, "Yes").unwrap();
-        assert!(matches!(
-            store.answer(id, "Yes"),
-            Err(CoreError::InvalidInput(_))
-        ));
+        let old = ask(&store, id, QuestionTo::You);
+        let question = ask(&store, id, QuestionTo::You);
+        let refused = |question| {
+            matches!(
+                store.answer(id, question, "Yes"),
+                Err(CoreError::InvalidInput(_))
+            )
+        };
+        assert!(refused(old));
+        store.answer(id, question, "Yes").unwrap();
+        assert!(refused(question));
         let job = store.get(id).unwrap();
-        assert_eq!(job.thread.len(), 2);
-        assert_eq!(job.thread[1].from, ThreadFrom::You);
+        let thread: Vec<_> = job
+            .thread
+            .iter()
+            .map(|e| (e.from, e.text.as_str()))
+            .collect();
+        assert_eq!(
+            thread,
+            vec![
+                (ThreadFrom::You, "x"),
+                (ThreadFrom::Agent, "Merge now?"),
+                (ThreadFrom::Agent, "Merge now?"),
+                (ThreadFrom::You, "Yes"),
+            ]
+        );
         assert_eq!(job.summary.question, None);
     }
 
@@ -934,8 +1164,8 @@ mod tests {
     fn a_question_for_a_colleague_is_not_the_user_s_to_answer() {
         let store = store();
         let id = create(&store, "x");
-        store.ask(id, question(QuestionTo::Colleague)).unwrap();
-        assert!(store.answer(id, "Yes").is_err());
+        let question = ask(&store, id, QuestionTo::Colleague);
+        assert!(store.answer(id, question, "Yes").is_err());
         // A message from the user does not answer it either.
         store.send(id, "any news?").unwrap();
         assert!(store.get(id).unwrap().summary.question.is_some());
@@ -950,7 +1180,7 @@ mod tests {
         let seen = || store.get(id).unwrap().summary.seen;
         store.seen(id).unwrap();
         assert!(seen());
-        store.ask(id, question(QuestionTo::You)).unwrap();
+        ask(&store, id, QuestionTo::You);
         assert!(!seen());
         store.seen(id).unwrap();
         store.finish(id, "done").unwrap();
@@ -978,8 +1208,10 @@ mod tests {
     fn a_failed_write_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let store = store();
+        let file = dir.path().join("jobs.json");
+        store.set_path(file.clone());
         // A directory in the file's place: the rename fails.
-        store.set_path(dir.path().to_path_buf());
+        std::fs::create_dir(file).unwrap();
         let mut events = store.events.subscribe();
         assert!(store.create("x", None, JobOrigin::You, vec![]).is_err());
         assert!(store.list().is_empty());

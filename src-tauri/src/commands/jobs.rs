@@ -4,7 +4,7 @@
 
 use tauri::State;
 
-use podium_core::{Attachment, Job, JobId, JobOrigin, JobSummary, ProjectId};
+use podium_core::{Attachment, Job, JobId, JobOrigin, JobSummary, ProjectId, QuestionId};
 
 use crate::error::IpcError;
 use crate::state::AppState;
@@ -42,14 +42,18 @@ pub async fn job_send(state: State<'_, AppState>, id: JobId, text: String) -> Re
     Ok(state.orchestrator.job_send(id, &text).await?)
 }
 
-/// Answer the job's open question; refused when there is none.
+/// Answer a question; refused unless it is the job's open one.
 #[tauri::command]
 pub async fn job_answer(
     state: State<'_, AppState>,
     id: JobId,
+    question_id: QuestionId,
     answer: String,
 ) -> Result<(), IpcError> {
-    Ok(state.orchestrator.job_answer(id, &answer).await?)
+    Ok(state
+        .orchestrator
+        .job_answer(id, question_id, &answer)
+        .await?)
 }
 
 /// The user looked at the job: a `ready` one becomes `done`.
