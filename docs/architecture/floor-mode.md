@@ -156,8 +156,7 @@ buttons, so `FloorMap` never starts a pan on them.
   offers it only outside one. The Commands popover (`CommandsFixturePopover`) lists commands
   with a search field (arrow keys, Enter) and has Edit commands in the header.
 - A terminal stalled on a prompt (state `needs`) counts as needing you like a
-  waiting agent: `?` on its desk, the room's `needs` and Next. It does not set
-  `lit`.
+  waiting agent: `?` on its desk, the room's `needs` and Next.
 - Stopped terminals: `Desk` greys the art and labels it "stopped". The terminal
   modal shows the state; × closes it (after a confirmation); the nameplate's Git board icon calls `openBoardInWorkArea` and its terminal icon calls
   `newTerminal` and opens the new terminal in the modal (`openTerminal`).

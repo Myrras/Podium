@@ -126,19 +126,22 @@ function buildRooms(
         services.length > 0 && "services",
       ] as const
     ).filter((f): f is WallFixture => f !== false);
+    const needs = [...states, ...terminals.map(state)].filter(
+      (s) => s === "needs",
+    ).length;
+    const working = states.filter((s) => s === "working").length;
     return {
       project,
       agents,
       terminals,
       services,
       size: roomSize(agents.length + terminals.length, fixtures),
-      needs: [...states, ...terminals.map(state)].filter((s) => s === "needs")
-        .length,
-      working: states.filter((s) => s === "working").length,
+      needs,
+      working,
       crashed:
         states.filter((s) => s === "crashed").length +
         services.filter((s) => state(s) === "crashed").length,
-      lit: states.some((s) => s === "working" || s === "needs"),
+      lit: working > 0 || needs > 0,
       // By age, not desk order: dragging a desk must not change a bot's look.
       variants: Object.fromEntries(botVariants(byAge.map((p) => p.id))),
     };

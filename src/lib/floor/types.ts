@@ -35,7 +35,7 @@ export interface RoomModel {
   needs: number; // agents and terminals that wait on the user
   working: number; // agents at work
   crashed: number; // crashed agents + crashed services
-  lit: boolean; // an agent is working or waiting
+  lit: boolean; // an agent is working, or `needs` is above 0
   variants: Record<ProcessId, number>; // bot design per agent, unique in the room
 }
 export interface FloorPopover {
