@@ -59,7 +59,7 @@ pub use jobs::{
     ThreadEntry, ThreadFrom,
 };
 pub use mcp::McpServer;
-pub use orchestrator::{normalize_project_name, Orchestrator, ProjectInfo};
+pub use orchestrator::{normalize_project_name, Delivery, Orchestrator, ProjectInfo};
 pub use proactivity::ProactivityConfig;
 pub use process::pty::TermChunk;
 pub use process::scrollback::OutputActivity;

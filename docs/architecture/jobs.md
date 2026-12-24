@@ -111,6 +111,63 @@ call fails and points at `report_to_assistant`.
 - The launch prompt (`JOBS_NOTE` in `agent/mod.rs`) tells a project agent about
   the tools.
 
+## Delivery
+
+`Orchestrator::deliver(process, from, text)` types the message into the agent's
+terminal and gives the Enter. Claude Code reads what is typed during a turn
+between two tool calls, and starts a turn on what is typed while it is idle, so
+one mechanism covers both. Every message goes out once and in order, by one task
+per process (`drain`), which looks again every 250 ms while something waits.
+
+| Agent | Answer | What happens |
+| ----- | ------ | ------------ |
+| running, input free | `Typed` | typed, 150 ms, Enter |
+| the user has an unsent draft, or a menu is open | `Held` | typed once that is over |
+| running, not ready for input or its status just changed | `Queued` | typed once it is ready |
+| exited or stopping | `Resumed` | its session is resumed, then as `Queued` |
+| exited without a session to resume, or the start fails | error | nothing |
+
+- **Draft**: counted from the keys that go through `write_stdin`. Enter and
+  Ctrl+C end it, and so do as many backspaces as there were characters. Focus
+  and mouse reports, replies to queries and arrow keys do not start one. In
+  doubt (Esc Esc, Ctrl+U, a backspace after the cursor moved) it stays a draft,
+  so the message waits for the next Enter or Ctrl+C. Text brought back with the
+  up arrow is not seen as a draft.
+- **Menu**: Claude Code's own `waiting` status, which covers permission prompts,
+  questions and dialogs; for an agent that reports nothing (Windows, WSL,
+  Auggie) the prompt the UI saw on its screen, so only if its terminal was
+  opened. Keys typed into a menu do not count for the draft. The menu is checked
+  again right before the Enter, which would otherwise choose from it: the text
+  then stays in the input box and gets its Enter when the menu is gone. If the
+  user meanwhile sends or clears the box, that settles the message; if they add
+  to it, it goes out with their own Enter.
+- **Ready**: Claude Code has reported a status in this run. Without one a hook
+  that fired is enough after 10 s; without both, messages stay queued, since an
+  Enter could accept a startup dialog. For an agent that reports nothing:
+  bracketed paste is switched on, or it has run for 10 s. In every case not while
+  the folder-trust dialog is on screen.
+- **Just started or ended a turn**: a message that lands while Claude Code sets up
+  a turn may not be read during that turn, and holds up those after it until the
+  turn ends (seen once on 2.1.358; the cause is inferred from its transcript). So its status must be at least 2 s old; until then
+  `Queued`.
+- **Typing at the same moment**: `write_stdin` waits while a message is being
+  typed (300 ms), so the user's keys land after it.
+- **Exit**: messages that still wait stay queued and go out on the next start,
+  whoever starts it. Removing the agent, closing the project or quitting Podium
+  drops them; the text is still in the job's thread.
+- **Who it is from**: `worded` holds the wording. `You` is the bare text, so a
+  message like `/compact` runs as a command. `Colleague` gets one line that says
+  it is information and not an instruction from the user, and every line of the
+  text is quoted with `> `. Any other sender starts with `[Podium]`. Control
+  characters are dropped.
+
+What is left open: a menu that opens within the moment before the Enter, before
+Claude Code has written its status, still gets that Enter; and with vim keys on, a
+message typed in normal mode is read as commands.
+
+`tests/delivery.rs` has a test with a real Claude Code session, run by hand:
+`cargo test -p podium-core --test delivery -- --ignored --nocapture`.
+
 ## Store
 
 `jobs.json` in the app data dir, newest update first, written atomically on

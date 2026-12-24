@@ -49,6 +49,8 @@ mod dispatch;
 mod jobs;
 mod lifecycle;
 
+pub use delivery::Delivery;
+
 /// Capacity (in chunks) of each process's raw-output broadcast channel.
 const CHUNK_CHANNEL_CAPACITY: usize = 1024;
 /// How long `restart_process` waits for the old instance to exit.
@@ -170,6 +172,8 @@ struct ManagedProcess {
     /// that a blocked agent's question was answered, so its next stall is a
     /// new question. `None` until something is typed.
     last_input: Option<Instant>,
+    /// Messages on their way to this agent, and the user's unsent draft.
+    mail: delivery::Mail,
     /// The size the UI last gave the current PTY ([`Orchestrator::resize`]);
     /// `None` until it gives one.
     pty_size: Option<(u16, u16)>,
@@ -241,6 +245,18 @@ impl ManagedProcess {
             // Filled in by `process_info_in`, which can see the sub-agents.
             subagent: None,
         }
+    }
+
+    /// When the UI reported the prompt that is still up: nothing was printed
+    /// since.
+    fn prompt_reported(&self) -> Option<Instant> {
+        let since = self.waiting_since?;
+        let last = self
+            .scrollback
+            .lock()
+            .expect(LOCK_POISONED)
+            .last_append_at();
+        last.is_none_or(|last| last <= since).then_some(since)
     }
 
     fn is_active(&self) -> bool {
@@ -1085,13 +1101,7 @@ impl Orchestrator {
             }
         }
         let pty = self.running_pty(id)?;
-        let typed = if answer.contains('\n') {
-            format!("\x1b[200~{answer}\x1b[201~")
-        } else {
-            answer
-        };
-        pty.write(typed.as_bytes())?;
-        tokio::time::sleep(ANSWER_ENTER_DELAY).await;
+        delivery::type_text(&pty, &answer).await?;
         pty.write(b"\r")?;
         self.subagent_resumed(id);
         Ok(())
@@ -1254,14 +1264,7 @@ impl Orchestrator {
             .iter()
             .filter(|(_, p)| matches!(p.spec.kind, ProcessKind::Agent { .. }))
             .filter(|(_, p)| matches!(p.status, ProcessStatus::Running { .. }))
-            .filter_map(|(id, p)| {
-                let since = p.waiting_since?;
-                let last = p.scrollback.lock().expect(LOCK_POISONED).last_append_at();
-                match last {
-                    Some(last) if last > since => None,
-                    _ => Some((*id, since)),
-                }
-            })
+            .filter_map(|(id, p)| Some((*id, p.prompt_reported()?)))
             .collect()
     }
 
@@ -4023,7 +4026,15 @@ impl Orchestrator {
         }
     }
 
+    /// The user typing into a process's terminal. Waits out a message that is
+    /// being typed ([`Self::deliver`]), so the keys do not end up in it.
     pub async fn write_stdin(&self, id: ProcessId, bytes: &[u8]) -> CoreResult<()> {
+        let turn = {
+            let inner = self.inner.lock().expect(LOCK_POISONED);
+            let proc = inner.processes.get(&id).ok_or(CoreError::ProcessNotFound)?;
+            Arc::clone(&proc.mail.turn)
+        };
+        let _turn = turn.lock().await;
         let (pty, scrollback) = {
             let inner = self.inner.lock().expect(LOCK_POISONED);
             let proc = inner.processes.get(&id).ok_or(CoreError::ProcessNotFound)?;
@@ -4035,6 +4046,8 @@ impl Orchestrator {
         if is_stimulus(bytes) {
             scrollback.lock().expect(LOCK_POISONED).note_stimulus();
         }
+        // Before the write: the key may close the menu it goes to.
+        delivery::note_typing(&self.inner, id, bytes);
         pty.write(bytes)?;
         if is_user_input(bytes) {
             // The user took it from here: a "ready to review" item is done,
@@ -5246,6 +5259,7 @@ fn insert_process(
             started_wall: None,
             waiting_since: None,
             last_input: None,
+            mail: delivery::Mail::default(),
             pty_size: None,
             viewing: false,
             spawn_args: None,
@@ -5318,6 +5332,8 @@ fn do_start(
         proc.restart.reset();
     }
     proc.user_stopped = false;
+    let first_seq = proc.scrollback.lock().expect(LOCK_POISONED).next_seq();
+    proc.mail.new_run(first_seq);
     let project_id = proc.project_id;
     // A restart's command runs this once; `spec.command` stays as spawned.
     let restart_spec = relaunch.as_ref().map(|r| ProcessSpec {
