@@ -151,6 +151,18 @@ impl ScrollbackBuffer {
         (out, self.next_seq)
     }
 
+    /// The sequence number the next chunk gets.
+    pub fn next_seq(&self) -> u64 {
+        self.next_seq
+    }
+
+    /// What arrived from sequence number `seq` on, as far as it is retained.
+    pub fn since(&self, seq: u64) -> Vec<u8> {
+        let first = self.next_seq - self.chunks.len() as u64;
+        let old = usize::try_from(seq.saturating_sub(first)).unwrap_or(usize::MAX);
+        self.chunks.iter().skip(old).flatten().copied().collect()
+    }
+
     /// When output last arrived, or `None` while the process has been silent
     /// since it started.
     pub fn last_append_at(&self) -> Option<Instant> {

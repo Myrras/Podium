@@ -304,8 +304,10 @@ mod tests {
     use std::sync::Arc;
     use std::task::Poll;
 
+    use super::super::insert_process;
     use super::*;
     use crate::jobs::JobState;
+    use crate::process::{ProcessKind, ProcessSpec, ProcessStatus, RestartPolicy};
 
     thread_local! {
         /// What `tell_job_agent` passed on. Per thread, and `tokio::test`
@@ -324,6 +326,30 @@ mod tests {
         orch.answer_waiters.lock().unwrap().len()
     }
 
+    /// An agent that runs but never gets ready: it has no terminal, so what
+    /// it is told stays in its queue.
+    fn agent(orch: &Orchestrator) -> ProcessId {
+        let id = ProcessId::new();
+        let spec = ProcessSpec {
+            name: "checkout-fix".to_string(),
+            command: String::new(),
+            cwd: PathBuf::new(),
+            env: Vec::new(),
+            kind: ProcessKind::Agent {
+                adapter: "fake".to_string(),
+            },
+            restart_policy: RestartPolicy::Never,
+            color: None,
+        };
+        let mut inner = orch.inner.lock().unwrap();
+        insert_process(&mut inner, id, ProjectId::new(), spec, false);
+        inner.processes.get_mut(&id).unwrap().status = ProcessStatus::Running {
+            pid: 0,
+            since: chrono::Utc::now(),
+        };
+        id
+    }
+
     async fn job(orch: &Orchestrator) -> JobId {
         told();
         let id = orch
@@ -334,7 +360,7 @@ mod tests {
         orch.job_set_agent(
             id,
             JobAgent {
-                process_id: Some(ProcessId::new()),
+                process_id: Some(agent(orch)),
                 session_id: None,
                 name: "checkout-fix".to_string(),
                 color: None,
