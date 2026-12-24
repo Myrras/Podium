@@ -16,6 +16,7 @@ use tokio::sync::OwnedMutexGuard;
 use tokio::time::MissedTickBehavior;
 
 use super::dispatch::TRY_AGAIN;
+use super::office::{OnJob, WAITING_IN_LINE};
 use super::{request_stop, session_memory, AgentSpawn, Orchestrator, LOCK_POISONED};
 use crate::activity::ReportedState;
 use crate::error::{CoreError, CoreResult};
@@ -28,7 +29,7 @@ use crate::jobs::{
 use crate::proactivity::{waiting_agents, Asking};
 use crate::process::scrollback::OutputActivity;
 use crate::process::{ProcessInfo, ProcessStatus};
-use crate::subagent::SubagentPhase;
+use crate::subagent::{SubagentKind, SubagentPhase};
 
 /// Which jobs are getting their agent back: one lock per job, so two messages
 /// cannot start two agents.
@@ -130,10 +131,13 @@ impl Orchestrator {
         let agent = job.agent.ok_or_else(gone)?;
         let mut row = agent.process_id.and_then(|p| self.process_info(p));
         if let Some(process) = &row {
-            let waits_in_line = process.subagent.is_some();
+            let office = process.subagent.is_some();
             match process.status {
+                // An office agent that handed in its result is on its way out.
+                _ if office && self.office_agent_ended(process.id) => {}
                 ProcessStatus::Running { .. } => return Ok(process.id),
-                ProcessStatus::NotStarted if waits_in_line => return Ok(process.id),
+                // Waiting in line.
+                ProcessStatus::NotStarted if office => return Ok(process.id),
                 ProcessStatus::Stopping => {
                     self.wait_until_stopped(process.id).await?;
                     row = self.process_info(process.id);
@@ -143,14 +147,39 @@ impl Orchestrator {
         }
         // The watch may not have seen this exit yet.
         match row.as_ref().map(|p| &p.status) {
-            Some(ProcessStatus::Exited { stopped: true, .. }) => self.jobs.agent_stopped(id),
-            _ => self.jobs.cut_off(id),
+            None | Some(ProcessStatus::Exited { stopped: false, .. }) => self.jobs.cut_off(id),
+            _ => self.jobs.agent_stopped(id),
         }
         // With what was written meanwhile.
         let job = self.jobs.get(id)?;
         let Some(project) = &job.summary.project else {
-            let process = self.resume_office_agent(&job).await?;
-            self.link_agent(id, process, &[]);
+            match self.resume_office_agent(&job).await {
+                Err(CoreError::SessionNotFound) => {}
+                resumed => {
+                    let process = resumed?;
+                    self.link_agent(id, process, &[]);
+                    return Ok(process);
+                }
+            }
+            // The least it may do when nobody wrote down what it was.
+            let kind = job.dispatch.office.unwrap_or(SubagentKind::Lookup);
+            let prompt = self.job_prompt(&job, &self.open_projects(), crate::platform::wsl());
+            let on = OnJob {
+                job: id,
+                session: None,
+                color: agent.color,
+            };
+            let spawned = self
+                .start_subagent(kind, &prompt, Some(agent.name), None, true, Some(on))
+                .await?;
+            let process = spawned.process_id;
+            self.link_agent(id, process, &job.thread);
+            if spawned.state == SubagentPhase::Queued {
+                self.job_set_status_line(id, WAITING_IN_LINE)?;
+                // It may have started before its job said that it waits.
+                self.hub().left_line(process);
+            }
+            self.replaced(id, row)?;
             return Ok(process);
         };
         // The PTY would quietly start in the home folder instead.
@@ -196,6 +225,7 @@ impl Orchestrator {
                 suggest_worktree: false,
                 subagent: None,
                 subagent_lean: false,
+                job: None,
                 color: agent.color.clone(),
             }
         };
@@ -212,11 +242,16 @@ impl Orchestrator {
         let prompt = self.job_prompt(&job, &open, wsl);
         let process = self.spawn_agent_inner(spawn(Some(prompt), None)).await?;
         self.link_agent(id, process, &job.thread);
-        self.job_add_entry(id, ThreadFrom::Podium, NEW_AGENT)?;
-        if let Some(old) = row {
-            let _ = self.remove_process(old.id).await;
-        }
+        self.replaced(id, row)?;
         Ok(process)
+    }
+
+    /// A new agent took over from the one in `old`.
+    fn replaced(&self, id: JobId, old: Option<ProcessInfo>) -> CoreResult<()> {
+        if let Some(old) = old {
+            let _ = self.remove_process_row(old.id);
+        }
+        self.job_add_entry(id, ThreadFrom::Podium, NEW_AGENT)
     }
 
     /// Which adapter has this session stored.
@@ -452,6 +487,13 @@ impl Watch {
                         let left = look.typed.is_some_and(|t| t.elapsed() < LEFT_BY_USER);
                         let on_request = stopped || (code == Some(0) && left);
                         self.on_exit(orch, &job, &notes, on_request);
+                        // An office agent goes after its result, also when a
+                        // message for it was still waiting.
+                        let phase = look.info.subagent.as_ref().map(|s| s.phase);
+                        if phase == Some(SubagentPhase::Done) && !notes.unheard.is_empty() {
+                            let (orch, id) = (Arc::clone(orch), job.id);
+                            tokio::spawn(async move { warn(orch.revive(id).await) });
+                        }
                     }
                 }
                 ProcessStatus::Running { .. } => {
@@ -513,7 +555,9 @@ impl Watch {
         let orch = Arc::clone(orch);
         tokio::spawn(async move {
             warn(orch.revive(id).await);
-            if at_work(&orch, id) {
+            // Unless it says that it waits in line.
+            let job = orch.jobs.get(id).map(|job| job.summary);
+            if job.is_ok_and(|j| j.state == JobState::Working && j.status_line != WAITING_IN_LINE) {
                 warn(orch.job_set_status_line(id, RESTARTED));
             }
         });

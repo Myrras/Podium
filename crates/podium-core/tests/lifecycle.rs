@@ -9,10 +9,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use podium_core::mcp::{self, McpServer, CALLER_HEADER};
 use podium_core::platform::WslBackend;
+use podium_core::proactivity::{self, ProactivityConfig};
 use podium_core::{
-    AdapterRegistry, AgentAdapter, AgentLaunchCtx, AssistantConfig, AutonomyMode, CoreResult, Job,
-    JobId, JobOrigin, JobQuestion, JobState, JobWatchConfig, LaunchPlan, Orchestrator, ProcessId,
-    ProcessStatus, ProjectId, RestartCommands, SupervisorConfig, ThreadFrom,
+    AdapterRegistry, AgentAdapter, AgentLaunchCtx, AssistantConfig, AutonomyMode, CoreResult,
+    Delivery, Job, JobId, JobOrigin, JobQuestion, JobState, JobWatchConfig, LaunchPlan,
+    Orchestrator, ProcessId, ProcessStatus, ProjectId, RestartCommands, SubagentConfig,
+    SubagentKind, SupervisorConfig, ThreadFrom,
 };
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -42,6 +44,7 @@ fn session_name(process: ProcessId) -> String {
 
 struct Launch {
     process: ProcessId,
+    kind: Option<SubagentKind>,
     prompt: Option<String>,
     /// What it calls the MCP server with.
     key: String,
@@ -69,6 +72,7 @@ impl AgentAdapter for FakeCli {
     fn build_launch(&self, ctx: &AgentLaunchCtx) -> CoreResult<LaunchPlan> {
         self.launches.lock().unwrap().push(Launch {
             process: ctx.process_id,
+            kind: ctx.subagent,
             prompt: ctx.prompt.map(str::to_string),
             key: ctx.caller_key.unwrap_or_default().to_string(),
         });
@@ -129,6 +133,22 @@ struct Rig {
     project: ProjectId,
 }
 
+/// A fake `claude -p`: its path.
+fn router(dir: &std::path::Path) -> String {
+    let answer = json!({ "project": "office", "kind": "lookup", "title": "Sample" }).to_string();
+    let line = json!({
+        "type": "result", "subtype": "success", "is_error": false, "result": answer,
+    });
+    let path = dir.join("router");
+    std::fs::write(&path, format!("#!/bin/sh\necho '{line}'\n")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    path.to_string_lossy().into_owned()
+}
+
 /// One run of Podium on the data in `dir`, with the project "webshop" open.
 async fn run(
     dir: &std::path::Path,
@@ -143,7 +163,14 @@ async fn run(
         ..SupervisorConfig::default()
     };
     let orch = Orchestrator::with_supervisor_config(supervisor)
-        .with_adapters(AdapterRegistry::new(vec![cli.clone()]));
+        .with_adapters(AdapterRegistry::new(vec![cli.clone()]))
+        .with_subagent_config(SubagentConfig {
+            max_running: 1,
+            report_grace: Duration::from_millis(20),
+            linger: SOON,
+            tick: Duration::from_millis(10),
+            ..SubagentConfig::default()
+        });
     orch.set_agent_settings_path(dir.join("agents.json"));
     orch.set_session_memory_path(dir.join("sessions.json"));
     orch.set_assistant_autonomy(AutonomyMode::Full)
@@ -151,10 +178,13 @@ async fn run(
         .unwrap();
     orch.set_jobs_path(dir.join("jobs.json"));
     orch.configure_assistant(AssistantConfig {
-        command: "false".to_string(),
+        // Everything that names no project is work for the Front office.
+        command: router(dir),
         cwd: Some(dir.to_path_buf()),
         data_dir: Some(dir.to_path_buf()),
     });
+    orch.set_assistant_workspace(dir.join("assistant-workspace"))
+        .unwrap();
     let orch = Arc::new(orch);
     let server = mcp::start(Arc::clone(&orch), dir.join("mcp"))
         .await
@@ -207,6 +237,26 @@ impl Rig {
             .await
             .unwrap();
         (job.id, self.running(job.id).await)
+    }
+
+    /// A job without a project, whose agent may have to wait in line.
+    async fn office_job(&self) -> (JobId, ProcessId) {
+        let job = self
+            .orch
+            .job_create("Look up the notes", None, JobOrigin::You, Vec::new())
+            .await
+            .unwrap();
+        let agent = |job: &Job| job.summary.agent.as_ref()?.process_id;
+        (job.id, self.until(job.id, "no agent", agent).await)
+    }
+
+    /// The job's agent has another process than `before`, or none.
+    async fn not_on(&self, id: JobId, before: ProcessId) -> Option<ProcessId> {
+        self.until(id, "the same process", |job| {
+            let process = job.summary.agent.as_ref()?.process_id;
+            (process != Some(before)).then_some(process)
+        })
+        .await
     }
 
     fn get(&self, id: JobId) -> Job {
@@ -852,6 +902,8 @@ async fn the_agent_of_a_finished_job_goes_when_nobody_needs_it() {
     rig.orch.job_seen(id).unwrap();
     stays("it is on screen").await;
     rig.says(process, "shell", None);
+    // A look at it may be under way.
+    sleep(SOON).await;
     rig.orch.set_viewing(None);
     stays("a command runs in the background").await;
     rig.orch.write_stdin(process, b"wip").await.unwrap();
@@ -875,5 +927,133 @@ async fn the_agent_of_a_finished_job_goes_when_nobody_needs_it() {
     let back = rig.running(id).await;
     let text = rig.screen(back, "alpha^M").await;
     assert!(text.contains(&format!("<--resume {process}>")), "{text:?}");
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
+async fn an_office_agent_ends_with_its_result_and_comes_back_for_a_message() {
+    let rig = Rig::new(config()).await;
+    let (id, first) = rig.office_job().await;
+    rig.running(id).await;
+    rig.calls(first, "job_done", json!({ "result": "Two notes." }))
+        .await;
+    // Its row goes by itself, and the job knows.
+    assert_eq!(rig.not_on(id, first).await, None);
+    let job = rig.get(id).summary;
+    assert_eq!((job.state, job.status_line.as_str()), (JobState::Ready, ""));
+
+    rig.orch.job_send(id, "alpha").await.unwrap();
+    let second = rig.running(id).await;
+    let text = rig.screen(second, "alpha^M").await;
+    assert!(text.contains(&format!("<--resume {first}>")), "{text:?}");
+    assert_eq!(count(&text, CUT_OFF), 0);
+
+    // One that waits on the old process is not lost with it.
+    rig.orch.write_stdin(second, b"draft").await.unwrap();
+    rig.orch.job_send(id, "beta").await.unwrap();
+    rig.calls(second, "job_done", json!({ "result": "Three." }))
+        .await;
+    rig.until(id, "the message brought nobody back", |job| {
+        let process = job.summary.agent.as_ref()?.process_id?;
+        (process != second).then_some(())
+    })
+    .await;
+    let third = rig.running(id).await;
+    let text = rig.screen(third, "beta^M").await;
+    assert_eq!((count(&text, "alpha"), count(&text, "beta")), (0, 1));
+    rig.state(id, JobState::Working).await;
+
+    // A crash.
+    rig.crash(third);
+    assert_ne!(rig.not_on(id, third).await, None);
+    let fourth = rig.running(id).await;
+    rig.screen(fourth, CUT_OFF).await;
+    rig.status_line(id, "Restarted after a crash").await;
+
+    // Nothing to go on with: a new one of the same kind, with the thread.
+    rig.calls(fourth, "job_done", json!({ "result": "Four notes." }))
+        .await;
+    rig.cli.stored.store(false, Ordering::SeqCst);
+    rig.orch.job_send(id, "gamma").await.unwrap();
+    let fifth = rig.running(id).await;
+    {
+        let launches = rig.cli.launches.lock().unwrap();
+        let last = launches.last().unwrap();
+        assert_eq!(
+            (last.process, last.kind),
+            (fifth, Some(SubagentKind::Lookup))
+        );
+        let prompt = last.prompt.as_deref().unwrap();
+        for said in ["Look up the notes", "alpha", "beta", "Four notes.", "gamma"] {
+            assert_eq!(count(prompt, said), 1, "{said}: {prompt}");
+        }
+    }
+    assert_eq!(rig.orch.list_subagents().len(), 1);
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
+async fn a_message_for_an_agent_in_line_waits_with_it() {
+    let rig = Rig::new(config()).await;
+    let (first, running) = rig.office_job().await;
+    rig.running(first).await;
+    let (second, queued) = rig.office_job().await;
+    assert!(rig
+        .get(second)
+        .summary
+        .status_line
+        .starts_with("Waiting in line"));
+    rig.orch.job_send(second, "alpha").await.unwrap();
+    let from = ThreadFrom::You;
+    let outcome = rig.orch.deliver(queued, from, "beta").await.unwrap();
+    assert_eq!(outcome, Delivery::Queued);
+
+    // The first one ends, and has to wait for the second when it is back.
+    rig.calls(running, "job_done", json!({ "result": "Done." }))
+        .await;
+    rig.orch.job_send(first, "gamma").await.unwrap();
+    let text = rig.screen(queued, "beta^M").await;
+    assert!(text.contains("alpha^Mbeta^M"), "{text:?}");
+    assert_eq!(rig.running(second).await, queued);
+    rig.calls(queued, "job_done", json!({ "result": "Done." }))
+        .await;
+    let back = rig.running(first).await;
+    let text = rig.screen(back, "gamma^M").await;
+    assert_eq!(count(&text, "gamma"), 1);
+    assert_eq!(rig.get(first).summary.status_line, "");
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "Claude Code's status is not read there")]
+async fn an_office_agent_at_a_prompt_is_the_job_s_to_say() {
+    let config = JobWatchConfig {
+        nudge_after: SOON,
+        ..config()
+    };
+    let rig = Rig::new(config).await;
+    assert!(rig.orch.assistant_enabled());
+    proactivity::spawn(
+        &rig.orch,
+        ProactivityConfig {
+            tick: Duration::from_millis(10),
+            ..ProactivityConfig::default()
+        },
+    );
+    let (id, process) = rig.office_job().await;
+    rig.running(id).await;
+    rig.says(process, "waiting", Some("permission prompt"));
+    let question = rig.question(id).await;
+    assert!(question.terminal);
+    assert_eq!(question.text, "Wants your permission to go on");
+    sleep(Duration::from_millis(100)).await;
+    assert!(rig.orch.assistant_responses().is_empty());
+    assert!(rig.orch.assistant_transcript().is_empty());
+
+    // It ends its turn like any other.
+    rig.says(process, "idle", None);
+    rig.screen(process, NUDGE).await;
     rig.stop().await;
 }

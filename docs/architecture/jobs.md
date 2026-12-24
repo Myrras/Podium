@@ -91,8 +91,8 @@ dispatcher's ([Dispatch](#dispatch)).
 
 ## Agent tools
 
-`mcp/job_tools.rs`, on the agents' route only (not the assistant's, lookup or
-external one). Podium's allow rules for a spawned Claude Code agent include all
+`mcp/job_tools.rs`, on the agents' route, and on the lookup one for a lookup on a
+job (not the assistant's or external one). Podium's allow rules for a spawned Claude Code agent include all
 three, so none asks for permission; with the user's own `--settings`, or on
 Auggie, the CLI's own rules decide.
 
@@ -113,7 +113,8 @@ call fails and points at `report_to_assistant`.
   the answer is not lost on it. Tests shorten the wait with
   `mcp::start_with_answer_wait`.
 - `report_to_assistant` from an agent on a job, about itself, is also that
-  job's result, whether or not the assistant is on. Sub-agents are on no job.
+  job's result, whether or not the assistant is on. For a sub-agent on a job see
+  [Office](#office).
 - The launch prompt (`JOBS_NOTE` in `agent/mod.rs`) tells a project agent about
   the tools.
 
@@ -253,6 +254,45 @@ an option.
 Inline images and texts are saved as `job-files/<job id>/<n>.<ext>` beside
 `jobs.json`, 0600, and removed when the job drops off the list.
 
+## Office
+
+A job without a project gets a sub-agent
+([Assistant sub-agents](assistant-subagents.md)): the same kinds, launch and
+shared cap of 4, but it works for its job and not for the chat.
+`orchestrator/office.rs` holds what is its own; `SubagentRecord.job` marks it.
+
+| | Sub-agent of the chat | On a job |
+| - | --------------------- | -------- |
+| Reports and asks with | `report_to_assistant`, `ask_assistant` | `job_update`, `job_ask`, `job_done`, unprompted. The other two are refused on the server and in `--disallowedTools` |
+| Its end, crash or stop | a message in the chat | nothing in the chat |
+| New conversation that stops the sub-agents | stopped | goes on |
+| CLI session | none | kept with the job, so it can come back |
+
+A `lookup` stays read-only in every other way: apart from the three job tools
+its route and its deny list are the same. The server decides by the caller's key
+on every call.
+
+- **Ending**: `job_done` stores the result and then ends the sub-agent the way
+  its report does: the slot is free at once, the next in line starts, the
+  session stops after the 5 s grace. A follow-up in that grace brings the agent
+  back instead of being typed into a session that is about to go.
+- **Waiting in line**: `WAITING_IN_LINE` as the job's status line, until the
+  agent starts or is cancelled (`Hub::left_line`). It only clears that text,
+  never what the agent wrote.
+- **Coming back**: `resume_office_agent(&job)` starts the agent on its session
+  again with the same rights, name and colour, in line for a slot like any
+  other, and returns its process, a new one, which the job then names. It
+  tells the agent nothing. An agent that is still there is returned as it is;
+  one that is stopping is waited for, so two never run on one session. Its old
+  row goes, so the job has one. Only the kind is stored for this
+  (`DispatchNotes.office`); the rights follow from it.
+- `CoreError::SessionNotFound` when there is nothing to come back to: no
+  session, no transcript of it, or its last resume crashed. `jobs.json` can be
+  edited and the id lands on a shell line, so it must also look like one.
+
+`live_office` tries it on a real Claude Code session, run by hand:
+`cargo test -p podium-core --lib live_office -- --ignored --nocapture`.
+
 ## Seams
 
 Each is a file of its own, so the task that fills it in owns the whole file:
@@ -276,5 +316,5 @@ Which helpers the tasks still to come use, all in `orchestrator/jobs.rs`:
 | Slack/Teams intake | `job_create` with a `colleague` origin, `job_colleague_reply` for what they write after |
 
 A tool added to `mcp/job_tools.rs` belongs in `JOB_TOOLS`, which the
-constructors use to hide it from the assistant's and external routes; the lookup
-route's allow-list leaves it out by itself.
+constructors use to hide it from the assistant's and external routes; a lookup on
+a job gets it too.

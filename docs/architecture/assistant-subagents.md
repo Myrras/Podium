@@ -4,6 +4,11 @@ Sub-agents (`subagent.rs`, `Orchestrator::spawn_subagent`) are work the
 assistant hands off so its turn ends at once. Each is an ordinary interactive
 PTY Claude Code agent process in the assistant's own scope.
 
+The agent of a job without a project is one too, started by the dispatcher. It
+shares the kinds, the launch, the cap and the line below, but answers to its job
+instead of the chat (`SubagentRecord.job`): what differs is in
+[Jobs → Office](jobs.md#office).
+
 ## Scope
 
 The scope (`AssistantScope`, `Orchestrator::set_assistant_workspace`, called
@@ -33,7 +38,7 @@ no settings-based approval of a project `.mcp.json`.
 | `full` | The normal permission prompts | The agents' route | `--disallowedTools SendMessage,Agent,Task,AskUserQuestion` |
 
 For `lookup`, the `mcp__podium__<tool>` list is generated from the router
-(`PodiumTools::all_tool_names` minus `unprompted_podium_tools`). It is a second
+(`PodiumTools::all_tool_names` minus `unprompted_podium_tools(on_job)`). It is a second
 layer under the route, so a tool added later is refused until classified
 read-only. Its `--settings` also deny `Read(//{app_data_dir}/mcp/**)` (the
 CLI's absolute-path rule spelling, `agent::absolute_path_rule`; Read rules
@@ -49,9 +54,9 @@ watches, so questions go through `ask_assistant` (see
 
 Both kinds' `--settings` allow `ask_assistant` and `report_to_assistant`
 unprompted. A sub-agent never gets the go-ahead push rules or
-`crossSessionInbound`. It has its own identity prompt and no session
-(`AgentSession`): never restarted, never remembered by session memory. The
-prompt says:
+`crossSessionInbound`. It has its own identity prompt and, unless it is on a
+job, no session (`AgentSession`): never restarted, never remembered by session
+memory. The prompt says:
 
 - No project.
 - Do the task, then call `report_to_assistant` with two lines and whether
@@ -70,7 +75,7 @@ prompt says:
 
 ## Model and lean start
 
-`launch_args(kind, lean, args, user_default_args)`. Without a `--model` in the
+`launch_args(kind, lean, on_job, args, user_default_args)`. Without a `--model` in the
 line so far (the spawn's `args`, or the user's default args when it has none)
 the user's default-args `--model` is carried over (a spawn's `args` replace
 them), else the kind's `SubagentKind::default_model`: `haiku` for a lookup,
@@ -183,7 +188,7 @@ conversation instead of reporting it undelivered (when the sub-agents were
 kept).
 
 `assistant_new_conversation { stopSubagents }`: with stop,
-`stop_all_subagents` first marks each ended `stopped` under the lock (so a
+`stop_all_subagents` (which leaves those on a job alone) first marks each ended `stopped` under the lock (so a
 racing report finds it ended and nudges nothing), then signals the processes.
 It runs once more after the old session is gone, for a spawn that raced the
 reset. The `setup` call passes `false` (nothing runs yet).

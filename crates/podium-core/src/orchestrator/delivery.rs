@@ -592,6 +592,10 @@ impl Orchestrator {
     async fn wake(&self, id: ProcessId) -> CoreResult<bool> {
         let status = {
             let inner = self.inner.lock().expect(LOCK_POISONED);
+            // One that waits in line starts by itself.
+            if super::subagent_unstarted(&inner, id) {
+                return Ok(false);
+            }
             let p = inner.processes.get(&id).ok_or(CoreError::ProcessNotFound)?;
             if !matches!(p.spec.kind, ProcessKind::Agent { .. }) {
                 return Err(CoreError::InvalidInput(

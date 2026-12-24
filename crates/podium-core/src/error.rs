@@ -69,6 +69,9 @@ pub enum CoreError {
     #[error("job not found")]
     JobNotFound,
 
+    #[error("the agent has no stored session to resume")]
+    SessionNotFound,
+
     #[error("agent limit reached: a project can run at most 8 agents at once")]
     AgentLimitReached,
 

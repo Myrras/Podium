@@ -25,7 +25,7 @@ use crate::boards::{BoardStore, CachedBoard};
 use crate::config::AgentsConfig;
 use crate::error::{CoreError, CoreResult};
 use crate::events::{EventBus, PodiumEvent};
-use crate::ids::{CommentId, LinkId, TodoId};
+use crate::ids::{CommentId, JobId, LinkId, TodoId};
 use crate::ids::{PendingId, ProcessId, ProjectId, ProposalId, ResponseId, ScratchpadId};
 use crate::jobs::{JobAgent, JobState, JobStore};
 use crate::platform::WslBackend;
@@ -371,6 +371,7 @@ pub struct Orchestrator {
     /// The last Git board per project and scope (survives restarts).
     boards: BoardStore,
     /// Every request with its thread ([`crate::jobs`]).
+    /// Shared with the sub-agent machinery's own tasks (see [`Hub`]).
     jobs: Arc<JobStore>,
     /// Calls holding on for the answer to a job's question.
     answer_waiters: jobs::AnswerWaiters,
@@ -857,6 +858,20 @@ impl Orchestrator {
         if let Some(args) = &args {
             crate::subagent::validate_args(args)?;
         }
+        self.start_subagent(kind, task, name, args, lean, None)
+            .await
+    }
+
+    /// Start a sub-agent, for the chat or on a job.
+    async fn start_subagent(
+        &self,
+        kind: SubagentKind,
+        task: &str,
+        name: Option<String>,
+        args: Option<Vec<String>>,
+        lean: bool,
+        job: Option<office::OnJob>,
+    ) -> CoreResult<SubagentSpawned> {
         let scope = {
             let inner = self.inner.lock().expect(LOCK_POISONED);
             inner.assistant_scope.as_ref().map(|s| s.id)
@@ -876,6 +891,10 @@ impl Orchestrator {
             ));
         }
         self.ensure_subagent_driver();
+        let (job, resume_session_id, color) = match job {
+            Some(on) => (Some(on.job), on.session, on.color),
+            None => (None, None, None),
+        };
         let spawned = self
             .spawn_agent_core(AgentSpawn {
                 project_id: scope,
@@ -887,11 +906,12 @@ impl Orchestrator {
                 worktree: false,
                 worktree_name: None,
                 args_override: args,
-                resume_session_id: None,
+                resume_session_id,
                 suggest_worktree: false,
                 subagent: Some(kind),
                 subagent_lean: lean,
-                color: None,
+                job,
+                color,
             })
             .await?;
         Ok(SubagentSpawned {
@@ -982,7 +1002,11 @@ impl Orchestrator {
             }
         };
         match cancelled {
-            Some(text) => self.hub().nudge(text).await,
+            Some(text) => {
+                let hub = self.hub();
+                hub.left_line(id);
+                hub.nudge(id, text).await
+            }
             None => match request_stop(&self.inner, &self.events, id) {
                 Ok(()) | Err(CoreError::ProcessNotRunning) => {}
                 Err(e) => return Err(e),
@@ -1055,7 +1079,7 @@ impl Orchestrator {
         let hub = self.hub();
         hub.stop_after(id, self.subagent_config.report_grace);
         hub.fill_slots().await;
-        hub.nudge(text).await;
+        hub.nudge(id, text).await;
         Ok(())
     }
 
@@ -1085,7 +1109,7 @@ impl Orchestrator {
                 question,
             )
         };
-        self.hub().nudge(text).await;
+        self.hub().nudge(id, text).await;
         Ok(())
     }
 
@@ -1134,7 +1158,8 @@ impl Orchestrator {
     }
 
     /// Stop every sub-agent and cancel the queued ones, telling no one —
-    /// what a new conversation that drops them does. Each one still going
+    /// what a new conversation that drops them does. Those on a job go on:
+    /// they are not the conversation's. Each one still going
     /// ends `stopped` right here, under the lock, before its process is even
     /// signalled: a report racing the stop then finds it ended and changes
     /// nothing, so no result is nudged into the conversation being cleared.
@@ -1144,6 +1169,9 @@ impl Orchestrator {
             let inner = &mut *guard;
             let mut live = Vec::new();
             for id in inner.subagents.ids() {
+                if inner.subagents.get(&id).is_some_and(|r| r.job.is_some()) {
+                    continue;
+                }
                 let unstarted = subagent_unstarted(inner, id);
                 inner.subagents.finish(
                     &id,
@@ -1174,6 +1202,7 @@ impl Orchestrator {
             supervisor: self.supervisor,
             assistant: Arc::clone(&self.assistant),
             mcp: Arc::clone(&self.mcp),
+            jobs: Arc::clone(&self.jobs),
             config: self.subagent_config.clone(),
         }
     }
@@ -2040,6 +2069,7 @@ impl Orchestrator {
                 suggest_worktree: !made,
                 subagent: None,
                 subagent_lean: false,
+                job: None,
                 color: job
                     .as_ref()
                     .and_then(|j| j.agent.as_ref())
@@ -3024,6 +3054,7 @@ impl Orchestrator {
             suggest_worktree: true,
             subagent: None,
             subagent_lean: false,
+            job: None,
             color: None,
         })
         .await
@@ -3051,6 +3082,7 @@ impl Orchestrator {
             suggest_worktree,
             subagent,
             subagent_lean,
+            job,
             color,
         } = req;
         let (root, wsl, agents, existing_names, session_color) = {
@@ -3201,8 +3233,13 @@ impl Orchestrator {
         // them.
         if let Some(kind) = subagent {
             let user_defaults = ov.map(|o| o.default_args.as_slice()).unwrap_or(&[]);
-            let extra =
-                crate::subagent::launch_args(kind, subagent_lean, &merged_args, user_defaults);
+            let extra = crate::subagent::launch_args(
+                kind,
+                subagent_lean,
+                job.is_some(),
+                &merged_args,
+                user_defaults,
+            );
             merged_args.extend(extra);
         }
         let command_override = ov.and_then(|o| o.command.as_deref());
@@ -3228,38 +3265,46 @@ impl Orchestrator {
             suggest_worktree: global.suggest_worktree && suggest_worktree && !worktree,
             subagent,
             subagent_lean,
+            subagent_on_job: job.is_some(),
             caller_key: Some(&caller_key),
         })?;
         // A sub-agent is never restarted (Podium refuses it) nor remembered,
-        // so it carries no session to resume.
-        let mut session =
-            plan.restart
-                .filter(|_| subagent.is_none())
-                .map(|commands| AgentSession {
-                    commands,
-                    adapter: Arc::clone(&adapter),
-                    id: process_id.to_string(),
-                    resumed: false,
-                    resume_failed: false,
-                });
+        // so it carries no session to resume, unless it is on a job
+        // ([`Self::resume_office_agent`]).
+        let mut session = plan
+            .restart
+            .filter(|_| subagent.is_none() || job.is_some())
+            .map(|commands| AgentSession {
+                commands,
+                adapter: Arc::clone(&adapter),
+                id: process_id.to_string(),
+                resumed: false,
+                resume_failed: false,
+            });
         // A restore starts on the remembered session, spelled exactly as a
         // restart that found it stored. Without session flags (the user's own
         // args pick the session now) there is nothing to resume it with.
+        let mut command = plan.command;
         let relaunch = match (resume_session_id, session.as_mut()) {
             (Some(id), Some(session)) => {
                 session.id = id;
-                Some(restart_launch(session, true))
+                let relaunch = restart_launch(session, true);
+                if subagent.is_some() {
+                    // It may have to wait for a slot, and `Hub::fill_slots`
+                    // then starts what its spec says.
+                    command = relaunch.command;
+                    session.resumed = true;
+                    None
+                } else {
+                    Some(relaunch)
+                }
             }
-            (Some(_), None) => {
-                return Err(CoreError::InvalidInput(
-                    "this agent's launch cannot resume a session".to_string(),
-                ))
-            }
+            (Some(_), None) => return Err(CoreError::SessionNotFound),
             (None, _) => None,
         };
         let spec = ProcessSpec {
             name,
-            command: plan.command,
+            command,
             cwd: root.clone(),
             env: plan.env,
             kind: ProcessKind::Agent {
@@ -3277,6 +3322,12 @@ impl Orchestrator {
                 // Refused here as well as in `do_start`, so a quit leaves no
                 // never-started row behind.
                 Some(CoreError::ShuttingDown)
+            } else if job.is_some_and(|job| {
+                let on_job = inner.subagents.on_job(job);
+                on_job.is_some_and(|(_, r)| !r.phase.is_ended())
+            }) {
+                // Never two agents on one job, so on one session.
+                Some(CoreError::ProcessAlreadyRunning)
             } else if subagent.is_some() {
                 inner
                     .assistant_scope
@@ -3313,6 +3364,7 @@ impl Orchestrator {
                 );
                 if let Some(record) = inner.subagents.get_mut(&process_id) {
                     record.caller_key = Some(caller_key);
+                    record.job = job;
                 }
                 publish_subagents(inner, &self.events);
                 phase
@@ -4045,6 +4097,8 @@ impl Orchestrator {
                     Instant::now(),
                 );
                 publish_subagents(inner, &self.events);
+                drop(guard);
+                self.hub().left_line(id);
                 return Ok(());
             }
         }
@@ -4350,7 +4404,9 @@ struct AgentSpawn {
     /// A sub-agent started lean ([`crate::subagent::launch_args`]); ignored
     /// for a project agent.
     subagent_lean: bool,
-    /// The colour a job's agent had before; `None` picks one.
+    /// The job a sub-agent works on, if any.
+    job: Option<JobId>,
+    /// Its colour; picked when `None`.
     color: Option<String>,
 }
 
@@ -4483,6 +4539,7 @@ struct Hub {
     supervisor: SupervisorConfig,
     assistant: Arc<AssistantManager>,
     mcp: Arc<Mutex<Option<McpConnectInfo>>>,
+    jobs: Arc<JobStore>,
     config: SubagentConfig,
 }
 
@@ -4494,6 +4551,7 @@ struct WeakHub {
     supervisor: SupervisorConfig,
     assistant: Weak<AssistantManager>,
     mcp: Weak<Mutex<Option<McpConnectInfo>>>,
+    jobs: Weak<JobStore>,
     config: SubagentConfig,
 }
 
@@ -4505,6 +4563,7 @@ impl WeakHub {
             supervisor: self.supervisor,
             assistant: self.assistant.upgrade()?,
             mcp: self.mcp.upgrade()?,
+            jobs: self.jobs.upgrade()?,
             config: self.config.clone(),
         })
     }
@@ -4518,6 +4577,7 @@ impl Hub {
             supervisor: self.supervisor,
             assistant: Arc::downgrade(&self.assistant),
             mcp: Arc::downgrade(&self.mcp),
+            jobs: Arc::downgrade(&self.jobs),
             config: self.config.clone(),
         }
     }
@@ -4526,9 +4586,15 @@ impl Hub {
     /// proactivity switch: the result is what the
     /// user asked the assistant for. Nothing is said once the app quits —
     /// a nudge would only start a fresh assistant session on the way out.
-    async fn nudge(&self, text: String) {
-        if self.inner.lock().expect(LOCK_POISONED).shutting_down {
-            return;
+    /// Nor about one on a job: that has its thread. One that is gone by now
+    /// was on a job too, since any other keeps its row for a while.
+    async fn nudge(&self, id: ProcessId, text: String) {
+        {
+            let inner = self.inner.lock().expect(LOCK_POISONED);
+            let record = inner.subagents.get(&id);
+            if inner.shutting_down || record.is_none_or(|r| r.job.is_some()) {
+                return;
+            }
         }
         let mcp = self.mcp.lock().expect(LOCK_POISONED).clone();
         // Lasting: a reset that keeps the sub-agents running still owes the
@@ -4616,10 +4682,11 @@ impl Hub {
                     Ok(()) => self.watch_trust_prompt(id),
                     Err(e) => {
                         if let Some(text) = self.fail(id, format!("it could not start: {e}")) {
-                            self.nudge(text).await;
+                            self.nudge(id, text).await;
                         }
                     }
                 }
+                self.left_line(id);
             }
         }
     }
@@ -4724,7 +4791,7 @@ impl Hub {
         // The next one first: the nudge may have to start the assistant.
         self.fill_slots().await;
         if let Some(text) = text {
-            self.nudge(text).await;
+            self.nudge(id, text).await;
         }
     }
 
@@ -4770,6 +4837,7 @@ impl Hub {
                 inner.subagents.remove(&id);
                 if let Some(mut p) = inner.processes.remove(&id) {
                     p.restart.cancel();
+                    self.jobs.agent_removed(id, &p.job_agent(None));
                     removed.push((p.project_id, id));
                 }
             }
@@ -8635,7 +8703,7 @@ mod tests {
             launch
                 .args
                 .iter()
-                .any(|a| *a == crate::subagent::lookup_disallowed_tools().join(",")),
+                .any(|a| *a == crate::subagent::lookup_disallowed_tools(false).join(",")),
             "{launch:?}"
         );
 

@@ -198,6 +198,9 @@ pub(crate) struct DispatchNotes {
     pub allowed: bool,
     /// What Podium's own last question was about.
     pub asked: Option<Asked>,
+    /// The kind of agent a job without a project got, so it comes back with
+    /// the same rights.
+    pub office: Option<SubagentKind>,
     /// The entries the agent still has to get.
     pub unheard: Vec<Uuid>,
     /// What the agent has to come back with.
