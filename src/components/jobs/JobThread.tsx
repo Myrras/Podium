@@ -70,6 +70,8 @@ interface Props {
   defaultTab?: JobTab;
   /** The host shows this agent's terminal elsewhere; this moves it here. */
   onShowHere?: () => void;
+  /** Open another job in this place. */
+  onOpenJob?: (id: string) => void;
 }
 
 export function JobThread(props: Props) {
@@ -77,8 +79,15 @@ export function JobThread(props: Props) {
   return <Thread key={props.id} {...props} />;
 }
 
-function Thread({ id, onClose, defaultTab = "thread", onShowHere }: Props) {
+function Thread({
+  id,
+  onClose,
+  defaultTab = "thread",
+  onShowHere,
+  onOpenJob,
+}: Props) {
   const job = useJobStore((s) => s.jobs[id]);
+  const jobs = useJobStore((s) => s.jobs);
   const thread = useJobStore((s) => s.threads[id]);
   const loadThread = useJobStore((s) => s.loadThread);
   const seen = useJobStore((s) => s.seen);
@@ -164,6 +173,19 @@ function Thread({ id, onClose, defaultTab = "thread", onShowHere }: Props) {
                 : "You asked"}
             </span>
           </div>
+          {job.linked.map(
+            (other) =>
+              jobs[other] && (
+                <button
+                  key={other}
+                  type="button"
+                  className={`${styles.linked} ghost`}
+                  onClick={() => onOpenJob?.(other)}
+                >
+                  Works in the same files as {jobs[other].title}
+                </button>
+              ),
+          )}
         </div>
         {onClose && <Close onClose={onClose} />}
       </header>

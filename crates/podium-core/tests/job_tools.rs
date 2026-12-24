@@ -19,7 +19,13 @@ use tokio::net::TcpStream;
 use tokio::time::{sleep, timeout};
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(30);
-const JOB_TOOLS: [&str; 3] = ["job_update", "job_ask", "job_done"];
+const JOB_TOOLS: [&str; 5] = [
+    "job_update",
+    "job_ask",
+    "job_done",
+    "job_list",
+    "job_handover",
+];
 
 /// Sleeps, and keeps each launch's caller key: what a real adapter writes into
 /// that session's MCP config.
@@ -130,10 +136,14 @@ impl Rig {
     }
 
     async fn agent_on(&self, origin: JobOrigin) -> Agent {
+        self.agent_at("Fix the login redirect", None, origin).await
+    }
+
+    async fn agent_at(&self, title: &str, project: Option<ProjectId>, origin: JobOrigin) -> Agent {
         let (process, key) = self.spawn().await;
         let job = self
             .orch
-            .job_create("Fix the login redirect", None, origin, Vec::new())
+            .job_create(title, project, origin, Vec::new())
             .await
             .unwrap()
             .id;
@@ -264,8 +274,8 @@ impl Session {
         }
     }
 
-    async fn tools(&self) -> Vec<String> {
-        self.rpc(None, "tools/list", json!({})).await["result"]["tools"]
+    async fn tools(&self, key: Option<&str>) -> Vec<String> {
+        self.rpc(key, "tools/list", json!({})).await["result"]["tools"]
             .as_array()
             .expect("tools array")
             .iter()
@@ -531,6 +541,189 @@ async fn a_sub_agents_key_still_names_that_sub_agent_only() {
     rig.orch.shutdown().await;
 }
 
+fn alice() -> JobOrigin {
+    JobOrigin::Colleague {
+        name: "Alice".to_string(),
+        source: "Slack".to_string(),
+        conversation: "C-fictitious".to_string(),
+        thread: "1".to_string(),
+        trusted: true,
+    }
+}
+
+#[cfg_attr(windows, ignore = "the fake agent runs `sleep`")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_sees_the_other_jobs_in_its_project_and_leaves_a_note() {
+    let rig = Rig::new(TEST_TIMEOUT).await;
+    let here = Some(rig.project);
+    let a = rig.agent_at("Fix the cart", here, JobOrigin::You).await;
+    let b = rig.agent_at("Round the prices", here, JobOrigin::You).await;
+    let theirs = rig.agent_at("Alice's own words", here, alice()).await;
+    let elsewhere = rig.agent().await;
+    let session = rig.session().await;
+    let key = Some(a.key.as_str());
+    session
+        .call(
+            Some(&b.key),
+            "job_update",
+            json!({ "status": "Reading the prices" }),
+        )
+        .await
+        .unwrap();
+
+    let text = session.call(key, "job_list", json!({})).await.unwrap();
+    assert!(!text.contains("own words"), "{text}");
+    let listed: Vec<Value> = serde_json::from_str(&text).unwrap();
+    let ids: Vec<&str> = listed.iter().filter_map(|j| j["id"].as_str()).collect();
+    assert_eq!(ids, [b.job.to_string(), theirs.job.to_string()]);
+    assert_eq!(
+        listed[0],
+        json!({
+            "id": b.job.to_string(),
+            "title": "Round the prices",
+            "state": "working",
+            "status": "Reading the prices",
+            "changedFiles": null,
+        })
+    );
+    assert_eq!(listed[1]["title"], "A colleague's request");
+
+    let note = |to: JobId, note: &str| json!({ "to": to.to_string(), "note": note });
+    session
+        .call(
+            key,
+            "job_handover",
+            note(b.job, "The cart rounds\nitself now."),
+        )
+        .await
+        .unwrap();
+    let last = rig.job(b.job).thread.pop().unwrap();
+    assert_eq!(last.from, ThreadFrom::Podium);
+    assert_eq!(
+        last.text,
+        "A note from the agent on \"Fix the cart\":\n\n> The cart rounds\n> itself now."
+    );
+    assert_eq!(rig.job(b.job).summary.state, JobState::Working);
+
+    // Not to itself, another project, nothing, or one that has finished.
+    rig.orch.job_send(theirs.job, "Go on").await.unwrap();
+    session
+        .call(Some(&theirs.key), "job_done", json!({ "result": "Done" }))
+        .await
+        .unwrap();
+    let long = "x".repeat(2001);
+    for refused in [
+        note(a.job, "Me"),
+        note(elsewhere.job, "You"),
+        note(JobId::new(), "Nobody"),
+        json!({ "to": "not-an-id", "note": "Nobody" }),
+        note(b.job, " "),
+        note(b.job, &long),
+        note(theirs.job, "Too late"),
+    ] {
+        session
+            .call(key, "job_handover", refused)
+            .await
+            .unwrap_err();
+    }
+    // Refused ones do not count: four are left.
+    for _ in 0..4 {
+        session
+            .call(key, "job_handover", note(b.job, "Again"))
+            .await
+            .unwrap();
+    }
+    let error = session
+        .call(key, "job_handover", note(b.job, "And again"))
+        .await
+        .unwrap_err();
+    assert!(error.contains("5 notes"), "{error}");
+    session
+        .call(Some(&b.key), "job_handover", note(a.job, "Thanks"))
+        .await
+        .unwrap();
+    rig.orch.shutdown().await;
+}
+
+#[cfg_attr(windows, ignore = "the fake agent runs `sleep`")]
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_agent_on_the_users_own_project_job_reaches_other_jobs() {
+    let rig = Rig::new(TEST_TIMEOUT).await;
+    let here = Some(rig.project);
+    let own = rig.agent_at("Fix the cart", here, JobOrigin::You).await;
+    let theirs = rig.agent_at("Round the prices", here, alice()).await;
+    let no_project = rig.agent().await;
+    let (_, jobless) = rig.spawn().await;
+    let before = rig.job(own.job);
+    let session = rig.session().await;
+    let has = |tools: &[String]| tools.iter().any(|t| t == "job_list" || t == "job_handover");
+
+    assert!(has(&session.tools(Some(&own.key)).await));
+    // It may only just have started: its job knows it a moment later.
+    assert!(has(&session.tools(Some(&jobless)).await));
+    for agent in [&theirs, &no_project] {
+        let tools = session.tools(Some(&agent.key)).await;
+        assert!(!has(&tools), "{tools:?}");
+        assert!(tools.iter().any(|t| t == "job_done"), "{tools:?}");
+    }
+    for path in ["/mcp", LOOKUP_PATH, ASSISTANT_PATH] {
+        let session = Session::open(&rig.server, path, rig.server.token()).await;
+        for key in [&theirs.key, &no_project.key, &jobless] {
+            let note = json!({ "to": own.job.to_string(), "note": "Hello" });
+            session
+                .call(Some(key), "job_list", json!({}))
+                .await
+                .unwrap_err();
+            session
+                .call(Some(key), "job_handover", note)
+                .await
+                .unwrap_err();
+        }
+    }
+    assert_eq!(rig.job(own.job), before);
+    rig.orch.shutdown().await;
+}
+
+#[cfg_attr(windows, ignore = "the fake agent runs `sleep`")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_makes_a_worktree_works_there() {
+    let rig = Rig::new(TEST_TIMEOUT).await;
+    let root = rig.dir.path().join("webshop");
+    for args in [
+        &["init", "-b", "main"][..],
+        &["config", "user.name", "Test"],
+        &["config", "user.email", "test@example.com"],
+        &["commit", "--allow-empty", "-m", "initial"],
+    ] {
+        let done = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
+    }
+    let here = Some(rig.project);
+    let a = rig.agent_at("Fix the cart", here, JobOrigin::You).await;
+    let b = rig.agent_at("Round the prices", here, JobOrigin::You).await;
+    let session = rig.session().await;
+    let files = || async {
+        let list = session.call(Some(&a.key), "job_list", json!({})).await;
+        serde_json::from_str::<Value>(&list.unwrap()).unwrap()[0]["changedFiles"].clone()
+    };
+    assert_eq!(files().await, Value::Null, "both in the project root");
+
+    let args = json!({ "project_id": rig.project.to_string(), "name": "prices" });
+    session
+        .call(Some(&b.key), "create_worktree", args)
+        .await
+        .unwrap();
+    assert_eq!(files().await, json!([]));
+    std::fs::write(root.join(".podium/worktrees/prices/prices.txt"), "1\n").unwrap();
+    assert_eq!(files().await, json!(["prices.txt"]));
+    rig.orch.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_agents_route_lists_the_job_tools() {
     let rig = Rig::new(TEST_TIMEOUT).await;
@@ -547,11 +740,11 @@ async fn only_the_agents_route_lists_the_job_tools() {
         (EXTERNAL_PATH, &external, false),
     ] {
         let session = Session::open(&rig.server, path, token).await;
-        let tools = session.tools().await;
+        let tools = session.tools(None).await;
         for tool in JOB_TOOLS {
             assert_eq!(tools.iter().any(|t| t == tool), listed, "{tool} on {path}");
             if !listed {
-                let args = json!({ "status": "s", "question": "q", "result": "r" });
+                let args = json!({ "status": "s", "question": "q", "result": "r", "to": "t", "note": "n" });
                 session.call(None, tool, args).await.unwrap_err();
             }
         }

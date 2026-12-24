@@ -248,6 +248,8 @@ pub fn run() {
             // as above for spawning it from inside the runtime.
             let orchestrator = Arc::clone(&state.orchestrator);
             tauri::async_runtime::spawn(async move {
+                // Tells agents on jobs that they work in the same files.
+                orchestrator.watch_overlaps();
                 podium_core::agent::cleanup::spawn(
                     &orchestrator,
                     podium_core::AgentCleanupConfig::default(),

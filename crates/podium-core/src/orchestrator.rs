@@ -50,6 +50,7 @@ mod intake;
 mod jobs;
 mod lifecycle;
 mod office;
+mod overlap;
 
 pub use delivery::Delivery;
 pub use lifecycle::JobWatchConfig;
@@ -408,6 +409,8 @@ pub struct Orchestrator {
     /// When each process's reported state last changed, as of the latest
     /// [`Self::output_activity`] poll.
     reported_seen: Mutex<activity::Seen>,
+    /// What agents on jobs in one project said and did ([`overlap`]).
+    neighbours: Mutex<overlap::Neighbours>,
 }
 
 impl Default for Orchestrator {
@@ -445,6 +448,7 @@ impl Orchestrator {
             subagent_config: SubagentConfig::default(),
             subagent_driver: AtomicBool::new(false),
             reported_seen: Mutex::default(),
+            neighbours: Mutex::default(),
         }
     }
 

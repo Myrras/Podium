@@ -18,7 +18,9 @@
 //! --porcelain` is the source of truth); `create`/`remove` do emit
 //! `WorktreesChanged` via the orchestrator.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 
@@ -89,6 +91,138 @@ pub fn current_branch(wsl: Option<&WslBackend>, cwd: &Path) -> Option<String> {
         return None;
     }
     Some(branch)
+}
+
+/// The checkout a folder is in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Checkout {
+    pub top: PathBuf,
+    /// The repository's own directory, the same for all its worktrees.
+    pub repo: PathBuf,
+    /// A worktree made next to the main checkout.
+    pub linked: bool,
+}
+
+/// The checkout `folder` is in, `None` outside a git repository.
+pub(crate) fn checkout(wsl: Option<&WslBackend>, folder: &Path) -> Option<Checkout> {
+    let out = git(
+        wsl,
+        folder,
+        &[
+            "rev-parse",
+            "--show-toplevel",
+            "--git-common-dir",
+            "--git-dir",
+        ],
+    )?;
+    // The last two may be relative to `folder`.
+    let mut paths = out.lines().map(|line| {
+        let path = folder.join(crate::platform::from_backend_path_in(wsl, line));
+        dunce::canonicalize(&path).unwrap_or(path)
+    });
+    let (top, repo, own) = (paths.next()?, paths.next()?, paths.next()?);
+    Some(Checkout {
+        top,
+        linked: own != repo,
+        repo,
+    })
+}
+
+/// The files changed in `checkout` since `since`, by their path inside the
+/// repository; a rename counts as both names. What is not committed, and in a
+/// linked worktree also the commits only its own branch has: the main
+/// checkout's branch gets the user's and everyone else's. Read-only: takes no
+/// lock on the index. `None` when git fails.
+pub(crate) fn changed_files(
+    wsl: Option<&WslBackend>,
+    checkout: &Checkout,
+    since: SystemTime,
+) -> Option<BTreeSet<String>> {
+    let top = checkout.top.as_path();
+    let status = git(
+        wsl,
+        top,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+        ],
+    )?;
+    let mut files: BTreeSet<String> = status
+        .split('\0')
+        .filter_map(|entry| entry.get(3..))
+        // A repository inside this one.
+        .filter(|path| !path.is_empty() && !path.ends_with('/'))
+        // Left there before: the user's, or an earlier agent's.
+        .filter(|path| touched_since(&top.join(path), since))
+        .map(str::to_string)
+        .collect();
+    if checkout.linked {
+        let since = format!(
+            "--since={}",
+            chrono::DateTime::<chrono::Utc>::from(since).to_rfc3339()
+        );
+        let mut args = vec![
+            "log",
+            "-z",
+            "--format=",
+            "--name-only",
+            "--no-renames",
+            "--no-relative",
+            "--no-merges",
+            &since,
+            "HEAD",
+            "--not",
+        ];
+        let own = current_branch(wsl, top).map(|branch| {
+            (
+                format!("--exclude={branch}"),
+                format!("--exclude=*/{branch}"),
+            )
+        });
+        if let Some((local, _)) = &own {
+            args.push(local);
+        }
+        args.push("--branches");
+        if let Some((_, pushed)) = &own {
+            args.push(pushed);
+        }
+        args.push("--remotes");
+        let committed = git(wsl, top, &args)?;
+        files.extend(
+            committed
+                .split('\0')
+                .map(|path| path.trim_matches('\n'))
+                .filter(|path| !path.is_empty())
+                .map(str::to_string),
+        );
+    }
+    Some(files)
+}
+
+/// Whether the file at `path` changed after `since`; for one that is gone,
+/// whether its folder did.
+fn touched_since(path: &Path, since: SystemTime) -> bool {
+    // A file's time can lag a little behind the clock.
+    let since = since - Duration::from_secs(1);
+    let Some(meta) = path
+        .ancestors()
+        .find_map(|at| std::fs::symlink_metadata(at).ok())
+    else {
+        return false;
+    };
+    // A rename keeps the time of the contents, not that of the inode.
+    #[cfg(unix)]
+    let renamed = {
+        let secs = std::os::unix::fs::MetadataExt::ctime(&meta);
+        u64::try_from(secs).is_ok_and(|s| SystemTime::UNIX_EPOCH + Duration::from_secs(s) >= since)
+    };
+    #[cfg(not(unix))]
+    let renamed = false;
+    renamed || meta.modified().is_ok_and(|at| at >= since)
 }
 
 /// `root` must be (inside) a git repository; also covers "git not
@@ -541,6 +675,18 @@ mod tests {
         // A non-git dir has no branch.
         let plain = tempfile::tempdir().unwrap();
         assert_eq!(current_branch(None, plain.path()), None);
+    }
+
+    #[test]
+    fn a_change_from_before_is_not_reported() {
+        let repo = init_repo();
+        let here = checkout(None, repo.path()).unwrap();
+        std::fs::write(repo.path().join("README.md"), "draft\n").unwrap();
+        std::fs::write(repo.path().join("new.txt"), "draft\n").unwrap();
+        let changed = |since| changed_files(None, &here, since).unwrap();
+        let now = SystemTime::now();
+        assert_eq!(changed(now).len(), 2);
+        assert!(changed(now + Duration::from_secs(60)).is_empty());
     }
 
     #[test]

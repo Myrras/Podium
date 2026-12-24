@@ -1,6 +1,7 @@
-//! The 43 MCP tools Podium exposes — all thin calls into [`Orchestrator`],
+//! The 45 MCP tools Podium exposes — all thin calls into [`Orchestrator`],
 //! returning JSON (or plain text for output tails). The job tools are in
-//! [`super::job_tools`]. Agents get 36 of them:
+//! [`super::job_tools`]. Agents get 38 of them, or 36 on a
+//! colleague's job or one without a project:
 //! `add_response`, `update_assistant_memory` and the sub-agent tools are the
 //! assistant's, and `message_assistant` and `read_assistant` are only on the
 //! external apps' route ([`crate::mcp::EXTERNAL_PATH`], 35, without the job tools). A lookup
@@ -28,7 +29,7 @@ use rmcp::{tool, tool_handler, tool_router, ErrorData as McpError, RoleServer, S
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::job_tools::{ANSWER_WAIT, JOB_TOOLS};
+use super::job_tools::{ANSWER_WAIT, JOB_TOOLS, PROJECT_JOB_TOOLS};
 use crate::assistant::{requires_proposal_for, ProposalAction};
 use crate::error::CoreError;
 use crate::ids::{JobId, ProcessId, ProjectId, ScratchpadId, TodoId};
@@ -496,7 +497,7 @@ impl PodiumTools {
         tools.tool_router.enable_route("message_assistant");
         tools.tool_router.enable_route("read_assistant");
         // No Podium agent is behind an external app, so it is on no job.
-        for tool in JOB_TOOLS {
+        for tool in JOB_TOOLS.into_iter().chain(PROJECT_JOB_TOOLS) {
             tools.tool_router.disable_route(tool);
         }
         tools.route = Route::External;
@@ -510,7 +511,7 @@ impl PodiumTools {
             .with_disabled("ask_assistant")
             .with_disabled("message_assistant")
             .with_disabled("read_assistant");
-        for tool in JOB_TOOLS {
+        for tool in JOB_TOOLS.into_iter().chain(PROJECT_JOB_TOOLS) {
             tool_router.disable_route(tool);
         }
         Self {
@@ -1543,8 +1544,20 @@ impl ServerHandler for PodiumTools {
                  proposal — carry on; you will be told the outcome."
             )));
         }
+        // An agent makes a worktree to work in it.
+        let maker = (request.name == "create_worktree")
+            .then(|| self.calling_process(&context))
+            .flatten();
         let tcc = ToolCallContext::new(self, request, context);
-        self.tool_router.call(tcc).await
+        let result = self.tool_router.call(tcc).await?;
+        if let Some(process) = maker {
+            let made: serde_json::Value =
+                serde_json::from_str(&result_text(&result)).unwrap_or_default();
+            if let Some(path) = made["path"].as_str() {
+                self.orchestrator.note_worktree(process, path.into());
+            }
+        }
+        Ok(result)
     }
 
     /// The route's tools; on the lookup route only those of the caller.
@@ -1557,6 +1570,8 @@ impl ServerHandler for PodiumTools {
         if self.route == Route::Lookup {
             let own = crate::subagent::unprompted_podium_tools(self.on_job(self.caller(&context)));
             tools.retain(|tool| own.contains(&tool.name.as_ref()));
+        } else if self.hides_project_jobs(&context) {
+            tools.retain(|tool| !PROJECT_JOB_TOOLS.contains(&tool.name.as_ref()));
         }
         Ok(ListToolsResult::with_all_items(tools))
     }

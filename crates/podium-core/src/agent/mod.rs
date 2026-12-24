@@ -793,12 +793,15 @@ const GO_AHEAD_DENY_RULES: &[&str] = &[
     r"Bash(glab mr create*\\\\-s*)",
 ];
 
-/// The job tools, unprompted: they only write to the caller's own job, and a
-/// question that waits on a permission prompt never reaches the user.
+/// The job tools, unprompted: they write to the caller's own job, or a note to
+/// another job that says who it is from, and a question that waits on a
+/// permission prompt never reaches the user.
 const JOB_ALLOW_RULES: &[&str] = &[
     "mcp__podium__job_update",
     "mcp__podium__job_ask",
     "mcp__podium__job_done",
+    "mcp__podium__job_list",
+    "mcp__podium__job_handover",
 ];
 
 /// What a spawned Claude Code agent's `--settings` carries: built on
@@ -2168,7 +2171,8 @@ mod tests {
                     .map(|rule| rule.as_str().unwrap().to_string())
                     .collect()
             };
-            assert_eq!(own(&mut settings), JOB_ALLOW_RULES);
+            // A sub-agent is in no project, so it has no other jobs to see.
+            assert_eq!(own(&mut settings), JOB_ALLOW_RULES[..3]);
             assert_eq!(own(&mut chat).len(), 2);
             assert_eq!(settings, chat, "the rest of the session is the same");
         }
@@ -2679,6 +2683,8 @@ mod tests {
                         "mcp__podium__job_update",
                         "mcp__podium__job_ask",
                         "mcp__podium__job_done",
+                        "mcp__podium__job_list",
+                        "mcp__podium__job_handover",
                     ],
                     "deny": GO_AHEAD_DENY_RULES,
                 },

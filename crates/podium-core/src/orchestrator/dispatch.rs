@@ -6,7 +6,7 @@
 //! nothing. See "Dispatch" in `docs/architecture/jobs.md`.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -20,7 +20,7 @@ use crate::assistant::{
     attachment_problem, requires_proposal_for, Attachment, AttachmentInfo, MAX_ATTACHMENTS,
 };
 use crate::error::{CoreError, CoreResult};
-use crate::ids::JobId;
+use crate::ids::{JobId, ProjectId};
 use crate::jobs::{
     one_line, Asked, DispatchNotes, Job, JobAgent, JobOrigin, JobProject, JobState, JobSummary,
     Owes, Place, QuestionTo, ThreadEntry, ThreadFrom, CANCEL, GO_ON, MAX_OPTIONS, MAX_OPTION_CHARS,
@@ -54,6 +54,8 @@ pub(super) struct Dispatcher {
     running: Mutex<HashMap<JobId, bool>>,
     stopped: watch::Sender<bool>,
     routers: Semaphore,
+    /// Held while an agent is placed in a project and started there.
+    placing: tokio::sync::Mutex<()>,
 }
 
 impl Default for Dispatcher {
@@ -63,6 +65,7 @@ impl Default for Dispatcher {
             running: Mutex::default(),
             stopped: watch::Sender::default(),
             routers: Semaphore::new(MAX_ROUTERS),
+            placing: tokio::sync::Mutex::default(),
         }
     }
 }
@@ -435,6 +438,31 @@ impl Orchestrator {
         }
     }
 
+    /// Whether an agent on a job there gets a worktree of its own: when the
+    /// setting is on or another agent runs there, in a git repository.
+    async fn needs_worktree(
+        &self,
+        project: ProjectId,
+        root: &str,
+        wsl: Option<&'static crate::platform::WslBackend>,
+    ) -> bool {
+        let shared = || {
+            let inner = self.inner.lock().expect(LOCK_POISONED);
+            inner.processes.values().any(|p| {
+                p.project_id == project
+                    && p.is_active()
+                    && matches!(p.spec.kind, crate::process::ProcessKind::Agent { .. })
+            })
+        };
+        if !self.agent_settings.get().suggest_worktree && !shared() {
+            return false;
+        }
+        let root = PathBuf::from(root);
+        tokio::task::spawn_blocking(move || crate::worktree::checkout(wsl, &root).is_some())
+            .await
+            .unwrap_or(false)
+    }
+
     /// Start a new agent on `job` in `place`, with the thread so far. One that
     /// takes over from another keeps its name and colour.
     pub(super) async fn spawn_job_agent(
@@ -467,6 +495,11 @@ impl Orchestrator {
                 let project_id = project.id.ok_or(CoreError::ProjectNotFound)?;
                 let (_, wsl) = self.project_root_and_backend(project_id)?;
                 let (prompt, left_out) = self.job_prompt(job, open, wsl, Some(&project.root));
+                // Held until the agent is listed: of two jobs at once, the
+                // second has to see the first.
+                let _placing = self.dispatcher.placing.lock().await;
+                let worktree = job.summary.origin == JobOrigin::You
+                    && self.needs_worktree(project_id, &project.root, wsl).await;
                 let process = self
                     .spawn_agent_inner(AgentSpawn {
                         project_id,
@@ -475,11 +508,12 @@ impl Orchestrator {
                         prompt: Some(prompt),
                         todo_ids: Vec::new(),
                         scratchpad_ids: Vec::new(),
-                        worktree: false,
+                        worktree,
                         worktree_name: None,
                         args_override: None,
                         resume_session_id: None,
-                        suggest_worktree: true,
+                        // Decided here, so nobody is asked.
+                        suggest_worktree: false,
                         subagent: None,
                         subagent_lean: false,
                         job: None,
@@ -808,7 +842,8 @@ fn agent_prompt(
     }
     prompt.push_str(
         "\n\nGive your result with the job_done tool, and ask what you need to know with the \
-         job_ask tool: nobody is reading this terminal.",
+         job_ask tool: nobody is reading this terminal. If you worked in a git worktree, name its \
+         branch in your result.",
     );
     if successor && !job.dispatch.has_work() {
         prompt.push_str(
