@@ -797,7 +797,7 @@ fn agent_session_settings(hooks: Option<serde_json::Value>) -> String {
 /// sub-agent: `CLAUDE.md`/`CLAUDE.local.md` anywhere (an excluded file's
 /// `@` imports go with it) and `.claude/rules` files. Managed-policy files
 /// cannot be excluded, which is the CLI's rule, not Podium's.
-const LEAN_CLAUDE_MD_EXCLUDES: &[&str] =
+pub(crate) const LEAN_CLAUDE_MD_EXCLUDES: &[&str] =
     &["**/CLAUDE.md", "**/CLAUDE.local.md", "**/.claude/rules/**"];
 
 /// The Podium tools a sub-agent may call without a permission prompt

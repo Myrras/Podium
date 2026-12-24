@@ -25,6 +25,7 @@ use uuid::Uuid;
 use crate::error::{CoreError, CoreResult};
 use crate::events::{EventBus, PodiumEvent};
 use crate::ids::{JobId, ProcessId, ProjectId, QuestionId};
+use crate::subagent::SubagentKind;
 
 const LOCK_POISONED: &str = "job store lock poisoned";
 
@@ -174,6 +175,55 @@ pub struct Job {
     #[serde(flatten)]
     pub summary: JobSummary,
     pub thread: Vec<ThreadEntry>,
+    /// Not for the UI.
+    #[serde(default, skip_serializing_if = "DispatchNotes::is_empty")]
+    pub(crate) dispatch: DispatchNotes,
+}
+
+/// What the dispatcher has to know about a job again after a restart, while
+/// the job has no agent yet (`orchestrator/dispatch.rs`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct DispatchNotes {
+    /// Absolute paths of the attachments.
+    pub files: Vec<String>,
+    /// The memory lines the router picked, verbatim; `None` until it ran.
+    pub rules: Option<Vec<String>>,
+    /// The user let an untrusted colleague's request in.
+    pub allowed: bool,
+    /// What its last question was about.
+    pub asked: Option<Asked>,
+}
+
+impl DispatchNotes {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// What a question of the dispatcher's was about. The answer is the first
+/// thing the user wrote after it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Asked {
+    /// Whether to take an untrusted colleague's request on at all.
+    Colleague,
+    /// Which project, with the kind of agent to start for none.
+    Project(SubagentKind),
+    /// Whether an agent may start there.
+    Start(Place),
+    /// What to do after a failure, there or before a place was known.
+    Failed(Option<Place>),
+}
+
+/// Where a job's agent runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Place {
+    /// Found again by its root.
+    Project(JobProject),
+    /// No project: one of the assistant's sub-agents.
+    Office(SubagentKind),
 }
 
 /// What a change did, for passing it on to the agent.
@@ -359,18 +409,24 @@ impl JobStore {
                 updated_at: entry.at,
             },
             thread: vec![entry.clone()],
+            dispatch: DispatchNotes::default(),
         };
         let mut inner = self.inner.lock().expect(LOCK_POISONED);
         let mut jobs = inner.jobs.clone();
         jobs.insert(0, job);
+        let mut dropped = Vec::new();
         while jobs.len() > MAX_JOBS {
             let Some(oldest_done) = jobs.iter().rposition(|j| j.summary.state == JobState::Done)
             else {
                 break;
             };
-            jobs.remove(oldest_done);
+            dropped.push(jobs.remove(oldest_done).summary.id);
         }
         self.commit(&mut inner, jobs, Some((id, entry)))?;
+        for dir in dropped.iter().filter_map(|id| files_dir(&inner, *id)) {
+            // Most jobs have none.
+            let _ = std::fs::remove_dir_all(dir);
+        }
         Ok(id)
     }
 
@@ -467,6 +523,22 @@ impl JobStore {
             job.summary.status_line = one_line(line, MAX_LINE_CHARS);
             Ok(None)
         })
+    }
+
+    /// A change of the dispatcher's own, to anything but the state, the agent,
+    /// the question and the thread. Text it sets goes through [`one_line`].
+    pub fn edit(&self, id: JobId, change: impl FnOnce(&mut Job)) -> CoreResult<()> {
+        self.update(id, |job| {
+            change(job);
+            Ok(None)
+        })
+        .map(|_| ())
+    }
+
+    /// Where the files that came with a job are kept, beside the jobs file;
+    /// `None` when jobs are only in memory.
+    pub fn files_dir(&self, id: JobId) -> Option<PathBuf> {
+        files_dir(&self.inner.lock().expect(LOCK_POISONED), id)
     }
 
     /// Open a question, replacing the one that was open, and add its text to
@@ -610,6 +682,11 @@ fn transition(job: &mut JobSummary, to: JobState) -> CoreResult<()> {
     Ok(())
 }
 
+fn files_dir(inner: &Inner, id: JobId) -> Option<PathBuf> {
+    let dir = inner.path.as_deref()?.parent()?;
+    Some(dir.join("job-files").join(id.to_string()))
+}
+
 fn position(inner: &Inner, id: JobId) -> CoreResult<usize> {
     inner
         .jobs
@@ -665,7 +742,7 @@ fn clean(text: &str) -> String {
 }
 
 /// `text` on one line of at most `max` characters.
-fn one_line(text: &str, max: usize) -> String {
+pub(crate) fn one_line(text: &str, max: usize) -> String {
     clean(text)
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -789,6 +866,26 @@ mod tests {
         reopened.set_path(file);
         assert_eq!(reopened.get(id).unwrap(), expected);
         assert_eq!(reopened.by_process(process), None);
+    }
+
+    #[test]
+    fn a_dropped_job_takes_its_files_along() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store();
+        store.set_path(dir.path().join("jobs.json"));
+        let id = create(&store, "Old");
+        store.finish(id, "Done").unwrap();
+        store.seen(id).unwrap();
+        let files = store.files_dir(id).unwrap();
+        std::fs::create_dir_all(&files).unwrap();
+        std::fs::write(files.join("1.png"), "fake").unwrap();
+        for _ in 1..MAX_JOBS {
+            create(&store, "New");
+        }
+        assert!(files.exists());
+        create(&store, "One too many");
+        assert!(store.get(id).is_err());
+        assert!(!files.exists());
     }
 
     #[test]

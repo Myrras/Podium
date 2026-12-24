@@ -346,6 +346,8 @@ pub struct Orchestrator {
     jobs: JobStore,
     /// Calls holding on for the answer to a job's question.
     answer_waiters: jobs::AnswerWaiters,
+    /// Which jobs are being given an agent right now.
+    dispatcher: dispatch::Dispatcher,
     /// Global, cross-project agent settings (command override + default args
     /// per adapter, plus the merge mode).
     agent_settings: AgentSettingsStore,
@@ -392,6 +394,7 @@ impl Orchestrator {
             sweep: Arc::new(SweepManager::new()),
             jobs: JobStore::new(events.clone()),
             answer_waiters: Mutex::default(),
+            dispatcher: dispatch::Dispatcher::default(),
             events,
             supervisor,
             adapters: AdapterRegistry::default(),
@@ -4133,6 +4136,7 @@ impl Orchestrator {
         // gone would hand it a finding and start a new assistant child that
         // nothing kills.
         self.sweep.shutdown().await;
+        self.dispatcher.stop();
         self.assistant.shutdown().await;
         if self.agent_settings.get().remember_sessions {
             self.capture_agent_sessions().await;

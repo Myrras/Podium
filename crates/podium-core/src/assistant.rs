@@ -1205,7 +1205,7 @@ impl SessionState {
 /// Owns the assistant session, its lazy (re)spawn, and the proposals its
 /// gated tool calls are parked in.
 pub struct AssistantManager {
-    config: StdMutex<AssistantConfig>,
+    pub(crate) config: StdMutex<AssistantConfig>,
     /// `Arc` so the background output task (spawned per session, `'static`)
     /// can share the same lock as the manager without borrowing `self`.
     state: Arc<Mutex<SessionState>>,
