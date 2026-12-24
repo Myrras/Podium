@@ -213,6 +213,9 @@ fn worded(from: ThreadFrom, text: &str) -> String {
 /// Type `text` (without its Enter) and give the CLI the time to take it in.
 /// As one paste when it holds a line break or tab, which are keys otherwise.
 pub(super) async fn type_text(pty: &PtyProcess, text: &str) -> CoreResult<()> {
+    // An Enter right after a backslash is a line break.
+    let end = if text.ends_with('\\') { " " } else { "" };
+    let text = &format!("{text}{end}");
     if text.contains(['\n', '\t']) {
         pty.write(format!("\x1b[200~{text}\x1b[201~").as_bytes())?;
     } else {
@@ -225,23 +228,34 @@ pub(super) async fn type_text(pty: &PtyProcess, text: &str) -> CoreResult<()> {
 /// Note what the user is about to type into `id`. Keys that go to a menu are
 /// not part of a draft and do not send one. Call it with the turn held.
 pub(super) fn note_typing(inner: &Mutex<Inner>, id: ProcessId, bytes: &[u8]) {
-    let next = {
+    let (next, closes) = {
         let guard = inner.lock().expect(LOCK_POISONED);
         let Some(p) = guard.processes.get(&id) else {
             return;
         };
         let next = p.mail.draft.after(bytes);
-        if next == p.mail.draft || !matches!(p.spec.kind, ProcessKind::Agent { .. }) {
+        let closes = closes_menu(bytes) && !p.runs_claude();
+        if (next == p.mail.draft && !closes) || !matches!(p.spec.kind, ProcessKind::Agent { .. }) {
             return;
         }
-        next
+        (next, closes)
     };
-    if matches!(gate(inner, id), Gate::Menu) {
-        return;
-    }
+    let menu = matches!(gate(inner, id), Gate::Menu);
     if let Some(p) = inner.lock().expect(LOCK_POISONED).processes.get_mut(&id) {
-        p.mail.draft = next;
+        if !menu {
+            p.mail.draft = next;
+        }
+        if closes {
+            p.scrollback.lock().expect(LOCK_POISONED).menu_closed();
+        }
     }
+}
+
+/// Whether these keys end a menu of Auggie's, which prints nothing that says
+/// so: Enter, Esc, Ctrl+C, or the number of an option. Only 1 and 2, which
+/// every menu has; a number too high does nothing there.
+fn closes_menu(keys: &[u8]) -> bool {
+    matches!(keys, [b'\r' | 0x1b | 0x03 | b'1' | b'2'])
 }
 
 /// Whether the agent can take a message, the user's draft aside.
@@ -306,7 +320,7 @@ fn gate(inner: &Mutex<Inner>, id: ProcessId) -> Gate {
     }
     let menu = match state {
         Some(state) => state == ReportedState::Waiting,
-        None => p.prompt_reported().is_some(),
+        None => probe.menu || p.prompt_reported().is_some(),
     };
     match (p.mail.ready, menu) {
         (_, true) => Gate::Menu,

@@ -749,6 +749,50 @@ fn plain_arg_value(value: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "-_.:[]".contains(c))
 }
 
+/// The line of keys under a menu: permission prompts, questions, the
+/// folder-trust dialog, `/model` and the like. The last is Auggie's (1.2). The
+/// dot tells it from an answer that mentions the key.
+const MENU_HINTS: [&str; 5] = [
+    "·esctocancel",
+    "esctocancel·",
+    "entertoconfirm·",
+    "entertoselect·",
+    "↑↓navigate",
+];
+/// What Claude Code's footer says when its input box is there instead.
+const CLAUDE_INPUT_HINTS: [&str; 3] = ["esctointerrupt", "?forshortcuts", "shift+tabtocycle"];
+
+/// Whether `output` (ANSI stripped) leaves an agent's CLI with a menu open:
+/// the last sign in it of a menu or of the input box decides, `None` without
+/// either. An agent other than `claude` shows no sign of its input box.
+///
+/// Compared without blanks: the CLIs draw some of those as cursor moves. The
+/// question of a prompt is not enough by itself, since an agent asks "do you
+/// want to …" in its answers too, and Claude Code draws those again whenever
+/// it scrolls.
+pub(crate) fn menu_open_after(output: &str, claude: bool) -> Option<bool> {
+    let text: String = output
+        .to_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let last = |signs: &[&str]| signs.iter().filter_map(|s| text.rfind(s)).max();
+    // For a menu with no such line: a plan to approve, and older versions.
+    let asked = |at: &usize| {
+        let options: String = text[*at..].chars().take(200).collect();
+        options.contains("❯1.yes") || options.contains(">1.yes")
+    };
+    let question = ["doyouwantto", "wouldyouliketo"]
+        .iter()
+        .flat_map(|question| text.rmatch_indices(question))
+        .map(|(at, _)| at)
+        .filter(asked)
+        .max();
+    let menu = last(&MENU_HINTS).max(question);
+    let input = last(&CLAUDE_INPUT_HINTS).filter(|_| claude);
+    (menu.is_some() || input.is_some()).then_some(menu > input)
+}
+
 /// Whether `screen` (a sub-agent's ANSI-stripped output since it started)
 /// shows Claude Code's folder-trust dialog and nothing else that asks: its
 /// header, its "Yes, I trust this folder" option and its "No, exit" one —
@@ -761,7 +805,10 @@ fn plain_arg_value(value: &str) -> bool {
 /// a keypress that comes too soon, so it is the user's to answer.
 pub fn shows_trust_prompt(screen: &str) -> bool {
     let screen = screen.to_lowercase();
-    let header = screen.contains("quick safety check") || screen.contains("do you trust the files");
+    // As of 2.1.358, and two older ones.
+    let header = screen.contains("trust this folder?")
+        || screen.contains("quick safety check")
+        || screen.contains("do you trust the files");
     let confirm = screen.contains("yes, i trust this folder") || screen.contains("yes, proceed");
     let cancel = screen.contains("no, exit");
     header && confirm && cancel && !shows_permission_prompt(&screen) && !session_started(&screen)
@@ -1432,10 +1479,32 @@ mod tests {
     #[test]
     fn the_trust_dialog_is_recognised_by_its_whole_structure() {
         assert!(shows_trust_prompt(TRUST_DIALOG));
+        // Claude Code 2.1.358.
+        assert!(shows_trust_prompt(
+            "Trust this folder?\n\n /tmp/demo\n\n Files here can run code without asking.\n\n \
+             ❯ No, exit\n   Yes, I trust this folder\n\n enter to confirm · esc to cancel"
+        ));
         // The older wording.
         assert!(shows_trust_prompt(
             "Do you trust the files in this folder?\n> 1. Yes, proceed\n  2. No, exit"
         ));
+    }
+
+    #[test]
+    fn talk_of_a_menu_is_not_a_menu() {
+        for text in [
+            "Do you want to continue with step two?",
+            "Do you want to keep it?\n1. Yes, and add a test\n2. No",
+            "Press Esc to cancel, or Enter to select an option.",
+        ] {
+            for claude in [true, false] {
+                assert_eq!(menu_open_after(text, claude), None, "{text}");
+            }
+        }
+        // Only Claude Code's footer says that a menu is gone.
+        let text = "↑↓ navigate  enter select\nWorking... (esc to interrupt)";
+        assert_eq!(menu_open_after(text, false), Some(true));
+        assert_eq!(menu_open_after(text, true), Some(false));
     }
 
     #[test]

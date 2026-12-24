@@ -248,6 +248,11 @@ impl ManagedProcess {
         }
     }
 
+    /// Whether it is an agent on Claude Code.
+    fn runs_claude(&self) -> bool {
+        matches!(&self.spec.kind, ProcessKind::Agent { adapter } if adapter == crate::agent::CLAUDE_CODE.id)
+    }
+
     /// When the UI reported the prompt that is still up: nothing was printed
     /// since.
     fn prompt_reported(&self) -> Option<Instant> {
@@ -5406,7 +5411,11 @@ fn do_start(
         proc.restart.reset();
     }
     proc.user_stopped = false;
-    let first_seq = proc.scrollback.lock().expect(LOCK_POISONED).next_seq();
+    let first_seq = {
+        let mut scrollback = proc.scrollback.lock().expect(LOCK_POISONED);
+        scrollback.menu_closed();
+        scrollback.next_seq()
+    };
     proc.mail.new_run(first_seq);
     let project_id = proc.project_id;
     // A restart's command runs this once; `spec.command` stays as spawned.
@@ -5496,25 +5505,25 @@ struct ActivityProbe {
     /// adapter, on Unix, on the native backend (in WSL its files live in the
     /// distro).
     claude: bool,
+    /// Whether an agent's output shows an open menu. Asked on every poll, not
+    /// only when a message waits, so none passes unseen.
+    menu: bool,
 }
 
 fn activity_probe(inner: &Inner, id: ProcessId, p: &ManagedProcess, now: Instant) -> ActivityProbe {
+    let mut scrollback = p.scrollback.lock().expect(LOCK_POISONED);
     ActivityProbe {
         id,
-        output: p
-            .scrollback
-            .lock()
-            .expect(LOCK_POISONED)
-            .output_activity(now),
+        output: scrollback.output_activity(now),
+        menu: matches!(p.spec.kind, ProcessKind::Agent { .. })
+            && scrollback.menu_open(p.runs_claude()),
         started: p.started_at.unwrap_or(now),
         kind: p.spec.kind.clone(),
         pty: p.pty.clone(),
         cwd: p.spec.cwd.clone(),
         started_wall: p.started_wall,
         // Off on Windows: untested there, and not offered.
-        claude: cfg!(unix)
-            && matches!(&p.spec.kind, ProcessKind::Agent { adapter } if adapter == crate::agent::CLAUDE_CODE.id)
-            && project_backend(inner, p.project_id).is_none(),
+        claude: cfg!(unix) && p.runs_claude() && project_backend(inner, p.project_id).is_none(),
     }
 }
 
