@@ -1128,12 +1128,13 @@ fn write_identity_rules(
     Ok(path)
 }
 
-/// Write `contents` to `path` with owner-only permissions (0600) — used for
-/// every file that carries the MCP bearer token.
+/// Write `contents` to `path` with owner-only permissions (0600), also when
+/// the file is already there with others — used for every file that carries the
+/// MCP bearer token, and for the jobs.
 #[cfg(unix)]
 pub(crate) fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -1141,6 +1142,7 @@ pub(crate) fn write_private(path: &Path, contents: &str) -> std::io::Result<()> 
         .truncate(true)
         .mode(0o600)
         .open(path)?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     file.write_all(contents.as_bytes())
 }
 

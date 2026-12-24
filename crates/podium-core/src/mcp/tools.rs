@@ -1,9 +1,9 @@
 //! The 43 MCP tools Podium exposes — all thin calls into [`Orchestrator`],
 //! returning JSON (or plain text for output tails). The job tools are in
-//! [`super::job_tools`]. Agents get 37 of them:
-//! `add_response` and the sub-agent tools are the assistant's, and
-//! `message_assistant` and `read_assistant` are only on the external apps'
-//! route ([`crate::mcp::EXTERNAL_PATH`], 36, without the job tools). A lookup
+//! [`super::job_tools`]. Agents get 36 of them:
+//! `add_response`, `update_assistant_memory` and the sub-agent tools are the
+//! assistant's, and `message_assistant` and `read_assistant` are only on the
+//! external apps' route ([`crate::mcp::EXTERNAL_PATH`], 35, without the job tools). A lookup
 //! sub-agent's route ([`crate::mcp::LOOKUP_PATH`]) gives it the 9 read-only
 //! ones, plus `report_to_assistant` and `ask_assistant` (11), or on a job the
 //! three job tools (12).
@@ -470,9 +470,12 @@ impl PodiumTools {
             // share one bearer token, so the route is identity only by
             // convention. The same goes for the assistant's sub-agents: an
             // agent neither starts nor lists them (and a sub-agent, which is
-            // on this route too, cannot start sub-agents of its own).
+            // on this route too, cannot start sub-agents of its own), nor
+            // does it rewrite the user's notes, which go into other agents'
+            // prompts.
             tool_router: Self::router()
                 .with_disabled("add_response")
+                .with_disabled("update_assistant_memory")
                 .with_disabled("spawn_subagent")
                 .with_disabled("list_subagents")
                 .with_disabled("answer_subagent")
@@ -619,14 +622,15 @@ impl PodiumTools {
     }
 
     #[tool(
-        description = "List managed processes (dev servers, terminals, agents), optionally filtered to one project. `viewing: true` marks the agent the user has open on screen right now. The assistant's sub-agents are not listed here (see list_subagents)."
+        description = "List managed processes (dev servers, terminals, agents), optionally filtered to one project. An agent comes without its `command`, which holds its prompt. `viewing: true` marks the agent the user has open on screen right now. The assistant's sub-agents are not listed here (see list_subagents)."
     )]
     pub async fn list_processes(
         &self,
         Parameters(p): Parameters<ListProcessesParams>,
     ) -> Result<CallToolResult, McpError> {
         let project_id = p.project_id.as_deref().map(parse_project_id).transpose()?;
-        json_result(&self.orchestrator.list_processes(project_id))
+        let processes = self.orchestrator.list_processes(project_id);
+        json_result(&processes.iter().map(without_prompt).collect::<Vec<_>>())
     }
 
     #[tool(description = "Get the current status snapshot of one process.")]
@@ -635,7 +639,7 @@ impl PodiumTools {
         Parameters(p): Parameters<ProcessParams>,
     ) -> Result<CallToolResult, McpError> {
         let id = parse_process_id(&p.process_id)?;
-        json_result(&self.find_process(id)?)
+        json_result(&without_prompt(&self.find_process(id)?))
     }
 
     #[tool(
@@ -699,7 +703,7 @@ impl PodiumTools {
             )
             .await
             .map_err(core_error)?;
-        json_result(&self.find_process(id)?)
+        json_result(&without_prompt(&self.find_process(id)?))
     }
 
     #[tool(
@@ -934,7 +938,7 @@ impl PodiumTools {
             .start_process(id)
             .await
             .map_err(core_error)?;
-        json_result(&self.find_process(id)?)
+        json_result(&without_prompt(&self.find_process(id)?))
     }
 
     #[tool(
@@ -949,7 +953,7 @@ impl PodiumTools {
             .stop_process(id)
             .await
             .map_err(core_error)?;
-        json_result(&self.find_process(id)?)
+        json_result(&without_prompt(&self.find_process(id)?))
     }
 
     #[tool(
@@ -965,7 +969,7 @@ impl PodiumTools {
             .respawn_agent(id, &p.answer, p.task.as_deref())
             .await
             .map_err(core_error)?;
-        json_result(&self.find_process(spawned)?)
+        json_result(&without_prompt(&self.find_process(spawned)?))
     }
 
     #[tool(description = "Restart a process: stop it if running, wait for exit, start again.")]
@@ -978,7 +982,7 @@ impl PodiumTools {
             .restart_process(id)
             .await
             .map_err(core_error)?;
-        json_result(&self.find_process(id)?)
+        json_result(&without_prompt(&self.find_process(id)?))
     }
 
     #[tool(
@@ -1354,7 +1358,7 @@ impl PodiumTools {
     }
 
     #[tool(
-        description = "Replace the personal assistant's long-term memory (`assistant-memory.md`), which is injected into its system prompt at the start of every conversation. Pass the full new text — it replaces what is stored — and keep it short: preferences, project knowledge and recurring work, not a transcript. Only the assistant should call this."
+        description = "Replace the personal assistant's long-term memory (`assistant-memory.md`), which is injected into its system prompt at the start of every conversation. Pass the full new text — it replaces what is stored — and keep it short: preferences, project knowledge and recurring work, not a transcript. Only the assistant may call this."
     )]
     pub async fn update_assistant_memory(
         &self,
@@ -1611,6 +1615,22 @@ fn without_comments(todo: &crate::todo::TodoInfo) -> serde_json::Value {
         obj.insert("commentCount".to_string(), count.into());
     }
     value
+}
+
+/// A process as other sessions may see it. An agent's launch command, and a
+/// sub-agent's task, hold everything it was told: requests, what colleagues
+/// wrote, paths and the user's notes.
+fn without_prompt(info: &crate::process::ProcessInfo) -> serde_json::Value {
+    let mut shown = serde_json::to_value(info).unwrap_or_default();
+    if matches!(info.kind, crate::process::ProcessKind::Agent { .. }) {
+        if let Some(fields) = shown.as_object_mut() {
+            fields.remove("command");
+            if let Some(subagent) = fields.get_mut("subagent").and_then(|s| s.as_object_mut()) {
+                subagent.remove("task");
+            }
+        }
+    }
+    shown
 }
 
 pub(super) fn json_result<T: serde::Serialize>(value: &T) -> Result<CallToolResult, McpError> {

@@ -2,8 +2,9 @@
 //! thread shared by the user, the agent and whoever asked.
 //!
 //! One workspace-wide list, persisted as one JSON file in the app data dir so
-//! jobs outlive a restart. Writes are atomic (temp file + rename). Until
-//! [`JobStore::set_path`] is called the list is in-memory only.
+//! jobs outlive a restart. Writes are atomic (temp file + rename) and only the
+//! user can read the file. Until [`JobStore::set_path`] is called the list is
+//! in-memory only.
 //!
 //! Unlike the Responses list ([`crate::responses`]), a file that cannot be
 //! read (corrupt, or from a newer version) is moved aside rather than
@@ -14,6 +15,7 @@
 //! characters and clipped on its way in, here, so no caller can forget to.
 //! See `docs/architecture/jobs.md`.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -48,6 +50,8 @@ pub const MAX_QUESTION_CHARS: usize = 2000;
 /// Other one-line texts an agent or colleague supplies (status line, names):
 /// they ride along in every snapshot.
 const MAX_LINE_CHARS: usize = 200;
+/// Most of a question repeated with a late answer to it.
+const MAX_REPEATED_CHARS: usize = 200;
 /// Most jobs from colleagues that are not done: those are never dropped, so
 /// without a limit a flood of messages would grow the file without bound.
 pub const MAX_COLLEAGUE_JOBS: usize = 200;
@@ -226,6 +230,8 @@ pub(crate) struct DispatchNotes {
     pub office: Option<SubagentKind>,
     /// The entries the agent still has to get.
     pub unheard: Vec<Uuid>,
+    /// Which question of the agent's an answer of the user's was to.
+    pub answers: Vec<(Uuid, String)>,
     /// What the agent has to come back with.
     pub owes: Owes,
     /// The agent was cut off in its work: it is told to go on once it runs.
@@ -289,6 +295,20 @@ impl DispatchNotes {
 
     fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// How an entry goes to the agent as a message. A late answer names its
+    /// question: by now the agent may have asked another one, and an option
+    /// such as `/clear` must not run as a command.
+    pub fn as_told<'a>(&self, entry: &'a ThreadEntry) -> (ThreadFrom, Cow<'a, str>) {
+        match self.answers.iter().find(|(answer, _)| *answer == entry.id) {
+            Some((_, question)) => {
+                let text = &entry.text;
+                let text = format!("The user's answer to your question \"{question}\": {text}");
+                (ThreadFrom::Podium, text.into())
+            }
+            None => (entry.from, entry.text.as_str().into()),
+        }
     }
 
     /// Whether there is something for the agent to do.
@@ -386,6 +406,10 @@ impl JobStore {
     /// that cannot be read is moved to `jobs.json.bad`; if that fails too, the
     /// store stays in memory so the file survives.
     pub fn set_path(&self, path: PathBuf) {
+        // An earlier version wrote it for everyone to read.
+        #[cfg(unix)]
+        let _ =
+            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600));
         let (path, jobs) = match load(&path) {
             Ok(jobs) => (Some(path), jobs),
             Err(why) => match std::fs::rename(&path, path.with_extension("json.bad")) {
@@ -636,6 +660,12 @@ impl JobStore {
             }
             let button = job.dispatch.asked == Some(Asked::Resume)
                 && open.is_some_and(|q| q.options.iter().any(|o| o == answer));
+            // Without an agent, or with a question of Podium's own, there is
+            // no question the agent knows.
+            if let (Some(asked), Some(_), None) = (open, &job.summary.agent, &job.dispatch.asked) {
+                let asked = one_line(&asked.text, MAX_REPEATED_CHARS);
+                job.dispatch.answers.push((entry.id, asked));
+            }
             let notice;
             (decided, notice) = decide(job, answer)?;
             if decided.is_none() {
@@ -1114,6 +1144,7 @@ impl JobStore {
         let kept = |id: &Uuid| job.thread.iter().any(|entry| entry.id == *id);
         job.dispatch.unheard.retain(kept);
         job.dispatch.quotes.retain(kept);
+        job.dispatch.answers.retain(|(entry, _)| kept(entry));
         if job == inner.jobs[at] {
             return Ok(Updated::default());
         }
@@ -1630,7 +1661,7 @@ fn save(path: Option<&Path>, jobs: &[Job]) -> CoreResult<()> {
     let json = serde_json::to_string_pretty(jobs)
         .map_err(|e| CoreError::InvalidInput(format!("failed to encode jobs: {e}")))?;
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json)?;
+    crate::agent::write_private(&tmp, &json)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
@@ -1712,6 +1743,27 @@ mod tests {
         reopened.set_path(file);
         assert_eq!(reopened.get(id).unwrap(), expected);
         assert_eq!(reopened.by_process(process), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_user_can_read_the_file_whatever_was_there() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("jobs.json");
+        let mode = || std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        // From an earlier version, and one left by a write that was cut off.
+        for (name, text) in [("jobs.json", "[]"), ("jobs.json.tmp", "[")] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            std::fs::set_permissions(&path, PermissionsExt::from_mode(0o644)).unwrap();
+        }
+        let store = store();
+        store.set_path(file.clone());
+        assert_eq!(mode(), 0o600);
+        create(&store, "Fix the login redirect");
+        assert_eq!(mode(), 0o600);
+        assert_eq!(load(&file).unwrap().len(), 1);
     }
 
     #[test]

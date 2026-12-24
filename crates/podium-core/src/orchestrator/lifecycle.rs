@@ -415,11 +415,13 @@ impl Orchestrator {
             return None;
         }
         let p = inner.processes.get(&process)?;
+        let menu = p.scrollback.lock().expect(LOCK_POISONED).menu_since();
         let moments = [p.started_at, p.mail.last_sent, p.last_input];
         Some(Look {
             info: super::process_info_in(&inner, process)?,
             quiet: p.mail.is_quiet(),
             typed: p.last_input,
+            menu,
             untouched: moments.iter().flatten().map(Instant::elapsed).min(),
         })
     }
@@ -454,6 +456,8 @@ struct Look {
     quiet: bool,
     /// When the user last typed into it.
     typed: Option<Instant>,
+    /// Since when its output shows an open menu.
+    menu: Option<Instant>,
     /// How long since it started or last got anything.
     untouched: Option<Duration>,
 }
@@ -525,8 +529,12 @@ impl Watch {
                     }
                 }
                 ProcessStatus::Running { .. } => {
-                    let prompt = waiting.get(&process);
-                    self.on_running(orch, &job, &notes, &look, activity.get(&process), prompt);
+                    let activity = activity.get(&process);
+                    // For one that does not say itself what it is doing.
+                    let silent = activity.is_none_or(|a| a.state.is_none());
+                    let menu = look.menu.filter(|_| silent).map(|since| (None, since));
+                    let prompt = waiting.get(&process).or(menu.as_ref());
+                    self.on_running(orch, &job, &notes, &look, activity, prompt);
                 }
                 _ => {}
             }
@@ -1028,6 +1036,51 @@ mod tests {
         rig.press(id, "Go on").await;
         let screen = rig.told(process, CUT_OFF).await;
         assert!(!screen.contains("APPLES"), "{screen}");
+        rig.orch.shutdown().await;
+    }
+
+    #[tokio::test]
+    #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
+    async fn an_answer_to_an_agent_that_is_gone_names_its_question() {
+        let mut rig = Rig::new().await;
+        let (id, process) = rig.working().await;
+        let options = ["/clear".to_string()];
+        let question = rig
+            .orch
+            .job_ask(id, "Which command?", &options, None, QuestionTo::You);
+        rig.orch.stop_process(process).await.unwrap();
+        rig.orch.wait_until_stopped(process).await.unwrap();
+        // It cannot start now, and does in the next run.
+        let (root, moved) = (rig.dir.path().join("webshop"), rig.dir.path().join("moved"));
+        std::fs::rename(&root, &moved).unwrap();
+        let answered = rig.orch.job_answer(id, question.unwrap(), "/clear").await;
+        answered.unwrap();
+        std::fs::rename(&moved, &root).unwrap();
+        rig.restart().await;
+        rig.press(id, "Try again").await;
+        let (process, _) = rig.running(id).await;
+        rig.orch.job_send(id, "Thanks").await.unwrap();
+        let screen = rig.told(process, "Thanks^M").await;
+        let answer = "[Podium] The user's answer to your question \"Which command?\": /clear^M";
+        assert_eq!(screen.matches(answer).count(), 1, "{screen}");
+        assert_eq!(screen.matches("/clear").count(), 1, "{screen}");
+        rig.orch.shutdown().await;
+    }
+
+    #[tokio::test]
+    #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
+    async fn a_menu_of_an_agent_that_reports_nothing_is_a_question() {
+        let rig = Rig::new().await;
+        let (id, process) = rig.working().await;
+        // The fake shows what it gets.
+        let menu = b"Do you want to proceed? > 1. Yes  2. No";
+        rig.orch.write_stdin(process, menu).await.unwrap();
+        let job = rig.until(id, |job| job.summary.question.is_some()).await;
+        let question = job.summary.question.unwrap();
+        assert!(question.terminal, "{question:?}");
+        assert_eq!(question.text, "Waits for your answer in its terminal");
+        rig.orch.write_stdin(process, b"1").await.unwrap();
+        rig.until(id, |job| job.summary.question.is_none()).await;
         rig.orch.shutdown().await;
     }
 }

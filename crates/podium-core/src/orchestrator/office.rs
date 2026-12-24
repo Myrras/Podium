@@ -552,7 +552,7 @@ mod tests {
         })
         .await;
         let listed = tools(&next_argv).await;
-        assert_eq!(listed.len(), 37, "{listed:?}");
+        assert_eq!(listed.len(), 36, "{listed:?}");
         assert!(listed.iter().any(|t| t == "job_done"));
         let refused = call(&next_argv, "ask_assistant", own).await.unwrap_err();
         assert!(refused.contains("job_ask"), "{refused}");

@@ -16,7 +16,9 @@ use uuid::Uuid;
 
 use super::office::{OnJob, WAITING_IN_LINE};
 use super::{Orchestrator, LOCK_POISONED};
-use crate::assistant::{requires_proposal_for, Attachment, AttachmentInfo};
+use crate::assistant::{
+    attachment_problem, requires_proposal_for, Attachment, AttachmentInfo, MAX_ATTACHMENTS,
+};
 use crate::error::{CoreError, CoreResult};
 use crate::ids::JobId;
 use crate::jobs::{
@@ -28,6 +30,12 @@ use crate::subagent::{SubagentKind, SubagentPhase};
 
 pub(super) const TRY_AGAIN: &str = "Try again";
 const NO_PROJECT: &str = "No project";
+/// What an answer on a job or the router can say besides a project's name.
+/// That name comes from the repository's own `podium.yml`, so one of these
+/// never stands for the project: see [`Orchestrator::open_projects`].
+const RESERVED: [&str; 8] = [
+    START, CANCEL, TRY_AGAIN, NO_PROJECT, "Go on", "Ignore", "office", "unsure",
+];
 
 /// Most of the memory an agent gets when no router picked the lines that
 /// apply: it travels on the agent's command line.
@@ -74,7 +82,8 @@ impl Dispatcher {
 /// An open project, under the name it is chosen by.
 pub(super) struct OpenProject {
     pub(super) project: JobProject,
-    /// Its name; with its path when another one has the same.
+    /// Its name; with its path when another one has the same, or when it is
+    /// one of [`RESERVED`].
     label: String,
 }
 
@@ -487,7 +496,10 @@ impl Orchestrator {
                 let same = |other: &&super::ProjectInfo| {
                     name(&other.name).to_lowercase() == label.to_lowercase()
                 };
-                if projects.iter().filter(same).count() > 1 {
+                let reserved = RESERVED
+                    .iter()
+                    .any(|word| word.eq_ignore_ascii_case(&label));
+                if reserved || projects.iter().filter(same).count() > 1 {
                     // The end of the path is what tells them apart.
                     let skip = root.chars().count().saturating_sub(MAX_OPTION_CHARS / 2);
                     let end: String = root.chars().skip(skip).collect();
@@ -512,6 +524,15 @@ impl Orchestrator {
         let mut files = Vec::new();
         for (at, attachment) in attachments.into_iter().enumerate() {
             let name = AttachmentInfo::from(&attachment).name;
+            let refused = match at < MAX_ATTACHMENTS {
+                true => attachment_problem(&attachment).map(str::to_string),
+                false => Some(format!("at most {MAX_ATTACHMENTS} files go with a job")),
+            };
+            if let Some(why) = refused {
+                let text = format!("The agent will not get {name}: {why}.");
+                let _ = self.job_add_entry(id, ThreadFrom::Podium, &text);
+                continue;
+            }
             let kept = match attachment {
                 Attachment::Path { path } => Ok(path),
                 // Named by Podium: the name may be a colleague's.
@@ -808,6 +829,37 @@ mod tests {
             assert_eq!(found.project, project.project);
         }
         assert!(find(&open, "shop").is_none(), "could be either");
+    }
+
+    #[tokio::test]
+    async fn a_project_cannot_be_named_like_a_button_or_an_answer_of_the_router() {
+        let dir = tempfile::tempdir().unwrap();
+        let orch = Orchestrator::new();
+        let names = [
+            "unsure",
+            "Office",
+            "no  project",
+            "Try again",
+            "START",
+            "Cancel",
+            "Go on",
+            "Ignore",
+        ];
+        for (at, name) in names.iter().enumerate() {
+            let root = dir.path().join(at.to_string());
+            std::fs::create_dir_all(&root).unwrap();
+            let config = format!("name: \"{name}\"");
+            std::fs::write(root.join("podium.yml"), config).unwrap();
+            orch.open_project(root).await.unwrap();
+        }
+        let open = orch.open_projects();
+        assert_eq!(open.len(), names.len());
+        for (open_project, name) in open.iter().zip(names) {
+            assert_eq!(open_project.project.name, name);
+            assert!(find(&open, name).is_none(), "{name}");
+            let found = find(&open, &open_project.label).unwrap();
+            assert_eq!(found.project, open_project.project);
+        }
     }
 
     /// An agent that only sleeps.

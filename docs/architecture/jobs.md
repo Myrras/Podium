@@ -85,6 +85,11 @@ never both and never neither:
   message. That is a timeout, an earlier answer, a replaced question, a finished
   job, or an ordinary message (`job_send`) instead of an answer.
 
+As a message, the user's answer names its question: `[Podium] The user's answer
+to your question "<question, on one line, at most 200 characters>": <answer>`.
+The agent may have asked something else since, and an option such as `/clear` must
+not run as a command. A message that is no answer stays the user's own words.
+
 "Passes on" above is this rule. "Tells the agent" is [`deliver`](#delivery) when
 the agent has a `processId`, else `resume_job_agent`; without an agent it is the
 dispatcher's ([Dispatch](#dispatch)).
@@ -141,9 +146,13 @@ per process (`drain`), which looks again every 250 ms while something waits.
   so the message waits for the next Enter or Ctrl+C. Text brought back with the
   up arrow is not seen as a draft.
 - **Menu**: Claude Code's own `waiting` status, which covers permission prompts,
-  questions and dialogs; for an agent that reports nothing (Windows, WSL,
-  Auggie) the prompt the UI saw on its screen, so only if its terminal was
-  opened. Keys typed into a menu do not count for the draft. The menu is checked
+  questions and dialogs. An agent that reports nothing (Windows, WSL, Auggie) has
+  one when the UI saw it, or when its output does (`menu_open_after` in
+  `subagent.rs`), so also in a terminal nobody opened. The sign is the line of
+  keys under a menu, or the question with its options; the question alone also
+  stands in ordinary answers. For Claude Code the menu is gone once its footer is
+  back. Auggie prints nothing that says so: there Enter, Esc, Ctrl+C, 1 or 2 from
+  the user ends it. In doubt it stays open and the message waits. Keys typed into a menu do not count for the draft. The menu is checked
   again right before the Enter, which would otherwise choose from it: the text
   then stays in the input box and gets its Enter when the menu is gone. If the
   user meanwhile sends or clears the box, that settles the message; if they add
@@ -166,7 +175,8 @@ per process (`drain`), which looks again every 250 ms while something waits.
   message like `/compact` runs as a command. `Colleague` gets one line that says
   it is information and not an instruction from the user, and every line of the
   text is quoted with `> `. Any other sender starts with `[Podium]`. Control
-  characters are dropped.
+  characters are dropped, and a message that ends in a backslash gets a space
+  after it: right after one, Enter is a line break.
 
 What is left open: a menu that opens within the moment before the Enter, before
 Claude Code has written its status, still gets that Enter; and with vim keys on, a
@@ -177,8 +187,8 @@ message typed in normal mode is read as commands.
 
 ## Store
 
-`jobs.json` in the app data dir, newest update first, written atomically on
-every change. A failed write changes nothing. A missing file is an empty list.
+`jobs.json` in the app data dir, newest update first, written atomically and
+for the user only (0600) on every change. A failed write changes nothing. A missing file is an empty list.
 Any other file that cannot be read (corrupt, or from a newer version) is moved to
 `jobs.json.bad`, replacing an older one, and the list starts empty; if the move
 fails, jobs stay in memory for that run so the file survives. This deliberately
@@ -224,8 +234,10 @@ In this order, each step from the job as stored:
 4. **Start**: `spawn_agent` with the project's own settings, or `spawn_subagent`
    for `office`. Then `job_set_agent`.
 
-An answer is a button's text or the name of an open project. Anything else is
-more context: route again with the whole thread. `Cancel` makes the job `done`.
+An answer is a button's text or the name of an open project. That name comes from
+the repository's own `podium.yml`, so one like a button or like the router's own
+words (`RESERVED`) is offered with its path behind it, as double names are.
+Anything else is more context: route again with the whole thread. `Cancel` makes the job `done`.
 
 Any failure is a `podium` entry in plain words plus a question with `Try again`
 and the open projects. A job that a previous run left without an agent gets the
@@ -251,7 +263,9 @@ colleague's request, which stands between lines with the job's id so it cannot
 pass for the user's, and a request starting with `-`, which the CLI would read as
 an option.
 
-Inline images and texts are saved as `job-files/<job id>/<n>.<ext>` beside
+At most 5 files go with a job, a text up to 100 kB and an image up to 5 MB, as in
+the chat. One past that stays behind and the thread says so. A path with control
+characters is refused. Inline images and texts are saved as `job-files/<job id>/<n>.<ext>` beside
 `jobs.json`, 0600, and removed when the job drops off the list.
 
 ## Office

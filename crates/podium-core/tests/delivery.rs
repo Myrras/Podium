@@ -23,13 +23,15 @@ const CLI: &str = "f() { printf '<%s>' \"$1\"; stty raw -echo; sleep 0.1; \
      printf '\\033[?2004h'; exec cat -v; }; f";
 
 struct FakeCli {
+    id: &'static str,
+    command: String,
     /// Whether it has a conversation to resume.
     stored: bool,
 }
 
 impl AgentAdapter for FakeCli {
     fn id(&self) -> &'static str {
-        "fake"
+        self.id
     }
 
     fn display_name(&self) -> &'static str {
@@ -42,7 +44,7 @@ impl AgentAdapter for FakeCli {
 
     fn build_launch(&self, ctx: &AgentLaunchCtx) -> CoreResult<LaunchPlan> {
         let restart = RestartCommands {
-            bin: CLI.to_string(),
+            bin: self.command.clone(),
             prompt: None,
             tail: String::new(),
             new_flag: "--session-id",
@@ -65,15 +67,27 @@ impl AgentAdapter for FakeCli {
 }
 
 async fn spawn(stored: bool) -> (Arc<Orchestrator>, ProcessId, tempfile::TempDir) {
+    spawn_cli("fake", CLI, stored).await
+}
+
+async fn spawn_cli(
+    adapter: &'static str,
+    command: &str,
+    stored: bool,
+) -> (Arc<Orchestrator>, ProcessId, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let orch = Arc::new(
-        Orchestrator::new().with_adapters(AdapterRegistry::new(vec![Arc::new(FakeCli { stored })])),
-    );
+    let cli = FakeCli {
+        id: adapter,
+        command: command.to_string(),
+        stored,
+    };
+    let orch =
+        Arc::new(Orchestrator::new().with_adapters(AdapterRegistry::new(vec![Arc::new(cli)])));
     let project = orch.open_project(dir.path().to_path_buf()).await.unwrap();
     let id = orch
         .spawn_agent(
             project,
-            Some("fake".to_string()),
+            Some(adapter.to_string()),
             None,
             None,
             vec![],
@@ -235,6 +249,53 @@ async fn a_menu_that_opens_before_the_enter_is_not_answered_by_it() {
     let text = wait_for(&orch, id, "^M").await;
     assert_eq!(typed(&text), "go^[[B^M");
     assert_eq!(say(&orch, id, "on").await, Delivery::Typed);
+    orch.shutdown().await;
+}
+
+/// Auggie's approval prompt (its 1.2.0 selector), in a terminal nobody has
+/// opened: no UI to report it. Its spinner goes on underneath, so something is
+/// printed all the time.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "POSIX stty and cat")]
+async fn a_prompt_nobody_reported_holds_a_message() {
+    const AUGGIE: &str = "f() { stty raw -echo; printf '\\033[?2004h'; \
+         printf 'Tool \"launch-process\" requires approval:\\r\\n\\r\\nAllow?\\r\\n\\r\\n'; \
+         printf '\\033[36m\\342\\206\\222 Yes\\033[39m\\r\\n  No\\r\\n\\r\\n'; \
+         printf '\\033[2m\\342\\206\\221\\342\\206\\223\\033[22m navigate  enter select'; \
+         printf '  1-2 select  escape/ctrl+c cancel\\r\\n'; \
+         while [ -z \"$k\" ]; do printf '\\033[8A* Working...\\033[8B\\r'; \
+         k=$(dd bs=8 count=1 2>/dev/null | od -An -tx1 | tr -d ' \\n'); \
+         case $k in 1b5b*) k=;; esac; done; \
+         printf '<answered %s>' \"$k\"; exec cat -v; }; f";
+    let (orch, id, _dir) = spawn_cli("auggie", AUGGIE, true).await;
+    wait_for(&orch, id, "Working").await;
+    assert_eq!(say(&orch, id, "go").await, Delivery::Held);
+    assert!(!screen(&orch, id).await.contains("answered"));
+
+    // Moving through the menu does not close it.
+    orch.write_stdin(id, b"\x1b[B").await.unwrap();
+    sleep(Duration::from_millis(400)).await;
+    assert!(!screen(&orch, id).await.contains("answered"));
+
+    orch.write_stdin(id, b"\r").await.unwrap();
+    let text = wait_for(&orch, id, "go^M").await;
+    assert!(text.ends_with("<answered 0d>go^M"), "{text:?}");
+    assert_eq!(say(&orch, id, "on").await, Delivery::Typed);
+    orch.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "POSIX stty and cat")]
+async fn a_final_backslash_does_not_eat_the_enter() {
+    let (orch, id, _dir) = ready().await;
+    for (text, shown) in [
+        ("cd C:\\temp\\", "cd C:\\temp\\ ^M"),
+        ("One\ntwo\\", "One\ntwo\\ ^[[201~^M"),
+    ] {
+        assert_eq!(say(&orch, id, text).await, Delivery::Typed);
+        let text = wait_for(&orch, id, shown).await;
+        assert!(text.ends_with(shown), "{text:?}");
+    }
     orch.shutdown().await;
 }
 

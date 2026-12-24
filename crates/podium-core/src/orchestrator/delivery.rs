@@ -235,6 +235,9 @@ pub(super) fn worded(from: ThreadFrom, text: &str) -> String {
 /// Type `text` (without its Enter) and give the CLI the time to take it in.
 /// As one paste when it holds a line break or tab, which are keys otherwise.
 pub(super) async fn type_text(pty: &PtyProcess, text: &str) -> CoreResult<()> {
+    // An Enter right after a backslash is a line break.
+    let end = if text.ends_with('\\') { " " } else { "" };
+    let text = &format!("{text}{end}");
     if text.contains(['\n', '\t']) {
         pty.write(format!("\x1b[200~{text}\x1b[201~").as_bytes())?;
     } else {
@@ -248,27 +251,39 @@ pub(super) async fn type_text(pty: &PtyProcess, text: &str) -> CoreResult<()> {
 /// not part of a draft and do not send one. Call it with the turn held.
 /// Returns whether the user starts a turn with it.
 pub(super) fn note_typing(inner: &Mutex<Inner>, id: ProcessId, bytes: &[u8]) -> bool {
-    let (next, sends) = {
+    let (next, closes, sends) = {
         let guard = inner.lock().expect(LOCK_POISONED);
         let Some(p) = guard.processes.get(&id) else {
             return false;
         };
         let next = p.mail.draft.after(bytes);
-        if next == p.mail.draft || !matches!(p.spec.kind, ProcessKind::Agent { .. }) {
+        let closes = closes_menu(bytes) && !p.runs_claude();
+        let changed = next != p.mail.draft;
+        if !(changed || closes) || !matches!(p.spec.kind, ProcessKind::Agent { .. }) {
             return false;
         }
         // Not Podium's own text, whose Enter the user may give.
-        let sends = p.mail.unsent.is_none() && next.is_empty() && bytes.contains(&b'\r');
-        (next, sends)
+        let sends = changed && p.mail.unsent.is_none() && next.is_empty() && bytes.contains(&b'\r');
+        (next, closes, sends)
     };
     let gate = gate(inner, id);
-    if matches!(gate, Gate::Menu) {
-        return false;
-    }
+    let menu = matches!(gate, Gate::Menu);
     if let Some(p) = inner.lock().expect(LOCK_POISONED).processes.get_mut(&id) {
-        p.mail.draft = next;
+        if !menu {
+            p.mail.draft = next;
+        }
+        if closes {
+            p.scrollback.lock().expect(LOCK_POISONED).menu_closed();
+        }
     }
     sends && matches!(gate, Gate::Open { idle: true, .. })
+}
+
+/// Whether these keys end a menu of Auggie's, which prints nothing that says
+/// so: Enter, Esc, Ctrl+C, or the number of an option. Only 1 and 2, which
+/// every menu has; a number too high does nothing there.
+fn closes_menu(keys: &[u8]) -> bool {
+    matches!(keys, [b'\r' | 0x1b | 0x03 | b'1' | b'2'])
 }
 
 /// Whether the agent can take a message, the user's draft aside.
@@ -335,7 +350,7 @@ fn gate(inner: &Mutex<Inner>, id: ProcessId) -> Gate {
     }
     let menu = match state {
         Some(state) => state == ReportedState::Waiting,
-        None => p.prompt_reported().is_some(),
+        None => probe.menu || p.prompt_reported().is_some(),
     };
     match (p.mail.ready, menu) {
         (_, true) => Gate::Menu,
@@ -544,14 +559,16 @@ impl Orchestrator {
             let (Ok(job), Some(p)) = (self.jobs.get(id), inner.processes.get_mut(&process)) else {
                 return;
             };
-            let go_on = (About::GoOn(id), ThreadFrom::Podium, CUT_OFF);
-            let entries = job.thread.iter();
-            let entries = entries.map(|e| (About::Entry(id, e.id), e.from, e.text.as_str()));
+            let go_on = (About::GoOn(id), ThreadFrom::Podium, CUT_OFF.into());
+            let entries = job.thread.iter().map(|e| {
+                let (from, text) = job.dispatch.as_told(e);
+                (About::Entry(id, e.id), from, text)
+            });
             for (about, from, text) in std::iter::once(go_on).chain(entries) {
                 if self.jobs.wants(&about) && !p.mail.queue.iter().any(|m| m.about == about) {
                     #[cfg(test)]
                     super::jobs::tests::TOLD.with_borrow_mut(|told| told.push(text.to_string()));
-                    p.mail.push(worded(from, &clean_answer(text)), about, None);
+                    p.mail.push(worded(from, &clean_answer(&text)), about, None);
                 }
             }
         }

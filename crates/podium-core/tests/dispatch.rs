@@ -525,6 +525,37 @@ async fn an_answer_after_a_restart_still_starts_one_agent() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "the fake CLIs are POSIX shell")]
+async fn attachments_past_the_limits_stay_behind_and_the_job_says_so() {
+    let s = setup(4).await;
+    let text = |name: &str, size: usize| Attachment::Text {
+        name: name.to_string(),
+        text: "x".repeat(size),
+    };
+    let mut files = vec![text("huge.log", 100 * 1024 + 1)];
+    files.extend((2..=6).map(|n| text(&format!("{n}.log"), 10)));
+    let id = s
+        .create_from("Read these", Some(s.webshop), JobOrigin::You, files)
+        .await;
+    s.started(id).await;
+    let kept = std::fs::read_dir(s.path("job-files").join(id.to_string())).unwrap();
+    assert_eq!(kept.count(), 4);
+    let said: Vec<String> = s
+        .orch
+        .job_get(id)
+        .unwrap()
+        .thread
+        .into_iter()
+        .filter(|e| e.from == ThreadFrom::Podium)
+        .map(|e| e.text)
+        .collect();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[0].contains("huge.log") && said[0].contains("100 kB"));
+    assert!(said[1].contains("6.log") && said[1].contains("at most 5"));
+    s.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "the fake CLIs are POSIX shell")]
 async fn a_message_while_the_router_is_busy_is_not_lost_and_starts_no_second_agent() {
     let s = setup(4).await;
     let answer = s.path("go");

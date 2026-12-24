@@ -109,12 +109,15 @@ impl Orchestrator {
                 })
             }
         };
-        if attachments
-            .iter()
-            .any(|a| matches!(a, Attachment::Path { path } if !Path::new(path).is_absolute()))
-        {
+        // Control characters too: the path goes into the agent's prompt, on a
+        // line of its own.
+        if attachments.iter().any(|a| {
+            matches!(a, Attachment::Path { path }
+                if !Path::new(path).is_absolute() || path.contains(char::is_control))
+        }) {
             return Err(CoreError::InvalidInput(
-                "an attachment's file path must be absolute".to_string(),
+                "an attachment's file path must be absolute and without control characters"
+                    .to_string(),
             ));
         }
         let names = attachments
@@ -359,6 +362,9 @@ pub(super) mod tests {
         TOLD.take()
     }
 
+    /// How a late "Yes" to [`ask`] reads.
+    const LATE_YES: &str = "The user's answer to your question \"Merge now?\": Yes";
+
     fn waiting(orch: &Orchestrator) -> usize {
         orch.answer_waiters.lock().unwrap().len()
     }
@@ -460,7 +466,7 @@ pub(super) mod tests {
         let id = job(&orch).await;
         let question = ask(&orch, id, QuestionTo::You);
         orch.job_answer(id, question, "Yes").await.unwrap();
-        assert_eq!(told(), vec!["Yes"]);
+        assert_eq!(told(), vec![LATE_YES]);
         assert_eq!(orch.job_wait_answer(id, question, LONG).await, None);
         assert!(told().is_empty());
         assert_eq!(waiting(&orch), 0);
@@ -473,7 +479,22 @@ pub(super) mod tests {
         assert_eq!(wait.await.unwrap(), None);
         assert_eq!(waiting(&orch), 0);
         orch.job_answer(id, question, "Yes").await.unwrap();
-        assert_eq!(told(), vec!["Yes"]);
+        assert_eq!(told(), vec![LATE_YES]);
+    }
+
+    #[tokio::test]
+    async fn a_late_answer_names_its_question_on_one_line_and_is_no_command() {
+        let orch = Orchestrator::new();
+        let id = job(&orch).await;
+        let text = format!("Which one?\n\n1. {}", "x".repeat(300));
+        let question = orch.job_ask(id, &text, &[], None, QuestionTo::You).unwrap();
+        orch.job_answer(id, question, "/clear").await.unwrap();
+        let told = told().remove(0);
+        let question = told
+            .strip_prefix("The user's answer to your question \"Which one? 1. x")
+            .and_then(|rest| rest.strip_suffix("\": /clear"))
+            .unwrap_or_else(|| panic!("{told}"));
+        assert_eq!(question.chars().count(), 200 - "Which one? 1. x".len());
     }
 
     #[tokio::test]
@@ -483,7 +504,7 @@ pub(super) mod tests {
         assert!(wait.await.unwrap_err().is_cancelled());
         assert_eq!(waiting(&orch), 0);
         orch.job_answer(id, question, "Yes").await.unwrap();
-        assert_eq!(told(), vec!["Yes"]);
+        assert_eq!(told(), vec![LATE_YES]);
     }
 
     #[tokio::test]
@@ -499,7 +520,7 @@ pub(super) mod tests {
         assert!(told().is_empty());
         drop(wait);
         answer.await.unwrap();
-        assert_eq!(told(), vec!["Yes"]);
+        assert_eq!(told(), vec![LATE_YES]);
         assert_eq!(waiting(&orch), 0);
     }
 
