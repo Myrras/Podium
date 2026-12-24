@@ -1,0 +1,185 @@
+/** The line that starts a job: type, paste or drop files, press Enter. */
+
+import { useRef, useState } from "react";
+
+import type { Attachment, ProjectId } from "../../ipc/types";
+import { useJobStore } from "../../state/jobStore";
+import { toastError } from "../../state/toastStore";
+import { CloseIcon } from "../icons";
+import { useAutoGrow } from "./useAutoGrow";
+import styles from "./JobComposer.module.css";
+
+// Both mirror the backend's caps.
+const MAX_ATTACHMENTS = 5;
+const MAX_INLINE_TEXT_BYTES = 100_000;
+const TEXT_NAME =
+  /\.(txt|md|log|json|ya?ml|toml|csv|tsx?|jsx?|rs|py|go|java|[ch](pp)?|css|html|xml|sh|conf|ini)$/i;
+
+type Pending = Exclude<Attachment, { kind: "path" }> & { id: string };
+
+function base64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve((reader.result as string).split(",")[1]);
+    reader.onerror = () => reject(reader.error as Error);
+    reader.readAsDataURL(file);
+  });
+}
+
+// ponytail: a second copy of AssistantChat's file rules, which it does not
+// export; the old chat is removed in the last wave.
+async function toPending(file: File): Promise<Pending | null> {
+  const id = crypto.randomUUID();
+  if (file.type.startsWith("image/")) {
+    return {
+      id,
+      kind: "image",
+      name: file.name || "pasted-image.png",
+      mediaType: file.type,
+      data: await base64(file),
+    };
+  }
+  const textual =
+    file.type.startsWith("text/") ||
+    file.type === "application/json" ||
+    TEXT_NAME.test(file.name);
+  if (!textual || file.size > MAX_INLINE_TEXT_BYTES) return null;
+  return {
+    id,
+    kind: "text",
+    name: file.name || "pasted-text.txt",
+    text: await file.text(),
+  };
+}
+
+export function JobComposer({
+  projectId,
+  onCreated,
+  autoFocus,
+}: {
+  projectId?: ProjectId;
+  onCreated?: (id: string) => void;
+  autoFocus?: boolean;
+}) {
+  const create = useJobStore((s) => s.create);
+  const [text, setText] = useState("");
+  const [files, setFiles] = useState<Pending[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const inFlight = useRef(false);
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useAutoGrow(ref, text);
+
+  async function add(dropped: File[]) {
+    for (const file of dropped) {
+      const item = await toPending(file);
+      if (!item) {
+        toastError(
+          "File not added",
+          `${file.name}: only images and small text files.`,
+        );
+        continue;
+      }
+      setFiles((current) => {
+        if (current.length < MAX_ATTACHMENTS) return [...current, item];
+        return current;
+      });
+    }
+  }
+
+  async function submit() {
+    const request = text.trim();
+    if (!request || inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    const sent = files;
+    const id = await create(
+      request,
+      projectId,
+      sent.map(({ id: _, ...attachment }) => attachment),
+    );
+    inFlight.current = false;
+    setBusy(false);
+    if (id === null) return;
+    setText("");
+    // Files added while it was being created stay for the next job.
+    setFiles((current) => current.filter((f) => !sent.includes(f)));
+    onCreated?.(id);
+  }
+
+  return (
+    <form
+      className={styles.composer}
+      data-dragover={dragOver || undefined}
+      onSubmit={(e) => {
+        e.preventDefault();
+        void submit();
+      }}
+      // The webview's own drag-drop is off, so these are the HTML5 events.
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragOver(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null))
+          setDragOver(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragOver(false);
+        void add(Array.from(e.dataTransfer.files));
+      }}
+    >
+      {files.length > 0 && (
+        <ul className={styles.files} aria-label="Attachments">
+          {files.map((f) => (
+            <li key={f.id}>
+              <span>{f.name}</span>
+              <button
+                type="button"
+                className="ghost"
+                aria-label={`Remove ${f.name}`}
+                onClick={() =>
+                  setFiles((current) => current.filter((c) => c !== f))
+                }
+              >
+                <CloseIcon />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className={styles.row}>
+        <textarea
+          ref={ref}
+          rows={1}
+          value={text}
+          readOnly={busy}
+          autoFocus={autoFocus}
+          aria-label="Give a job"
+          placeholder="What needs doing?"
+          onChange={(e) => setText(e.target.value)}
+          onPaste={(e) => {
+            const pasted = Array.from(e.clipboardData.files);
+            if (pasted.length === 0) return;
+            e.preventDefault();
+            void add(pasted);
+          }}
+          onKeyDown={(e) => {
+            if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing)
+              return;
+            e.preventDefault();
+            void submit();
+          }}
+        />
+        <button
+          type="submit"
+          className="primary"
+          disabled={busy || !text.trim()}
+        >
+          Start
+        </button>
+      </div>
+    </form>
+  );
+}

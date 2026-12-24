@@ -1,0 +1,49 @@
+/** Fictitious jobs for the tests beside these components. */
+
+import type { JobSummary, ThreadEntry } from "../../ipc/jobs";
+
+export function job(over: Partial<JobSummary> = {}): JobSummary {
+  return {
+    id: "job-1",
+    title: "Fix the sample export",
+    state: "working",
+    origin: { type: "you" },
+    project: { root: "/tmp/sample", name: "sample-app" },
+    agent: { name: "Ada" },
+    statusLine: "Reading the files",
+    attachments: [],
+    linked: [],
+    seen: true,
+    createdAt: "2024-04-03T12:00:00Z",
+    updatedAt: "2024-04-03T12:00:00Z",
+    ...over,
+  };
+}
+
+export const asking = (over: Partial<JobSummary> = {}) =>
+  job({
+    state: "needsYou",
+    question: {
+      id: "q-1",
+      text: "Fix the code or the test?",
+      options: ["Change the test", "Fix the code"],
+      recommended: 1,
+      to: "you",
+    },
+    ...over,
+  });
+
+export const colleague: JobSummary["origin"] = {
+  type: "colleague",
+  name: "Sanne",
+  source: "Slack",
+  conversation: "c-1",
+  thread: "t-1",
+  trusted: true,
+};
+
+export const entry = (
+  id: string,
+  from: ThreadEntry["from"],
+  text: string,
+): ThreadEntry => ({ id, from, text, at: "2024-04-03T12:00:00Z" });
