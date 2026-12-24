@@ -92,11 +92,17 @@ export function FloorMap() {
   const hasViewport = useFloorStore(
     (s) => s.viewport.w > 0 && s.viewport.h > 0,
   );
+  // Projects are restored one by one: refit while "all" is still framed. A ref, so a remount alone does not.
+  const roomCount = useRef(rooms.length);
   useEffect(() => {
-    const { fitted, moved } = useFloorStore.getState();
-    if (fitted || !hasViewport || rooms.length === 0) return;
-    useFloorStore.setState({ fitted: true });
-    if (!moved) jumpTo("all");
+    const changed = roomCount.current !== rooms.length;
+    roomCount.current = rooms.length;
+    if (!hasViewport || rooms.length === 0) return;
+    const { fitted, moved, focus } = useFloorStore.getState();
+    if (!fitted) {
+      useFloorStore.setState({ fitted: true });
+      if (!moved) jumpTo("all");
+    } else if (changed && focus === "all") jumpTo("all");
   }, [hasViewport, rooms.length]);
 
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {

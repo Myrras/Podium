@@ -127,23 +127,36 @@ export function Popover({
   };
   const closeRef = useRef(close);
   closeRef.current = close;
+  // Set by Esc and × (not an outside mousedown): the blur hides from the cleanup below that focus was inside.
+  const refocus = useRef(false);
+  const dismiss = () => {
+    refocus.current = !!ref.current?.contains(document.activeElement);
+    close();
+  };
 
-  // Placed on open, on window resize, when the anchor or popover resizes, and
-  // after each `follow` move; an animated one (a camera jump) is followed frame
-  // by frame for its --dur-4 transition (MOTION.slow), then the loop stops.
+  // Placed on open, on window resize, when the anchor or popover resizes (not
+  // by its own corner handle), and after each `follow` move; an animated one (a
+  // camera jump) is followed frame by frame for its --dur-4 transition
+  // (MOTION.slow), then the loop stops.
   useLayoutEffect(() => {
     const el = ref.current;
     if (!anchor || !el) return;
     let last = "";
     let raf = 0;
     let until = 0;
+    // The corner handle writes an inline size (see useSavedSize).
+    const inlineSize = () => `${el.style.width},${el.style.height}`;
+    let inline = inlineSize();
+    const keyOf = (r: DOMRect) =>
+      `${r.x},${r.y},${r.width},${r.height},${el.offsetWidth},${el.offsetHeight},${window.innerWidth},${window.innerHeight}`;
     const place = () => {
       // Its fixture unmounted (e.g. the last service removed): close, do not jump to 0,0.
       if (!anchor.isConnected) return closeRef.current();
       const r = anchor.getBoundingClientRect();
-      const key = `${r.x},${r.y},${r.width},${r.height},${el.offsetWidth},${el.offsetHeight},${window.innerWidth},${window.innerHeight}`;
+      const key = keyOf(r);
       if (key === last) return;
       last = key;
+      inline = inlineSize();
       const p = placePopover(
         { x: r.x, y: r.y, w: r.width, h: r.height },
         { w: el.offsetWidth, h: el.offsetHeight },
@@ -169,7 +182,18 @@ export function Popover({
     window.addEventListener("resize", place);
     // jsdom has no ResizeObserver.
     const ro =
-      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver((entries) => {
+            // A drag of the corner: moving now would pull it from under the pointer.
+            if (
+              entries.every((e) => e.target === el) &&
+              inline !== inlineSize()
+            ) {
+              inline = inlineSize();
+              last = keyOf(anchor.getBoundingClientRect());
+            } else place();
+          });
     ro?.observe(anchor);
     ro?.observe(el);
     return () => {
@@ -178,15 +202,20 @@ export function Popover({
       window.removeEventListener("resize", place);
       ro?.disconnect();
     };
-  }, [anchor, follow]);
+    // sizeKey: useSavedSize just set or cleared the inline size, so place again.
+  }, [anchor, follow, sizeKey]);
 
   // Focus in, so Esc works right after the click on the fixture; hand it back on close.
   useLayoutEffect(() => {
     const el = ref.current;
     if (!anchor || !el) return;
     if (!el.contains(document.activeElement)) el.focus({ preventScroll: true });
+    refocus.current = false;
     return () => {
-      if (el.contains(document.activeElement) && anchor.isConnected)
+      const at = document.activeElement;
+      // On body only: whatever onClose focused keeps the focus.
+      const lost = refocus.current && at === document.body;
+      if ((el.contains(at) || lost) && anchor.isConnected)
         anchor.focus?.({ preventScroll: true });
     };
   }, [anchor]);
@@ -229,7 +258,7 @@ export function Popover({
           ref.current?.contains(e.target as Node)
         ) {
           e.stopPropagation();
-          close();
+          dismiss();
         }
       }}
     >
@@ -254,7 +283,7 @@ export function Popover({
           </h2>
         )}
         <div ref={setHeader} className={styles.slot} />
-        <button type="button" aria-label="Close" onClick={close}>
+        <button type="button" aria-label="Close" onClick={dismiss}>
           <CloseIcon />
         </button>
       </header>

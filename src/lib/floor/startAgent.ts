@@ -3,7 +3,7 @@ import { useAssistantStore } from "../../state/assistantStore";
 import { useFloorStore } from "../../state/floorStore";
 import { useLayoutStore } from "../../state/layoutStore";
 import { useProjectStore } from "../../state/projectStore";
-import { addSelectedItems } from "../selection";
+import { setSelectedProject } from "../selection";
 
 /**
  * The + on a nameplate: adds the project as assistant context when it is on and
@@ -20,9 +20,7 @@ export function startAgentIn(
     useAssistantStore.getState().enabled &&
     useLayoutStore.getState().assistantOpen;
   if (draft) {
-    addSelectedItems([
-      { kind: "project", projectId: project.id, id: project.id },
-    ]);
+    setSelectedProject(project.id);
     useAssistantStore.getState().requestFocus();
   } else {
     useFloorStore.getState().setAgentModal({ projectId: project.id });

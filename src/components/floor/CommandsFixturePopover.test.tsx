@@ -12,8 +12,23 @@ const run = vi.hoisted(() => vi.fn());
 vi.mock("../../ipc/commands", () => ({ projectJustRecipes: recipes }));
 vi.mock("../../lib/terminals", () => ({ runCommand: run }));
 vi.mock("../TerminalCommandsModal", () => ({
-  TerminalCommandsModal: ({ open }: { open: boolean }) =>
-    open ? <div role="dialog">Commands modal</div> : null,
+  TerminalCommandsModal: ({
+    open,
+    worktree,
+    onRun,
+  }: {
+    open: boolean;
+    worktree?: { name: string };
+    onRun: (command: string, name: string) => void;
+  }) =>
+    open ? (
+      <div role="dialog">
+        Commands modal
+        <button onClick={() => onRun("pnpm lint", "Lint")}>
+          Run in {worktree?.name ?? "root"}
+        </button>
+      </div>
+    ) : null,
 }));
 
 import type { ProjectInfo } from "../../ipc/types";
@@ -73,6 +88,27 @@ describe("CommandsFixturePopover", () => {
     await screen.findByText("Dev");
     fireEvent.click(screen.getByLabelText("Edit commands"));
     expect(screen.getByRole("dialog")).toBeTruthy();
+  });
+
+  it("runs from Edit commands in the shown worktree", async () => {
+    const anchor = document.createElement("button");
+    document.body.append(anchor);
+    render(
+      <CommandsFixturePopover
+        projectId="p1"
+        itemId={null}
+        anchor={anchor}
+        worktree={{ name: "wt-a", path: "/x/a", branch: "b", inUse: false }}
+      />,
+    );
+    fireEvent.click(screen.getByLabelText("Edit commands"));
+    fireEvent.click(screen.getByRole("button", { name: "Run in wt-a" }));
+    expect(run).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "p1" }),
+      "pnpm lint",
+      "Lint (wt-a)",
+      ".podium/worktrees/wt-a",
+    );
   });
 
   it("shows the empty state", async () => {

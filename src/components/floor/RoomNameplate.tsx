@@ -9,7 +9,7 @@ import type { Rect, RoomModel } from "../../lib/floor/types";
 import { newTerminal } from "../../lib/terminals";
 import { useFloorStore } from "../../state/floorStore";
 import { useLayoutStore } from "../../state/layoutStore";
-import { BoardIcon, TerminalIcon, WorktreeIcon } from "../icons";
+import { BoardIcon, ErrorIcon, TerminalIcon, WorktreeIcon } from "../icons";
 import { ProjectBadge } from "../ProjectBadge";
 import styles from "./RoomNameplate.module.css";
 
@@ -126,6 +126,16 @@ export function RoomNameplate({ room }: { room: RoomModel }) {
           {project.name}
         </span>
       </button>
+      {project.configError && (
+        <span
+          className={styles.configError}
+          role="img"
+          aria-label="podium.yml error"
+          title={project.configError}
+        >
+          <ErrorIcon size={13} />
+        </span>
+      )}
       {room.needs > 0 && (
         <span className={styles.needs} aria-label={`${room.needs} need you`}>
           ? {room.needs}

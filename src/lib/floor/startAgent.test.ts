@@ -34,6 +34,18 @@ describe("startAgentIn", () => {
     expect(useProjectStore.getState().activeProjectId).toBe("proj-1");
   });
 
+  it("replaces an earlier project, keeping other items", () => {
+    const todo = { kind: "todo" as const, projectId: "proj-1", id: "t1" };
+    useSelectionStore.setState({
+      items: [{ kind: "project", projectId: "proj-0", id: "proj-0" }, todo],
+    });
+    startAgentIn(project, plain);
+    expect(useSelectionStore.getState().items).toEqual([
+      todo,
+      { kind: "project", projectId: "proj-1", id: "proj-1" },
+    ]);
+  });
+
   it.each([
     ["Cmd held", { metaKey: true, ctrlKey: false }, true, true],
     ["Ctrl held", { metaKey: false, ctrlKey: true }, true, true],

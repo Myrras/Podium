@@ -69,6 +69,13 @@ beforeEach(() => {
 });
 
 describe("ProjectMenuPopover", () => {
+  it("shows the podium.yml error, only when there is one", () => {
+    setup().unmount();
+    expect(screen.queryByRole("alert")).toBeNull();
+    setup({ ...project, configError: "bad indent on line 3" });
+    expect(screen.getByRole("alert").textContent).toBe("bad indent on line 3");
+  });
+
   it("renames, blank becomes null", () => {
     setup();
     const input = screen.getByLabelText("Project name");

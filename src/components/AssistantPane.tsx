@@ -21,6 +21,7 @@ import {
   contextAttachment,
   useAssistantContext,
 } from "../lib/assistantContext";
+import { setSelectedProject } from "../lib/selection";
 import { textPreview } from "../lib/textPreview";
 import type { ChatMessage, ChatProposal } from "../state/assistantStore";
 import { useAssistantStore } from "../state/assistantStore";
@@ -353,12 +354,10 @@ export function AssistantPane() {
     setFocusTick((n) => n + 1);
     clearIncoming(null);
   }, [incoming, clearIncoming]);
-  // The + button asks for focus after adding its project as context: show a
-  // dismissed project chip again and focus the composer.
+  // The + button asks for focus after adding its project as context.
   const focusRequest = useAssistantStore((s) => s.focusRequest);
   useEffect(() => {
     if (focusRequest === 0) return;
-    setDismissed((d) => d.filter((k) => !k.startsWith("project:")));
     setFocusTick((n) => n + 1);
   }, [focusRequest]);
   useEffect(() => {
@@ -662,7 +661,12 @@ export function AssistantPane() {
                       className={styles.iconBtn}
                       aria-label={`Remove ${c.label} from context`}
                       title="Don't send this as context"
-                      onClick={() => setDismissed((d) => [...d, c.key])}
+                      onClick={() => {
+                        // The project is detached for good, so + can attach it anew.
+                        if (c.key.startsWith("project:"))
+                          setSelectedProject(null);
+                        else setDismissed((d) => [...d, c.key]);
+                      }}
                     >
                       <CloseIcon />
                     </button>

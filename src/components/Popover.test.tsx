@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { createPortal } from "react-dom";
-import { act } from "react";
+import { act, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { followCamera } from "../lib/floor/follow";
@@ -182,6 +182,66 @@ describe("Popover", () => {
     expect(document.activeElement).toBe(anchor);
   });
 
+  function Closable({
+    anchor,
+    then,
+  }: {
+    anchor: HTMLElement;
+    then?: () => void;
+  }) {
+    const [open, setOpen] = useState(true);
+    return open ? (
+      <Popover
+        anchor={anchor}
+        title="t"
+        onClose={() => {
+          setOpen(false);
+          then?.();
+        }}
+      >
+        <input aria-label="field" />
+      </Popover>
+    ) : null;
+  }
+
+  function closable(then?: () => void) {
+    const anchor = document.createElement("button");
+    const other = document.createElement("button");
+    document.body.append(anchor, other);
+    render(<Closable anchor={anchor} then={then && (() => then())} />);
+    screen.getByLabelText("field").focus();
+    return { anchor, other };
+  }
+
+  it.each([
+    [
+      "Esc",
+      () =>
+        fireEvent.keyDown(screen.getByLabelText("field"), { key: "Escape" }),
+    ],
+    ["×", () => fireEvent.click(screen.getByLabelText("Close"))],
+  ])("gives focus back to the anchor on %s", (_, close) => {
+    const { anchor } = closable();
+    close();
+    expect(screen.queryByRole("group")).toBeNull();
+    expect(document.activeElement).toBe(anchor);
+  });
+
+  it("leaves the anchor alone on an outside mousedown", () => {
+    const { anchor, other } = closable();
+    fireEvent.mouseDown(other);
+    expect(screen.queryByRole("group")).toBeNull();
+    expect(document.activeElement).not.toBe(anchor);
+  });
+
+  it("leaves focus with what onClose focused", () => {
+    const next = document.createElement("input");
+    document.body.append(next);
+    closable(() => next.focus());
+    fireEvent.click(screen.getByLabelText("Close"));
+    expect(document.activeElement).toBe(next);
+  });
+
   it("shows the count after the title", () => {
     const anchor = document.createElement("button");
     document.body.append(anchor);
@@ -354,11 +414,11 @@ describe("Popover sizeKey", () => {
   });
 
   it("saves a dragged size, not a content-driven one", () => {
-    const callbacks: (() => void)[] = [];
+    const callbacks: ((entries: unknown[]) => void)[] = [];
     vi.stubGlobal(
       "ResizeObserver",
       class {
-        constructor(cb: () => void) {
+        constructor(cb: (entries: unknown[]) => void) {
           callbacks.push(cb);
         }
         observe() {}
@@ -366,7 +426,7 @@ describe("Popover sizeKey", () => {
       },
     );
     const el = sized("sample");
-    const fire = () => act(() => callbacks.forEach((cb) => cb()));
+    const fire = () => act(() => callbacks.forEach((cb) => cb([])));
     fire();
     expect(localStorage.getItem("podium.size.sample")).toBeNull();
 
@@ -381,5 +441,101 @@ describe("Popover sizeKey", () => {
       h: 300,
     });
     expect(el).toHaveAttribute("data-sized");
+  });
+});
+
+describe("Popover corner drag", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** An anchor and popover width the test moves, with a ResizeObserver it fires. */
+  function dragged() {
+    const observers = new Set<{
+      targets: Element[];
+      cb: (entries: { target: Element }[]) => void;
+    }>();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        targets: Element[] = [];
+        cb: (entries: { target: Element }[]) => void;
+        constructor(cb: (entries: { target: Element }[]) => void) {
+          this.cb = cb;
+          observers.add(this);
+        }
+        observe(el: Element) {
+          this.targets.push(el);
+        }
+        disconnect() {
+          observers.delete(this);
+        }
+      },
+    );
+    const anchor = document.createElement("button");
+    document.body.append(anchor);
+    let x = 400;
+    anchor.getBoundingClientRect = () =>
+      ({ x, y: 50, width: 40, height: 20 }) as DOMRect;
+    const popover = (sizeKey?: string) => (
+      <Popover anchor={anchor} title="t" onClose={() => {}} sizeKey={sizeKey}>
+        x
+      </Popover>
+    );
+    const { rerender } = render(popover("sample"));
+    const el = screen.getByRole("group");
+    let width = 200;
+    Object.defineProperty(el, "offsetWidth", { get: () => width });
+    const fire = (target: Element) =>
+      act(() =>
+        observers.forEach((o) => {
+          if (o.targets.includes(target)) o.cb([{ target }]);
+        }),
+      );
+    fire(el);
+    expect(el.style.left).toBe("320px");
+    const drag = () => {
+      el.style.width = "300px";
+      width = 300;
+      fire(el);
+    };
+    return {
+      el,
+      anchor,
+      fire,
+      drag,
+      moveTo: (to: number) => (x = to),
+      resizeTo: (w: number) => (width = w),
+      setSizeKey: (k?: string) => rerender(popover(k)),
+    };
+  }
+
+  afterEach(() => localStorage.removeItem("podium.size.sample"));
+
+  it("stays put while its corner is dragged", () => {
+    const { el, fire, drag } = dragged();
+    drag();
+    expect(el.style.left).toBe("320px");
+    fire(el);
+    expect(el.style.left).toBe("320px");
+  });
+
+  it("places again for a window resize, its anchor and its content", () => {
+    const { el, anchor, fire, drag, moveTo, resizeTo } = dragged();
+    drag();
+    fireEvent(window, new Event("resize"));
+    expect(el.style.left).toBe("320px");
+    resizeTo(320);
+    fire(el);
+    expect(el.style.left).toBe("260px");
+    moveTo(500);
+    fire(anchor);
+    expect(el.style.left).toBe("360px");
+  });
+
+  it("places again when sizeKey changes the size", () => {
+    const { el, drag, setSizeKey } = dragged();
+    drag();
+    setSizeKey(undefined);
+    expect(el.style.width).toBe("");
+    expect(el.style.left).toBe("270px");
   });
 });

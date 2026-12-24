@@ -101,11 +101,11 @@ Settings > General > Appearance > View.
   only hide). Click the agent's name to rename it; **Resume** is in the header, and
   **Next: _name_** steps through waiting agents. There are no answer buttons: type the answer.
 - **Nameplate.** **+** starts an agent: with the assistant on and its panel open
-  it adds the project as assistant context, otherwise (or with Cmd/Ctrl held) it opens the New
+  it adds the project as assistant context (one project at a time), otherwise (or with Cmd/Ctrl held) it opens the New
   agent screen. The board icon opens the Git board and the terminal icon a new terminal, opened in the modal. A
-  **Worktrees** button lists them (with a reload icon); each row has icons to open its
-  agent, open a terminal, run a command in the worktree, and remove it. **⋯** is the project menu:
-  rename, colour, Git board (a modal over the floor; Esc or a click beside it closes it), Reload podium.yml, Remove project. **Add project...** is
+  **Worktrees** button lists them (with a reload icon); each row has icons to open a
+  terminal and run a command in the worktree (both only with Terminals on), and to remove it (not while a process runs there). **⋯** is the project menu:
+  rename, colour, Git board (a modal over the floor; Esc or a click beside it closes it), Reload podium.yml, Remove project. A `podium.yml` error shows as an icon on the nameplate and as text in **⋯**. **Add project...** is
   the last chip in the header.
 - **Waypoints.** A room that needs you while out of view gets a marker on the edge
   of the map with an amber **?** (waiting agents) or red **!** (crashed) count;

@@ -60,6 +60,8 @@ export function FloorBoardModal() {
         aria-label="Git board"
         tabIndex={-1}
         onKeyDown={(e) => {
+          // A modal portalled out of the board bubbles here: its keys are its own.
+          if (!e.currentTarget.contains(e.target as Node)) return;
           trapTab(e);
           // The search field handles (and prevents) its own Esc.
           if (e.key === "Escape" && !e.defaultPrevented) close();

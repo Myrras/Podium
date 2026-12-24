@@ -235,6 +235,37 @@ describe("FloorMap", () => {
       expect(jumpTo).not.toHaveBeenCalled();
     });
 
+    it("fits all again as more rooms arrive, only while all is framed", () => {
+      rooms = [allRooms[0]];
+      const { rerender, unmount } = render(<FloorMap />);
+      act(() => resize(800, 600));
+      // The real jumpTo("all") leaves this focus behind.
+      useFloorStore.setState({ focus: "all" });
+      jumpTo.mockClear();
+
+      rooms = allRooms;
+      rerender(<FloorMap />);
+      expect(jumpTo).toHaveBeenCalledExactlyOnceWith("all");
+      jumpTo.mockClear();
+
+      // A dragged room: new rooms, same count.
+      rooms = [...allRooms];
+      rerender(<FloorMap />);
+      expect(jumpTo).not.toHaveBeenCalled();
+
+      for (const focus of [null, "p1" as never]) {
+        useFloorStore.setState({ focus });
+        rooms = rooms.length === 2 ? [allRooms[0]] : allRooms;
+        rerender(<FloorMap />);
+      }
+      expect(jumpTo).not.toHaveBeenCalled();
+
+      useFloorStore.setState({ focus: "all" });
+      unmount();
+      render(<FloorMap />);
+      expect(jumpTo).not.toHaveBeenCalled();
+    });
+
     it("does not fit again after a remount (closing the Git board)", () => {
       const { unmount } = render(<FloorMap />);
       act(() => resize(800, 600));

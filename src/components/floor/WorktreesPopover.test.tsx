@@ -72,11 +72,11 @@ const used: WorktreeInfo = {
   branch: "b",
   inUse: true,
 };
-const agent = {
-  id: "a1",
+const running = {
+  id: "t1",
   projectId: "p1",
-  name: "Bot One",
-  kind: { kind: "agent", adapter: "claude" },
+  name: "Shell",
+  kind: { kind: "terminal" },
   status: { state: "running", pid: 1, since: "x" },
   worktree: "wt-b",
 } as unknown as ProcessInfo;
@@ -91,7 +91,7 @@ function Host() {
 function setup(p = project) {
   useProjectStore.setState({ projects: [p] }, false);
   useWorktreeStore.setState({ worktreesByProject: { p1: [free, used] } });
-  useProcessStore.setState({ processes: [agent], activeProcessId: null });
+  useProcessStore.setState({ processes: [running] });
   useFloorStore
     .getState()
     .openPopover({ projectId: "p1", kind: "worktrees", itemId: null });
@@ -133,11 +133,12 @@ describe("WorktreesPopover", () => {
     expect(btn("Reload worktrees")).toBeTruthy();
   });
 
-  it("lists worktrees as Free or with the agent name", () => {
+  it("lists the worktrees without an agent label", () => {
     setup();
     expect(screen.getByText("wt-a")).toBeTruthy();
-    expect(screen.getByText("Free")).toBeTruthy();
-    expect(screen.getByText("Bot One")).toBeTruthy();
+    expect(screen.getByText("wt-b")).toBeTruthy();
+    expect(screen.queryByText("Free")).toBeNull();
+    expect(screen.queryByRole("button", { name: /agent/ })).toBeNull();
   });
 
   it("opens a terminal in the worktree", async () => {
@@ -148,10 +149,10 @@ describe("WorktreesPopover", () => {
     await waitFor(() => expect(useFloorStore.getState().terminalId).toBe("t9"));
   });
 
-  it("has no terminal icon when terminals are off", () => {
+  it("has no terminal or command icon when terminals are off", () => {
     setup({ ...project, sections: { ...project.sections, terminals: false } });
     expect(
-      screen.queryByRole("button", { name: /Open a terminal/ }),
+      screen.queryByRole("button", { name: /Open a terminal|Run a command/ }),
     ).toBeNull();
   });
 
@@ -173,7 +174,7 @@ describe("WorktreesPopover", () => {
     setup();
     fireEvent.click(btn("Run a command in wt-a"));
     fireEvent.click(btn("Back to the worktrees"));
-    expect(screen.getByText("Free")).toBeTruthy();
+    expect(btn("Run a command in wt-a")).toBeTruthy();
   });
 
   it("removes a free worktree", async () => {
@@ -257,13 +258,17 @@ describe("WorktreesPopover", () => {
     );
   });
 
-  it("an in-use worktree opens its agent and has no remove", () => {
+  it("has no remove while a process runs in it, whatever inUse says", () => {
     setup();
+    act(() =>
+      useProcessStore.setState({
+        processes: [{ ...running, worktree: "wt-a" }],
+      }),
+    );
     expect(
-      screen.queryByRole("button", { name: "Remove worktree wt-b" }),
+      screen.queryByRole("button", { name: "Remove worktree wt-a" }),
     ).toBeNull();
-    fireEvent.click(btn("Open the agent in wt-b"));
-    expect(useFloorStore.getState().terminalId).toBe("a1");
-    expect(useProcessStore.getState().activeProcessId).toBe("a1");
+    // wt-b still says inUse, but nothing runs in it.
+    expect(btn("Remove worktree wt-b")).toBeTruthy();
   });
 });
