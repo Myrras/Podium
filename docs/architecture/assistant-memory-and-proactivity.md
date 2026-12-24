@@ -18,11 +18,14 @@ job's thread that starts with "always", "never", "from now on", "altijd",
 user's own typed text).
 
 **Who reads which.** Only rules that are on. The dispatcher's router picks
-from the ones that count everywhere; a job's agent gets the picked ones (all of
-them when no router ran) plus every rule of its project, looked up when it
-starts, at most 8 KiB of text. The assistant's prompt (`# Your memory`, read
-at spawn, so a change reaches a *running* session only on its next one) holds
-the ones that count everywhere, one `- ` line each.
+from the ones that count everywhere; a job's agent gets the rules of its project
+first, then the picked ones (all of them when none were picked), looked up when
+it starts, at most 8 KiB of text. A job of a known project passes the router
+only when its rules do not fit: then only the router's `rules` count, never its
+project, kind or title, and a failed call starts the agent with what fits. Rules
+still left out are noted once in the job's thread. The assistant's prompt
+(`# Your memory`, read at spawn, so a change reaches a *running* session only on
+its next one) holds the ones that count everywhere, one `- ` line each.
 
 **The assistant's writes.** `update_assistant_memory` replaces that list: a new
 line becomes a rule, a line left out is removed, except a rule of the user's

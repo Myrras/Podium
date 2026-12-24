@@ -19,8 +19,9 @@ use crate::assistant::{requires_proposal_for, Attachment, AttachmentInfo};
 use crate::error::{CoreError, CoreResult};
 use crate::ids::JobId;
 use crate::jobs::{
-    one_line, Asked, DispatchNotes, Job, JobAgent, JobOrigin, JobProject, JobState, Place,
-    QuestionTo, ThreadEntry, ThreadFrom, CANCEL, GO_ON, MAX_OPTIONS, MAX_OPTION_CHARS, START,
+    one_line, Asked, DispatchNotes, Job, JobAgent, JobOrigin, JobProject, JobState, JobSummary,
+    Place, QuestionTo, ThreadEntry, ThreadFrom, CANCEL, GO_ON, MAX_OPTIONS, MAX_OPTION_CHARS,
+    START,
 };
 use crate::router::{self, Choice, Routed, RouterConfig, Said};
 use crate::subagent::{SubagentKind, SubagentPhase};
@@ -196,10 +197,7 @@ impl Orchestrator {
         loop {
             let job = self.jobs.get(id)?;
             let summary = &job.summary;
-            if summary.agent.is_some()
-                || summary.question.is_some()
-                || !matches!(summary.state, JobState::Starting | JobState::Working)
-            {
+            if !wants_agent(summary) {
                 return Ok(None);
             }
             let notes = &job.dispatch;
@@ -279,13 +277,45 @@ impl Orchestrator {
     async fn route(&self, job: &Job, open: &[OpenProject]) -> CoreResult<Option<Routed>> {
         let id = job.summary.id;
         self.job_set_status_line(id, "Choosing a project…")?;
-        // Project rules need no picking: they all go to that project's agents.
-        let memory: Vec<String> = self
-            .rules()
+        let memory = self.rules_to_pick_from();
+        let Some(routed) = self.ask_router(job, open, &memory).await else {
+            return Ok(None);
+        };
+        let routed = match routed {
+            Ok(routed) => routed,
+            Err(why) => {
+                let why = format!("No project was chosen: {why}.");
+                self.dispatch_failed(id, None, &why)?;
+                return Ok(None);
+            }
+        };
+        self.jobs.edit(id, |job| {
+            // A colleague's has one, and this one was made from their words.
+            if let (Some(title), JobOrigin::You) = (&routed.title, &job.summary.origin) {
+                job.summary.title = title.clone();
+            }
+            job.dispatch.rules = Some(routed.rules.iter().map(|at| memory[*at].clone()).collect());
+        })?;
+        Ok(Some(routed))
+    }
+
+    /// The rules the router picks from. Project rules need no picking: they
+    /// all go to that project's agents.
+    fn rules_to_pick_from(&self) -> Vec<String> {
+        self.rules()
             .on(None)
             .into_iter()
             .map(|rule| rule.text)
-            .collect();
+            .collect()
+    }
+
+    /// One router call on `job`. `None` when Podium quits first.
+    async fn ask_router(
+        &self,
+        job: &Job,
+        open: &[OpenProject],
+        memory: &[String],
+    ) -> Option<Result<Routed, &'static str>> {
         let config = {
             let assistant = self.assistant.config.lock().expect(LOCK_POISONED);
             RouterConfig::new(assistant.command.clone(), assistant.cwd.clone())
@@ -315,33 +345,66 @@ impl Orchestrator {
                         .into_owned(),
                 })
                 .collect(),
-            memory: &memory,
+            memory,
         };
         let mut stopped = self.dispatcher.stopped.subscribe();
-        let routed = tokio::select! {
+        tokio::select! {
             routed = async {
                 let _slot = self.dispatcher.routers.acquire().await;
                 router::route(&config, &request).await
-            } => routed,
+            } => Some(routed),
             // The next run asks what to do with it.
-            _ = stopped.wait_for(|stopped| *stopped) => return Ok(None),
-        };
-        let routed = match routed {
-            Ok(routed) => routed,
-            Err(why) => {
-                let why = format!("No project was chosen: {why}.");
-                self.dispatch_failed(id, None, &why)?;
-                return Ok(None);
-            }
-        };
-        self.jobs.edit(id, |job| {
-            // A colleague's has one, and this one was made from their words.
-            if let (Some(title), JobOrigin::You) = (&routed.title, &job.summary.origin) {
-                job.summary.title = title.clone();
-            }
-            job.dispatch.rules = Some(routed.rules.iter().map(|at| memory[*at].clone()).collect());
-        })?;
-        Ok(Some(routed))
+            _ = stopped.wait_for(|stopped| *stopped) => None,
+        }
+    }
+
+    /// Have the router pick the rules when those for an agent at `root` do
+    /// not all fit and none were picked: a job of a known project never went
+    /// past it. Only its rules count. `false` when the job must not start now.
+    async fn pick_rules(
+        &self,
+        id: JobId,
+        root: Option<&str>,
+        open: &[OpenProject],
+    ) -> CoreResult<bool> {
+        let job = self.jobs.get(id)?;
+        let size: usize = self.rules().on(root).iter().map(|r| r.text.len()).sum();
+        let memory = self.rules_to_pick_from();
+        if job.dispatch.rules.is_some() || size <= MAX_RULE_BYTES || memory.is_empty() {
+            return Ok(true);
+        }
+        self.job_set_status_line(id, "Choosing the rules…")?;
+        match self.ask_router(&job, open, &memory).await {
+            None => return Ok(false),
+            Some(Ok(routed)) => self.jobs.edit(id, |job| {
+                let picked = routed.rules.iter().map(|at| memory[*at].clone());
+                job.dispatch.rules = Some(picked.collect());
+            })?,
+            // The agent starts with what fits.
+            Some(Err(_)) => {}
+        }
+        // It may have been closed, or a colleague wrote, in the meantime.
+        Ok(wants_agent(&self.jobs.get(id)?.summary))
+    }
+
+    /// The rules for an agent at `root`, its project's own first, and how many
+    /// did not fit.
+    fn job_rules(&self, root: Option<&str>, picked: Option<&[String]>) -> (Vec<String>, usize) {
+        let mut rules = self.rules().on(root);
+        rules
+            .retain(|rule| rule.project.is_some() || picked.is_none_or(|p| p.contains(&rule.text)));
+        // Stable: each half keeps its order.
+        rules.sort_by_key(|rule| rule.project.is_none());
+        let wanted = rules.len();
+        let mut size = 0;
+        rules.retain(|rule| {
+            let fits = size + rule.text.len() <= MAX_RULE_BYTES;
+            size += if fits { rule.text.len() } else { 0 };
+            fits
+        });
+        let left_out = wanted - rules.len();
+        let lines = rules.into_iter().map(|rule| format!("- {}", rule.text));
+        (lines.collect(), left_out)
     }
 
     /// Ask which project it is, with the router's `found` ones as buttons.
@@ -374,6 +437,13 @@ impl Orchestrator {
         place: Place,
         open: &[OpenProject],
     ) -> CoreResult<Option<Uuid>> {
+        let root = match &place {
+            Place::Project(project) => Some(project.root.as_str()),
+            Place::Office(_) => None,
+        };
+        if !self.pick_rules(id, root, open).await? {
+            return Ok(None);
+        }
         let status = match &place {
             Place::Project(project) => format!("Starting an agent in {}…", project.name),
             Place::Office(_) => "Starting an agent…".to_string(),
@@ -404,7 +474,7 @@ impl Orchestrator {
     ) -> CoreResult<()> {
         let id = job.summary.id;
         let name = Some(job.summary.title.clone());
-        let (process, project, status) = match place {
+        let (process, project, status, left_out) = match place {
             Place::Project(wanted) => {
                 let project = open
                     .iter()
@@ -421,7 +491,7 @@ impl Orchestrator {
                 }
                 let project_id = project.id.ok_or(CoreError::ProjectNotFound)?;
                 let (_, wsl) = self.project_root_and_backend(project_id)?;
-                let prompt = self.job_prompt(job, open, wsl, Some(&project.root));
+                let (prompt, left_out) = self.job_prompt(job, open, wsl, Some(&project.root));
                 let process = self
                     .spawn_agent(
                         project_id,
@@ -435,10 +505,10 @@ impl Orchestrator {
                         None,
                     )
                     .await?;
-                (process, Some(project.clone()), "")
+                (process, Some(project.clone()), "", left_out)
             }
             Place::Office(kind) => {
-                let prompt = self.job_prompt(job, open, crate::platform::wsl(), None);
+                let (prompt, left_out) = self.job_prompt(job, open, crate::platform::wsl(), None);
                 let spawned = self.spawn_subagent(*kind, &prompt, name, None).await?;
                 let status = match spawned.state {
                     SubagentPhase::Queued => {
@@ -446,7 +516,7 @@ impl Orchestrator {
                     }
                     _ => "",
                 };
-                (spawned.process_id, None, status)
+                (spawned.process_id, None, status, left_out)
             }
         };
         let info = self.process_info(process);
@@ -479,7 +549,28 @@ impl Orchestrator {
         }
         // Its project may have closed since.
         self.sync_job_projects();
-        linked
+        linked?;
+        if left_out > 0 {
+            self.note_left_out(id, left_out)?;
+        }
+        Ok(())
+    }
+
+    /// Say in the thread that not every rule reached the agent, once.
+    fn note_left_out(&self, id: JobId, left_out: usize) -> CoreResult<()> {
+        const HOW: &str = "Turn off the ones you don't need under Settings → Assistant → Rules.";
+        let thread = self.jobs.get(id)?.thread;
+        if thread
+            .iter()
+            .any(|e| e.from == ThreadFrom::Podium && e.text.ends_with(HOW))
+        {
+            return Ok(());
+        }
+        let what = match left_out {
+            1 => "1 rule did not fit and was left out.".to_string(),
+            n => format!("{n} rules did not fit and were left out."),
+        };
+        self.job_add_entry(id, ThreadFrom::Podium, &format!("{what} {HOW}"))
     }
 
     /// Tell the user what went wrong and ask how to go on.
@@ -606,14 +697,14 @@ impl Orchestrator {
     }
 
     /// [`agent_prompt`] for an agent on backend `wsl`, in the project at
-    /// `root`.
+    /// `root`, and how many rules did not fit in it.
     fn job_prompt(
         &self,
         job: &Job,
         open: &[OpenProject],
         wsl: Option<&crate::platform::WslBackend>,
         root: Option<&str>,
-    ) -> String {
+    ) -> (String, usize) {
         let DispatchNotes { files, rules, .. } = &job.dispatch;
         let files: Vec<String> = files
             .iter()
@@ -623,31 +714,22 @@ impl Orchestrator {
             })
             .collect();
         // As they are now: one switched off since routing no longer counts.
-        let mut size = 0;
-        let rules: Vec<String> = self
-            .rules()
-            .on(root)
-            .into_iter()
-            .filter(|rule| {
-                rule.project.is_some()
-                    || rules
-                        .as_ref()
-                        .is_none_or(|picked| picked.contains(&rule.text))
-            })
-            .filter(|rule| {
-                let fits = size + rule.text.len() <= MAX_RULE_BYTES;
-                size += if fits { rule.text.len() } else { 0 };
-                fits
-            })
-            .map(|rule| format!("- {}", rule.text))
-            .collect();
-        agent_prompt(job, &files, &rules, |text| {
+        let (rules, left_out) = self.job_rules(root, rules.as_deref());
+        let prompt = agent_prompt(job, &files, &rules, |text| {
             [START, GO_ON, TRY_AGAIN, NO_PROJECT]
                 .iter()
                 .any(|button| text.trim().eq_ignore_ascii_case(button))
                 || find(open, text).is_some()
-        })
+        });
+        (prompt, left_out)
     }
+}
+
+/// Whether the dispatcher still has to find `job` an agent.
+fn wants_agent(job: &JobSummary) -> bool {
+    job.agent.is_none()
+        && job.question.is_none()
+        && matches!(job.state, JobState::Starting | JobState::Working)
 }
 
 /// What the agent starts with: the request exactly as it was made, then

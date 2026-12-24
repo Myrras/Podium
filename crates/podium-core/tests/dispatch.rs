@@ -627,3 +627,87 @@ async fn a_job_still_runs_with_the_assistant_off() {
     s.started(id).await;
     s.stop().await;
 }
+
+/// Rules of 1000 bytes each, on everywhere: nine or more do not all fit.
+fn big_rules(s: &Setup, count: usize) {
+    for i in 0..count {
+        let text = format!("Big{i:02} {}", "x".repeat(994));
+        s.orch.rules().add(&text, None).unwrap();
+    }
+}
+
+fn notices(job: &Job) -> Vec<&str> {
+    let podium = job.thread.iter().filter(|e| e.from == ThreadFrom::Podium);
+    podium
+        .map(|e| e.text.as_str())
+        .filter(|text| text.contains("did not fit"))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "the fake CLIs are POSIX shell")]
+async fn rules_that_do_not_fit_are_picked_from_also_for_a_known_project() {
+    let s = setup(4).await;
+    // Below the limit: no call.
+    big_rules(&s, 7);
+    rule_for(&s, "webshop", "Test the checkout");
+    let id = s.create("Fix the footer", Some(s.webshop)).await;
+    s.started(id).await;
+    assert!(s.asked().is_empty());
+
+    big_rules(&s, 3);
+    // Held back until the status line was seen.
+    let go = s.path("go");
+    s.router_answers(
+        r#"{"project":"planning","kind":"lookup","title":"Something else","rules":[4,1]}"#,
+    );
+    s.router(&format!(
+        "while [ ! -e '{}' ]; do sleep 0.05; done\ncat '{}'",
+        go.display(),
+        s.path("router-answer").display()
+    ));
+    let id = s.create("Fix the header", Some(s.webshop)).await;
+    s.until(id, "not picking", |job| {
+        job.summary.status_line == "Choosing the rules…"
+    })
+    .await;
+    std::fs::write(&go, "").unwrap();
+    let job = s.started(id).await;
+    // Only the rules of its answer count.
+    assert_eq!(project(&job), "webshop");
+    assert_eq!(job.summary.title, "Fix the header");
+    let (prompt, kind) = s.launches()[1].clone();
+    assert_eq!(kind, None);
+    // The project's first, then the picked ones in the list's order.
+    assert!(
+        prompt.contains("\n- Test the checkout\n- Work: Never  push on Fridays\n- Big01 x"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("Sam prefers") && !prompt.contains("Big00"));
+    assert!(notices(&job).is_empty());
+    s.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "the fake CLIs are POSIX shell")]
+async fn a_job_starts_with_what_fits_and_says_what_was_left_out() {
+    let s = setup(4).await;
+    big_rules(&s, 10);
+    rule_for(&s, "webshop", "Test the checkout");
+    s.router("exit 1");
+    let id = s.create("Fix the footer", Some(s.webshop)).await;
+    let job = s.started(id).await;
+    assert_eq!(job.summary.question, None);
+    assert!(!s.asked().is_empty());
+    let prompt = &s.launches()[0].0;
+    assert!(prompt.contains("\n- Test the checkout\n- Work: Never  push"));
+    assert!(prompt.contains("Big07") && !prompt.contains("Big08"));
+    assert_eq!(
+        notices(&job),
+        [
+            "2 rules did not fit and were left out. Turn off the ones you don't need under \
+          Settings → Assistant → Rules."
+        ]
+    );
+    s.stop().await;
+}
