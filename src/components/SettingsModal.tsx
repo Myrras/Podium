@@ -165,6 +165,9 @@ function McpClientCard({
   onClients: (clients: McpClientInfo[]) => void;
 }) {
   const [installing, setInstalling] = useState(false);
+  // No CLI: Podium adds itself to the app's config file instead.
+  const isApp = client.checkCommand === null;
+  const action = isApp ? "Add" : "Run";
 
   return (
     <div className={styles.clientCard}>
@@ -179,15 +182,23 @@ function McpClientCard({
             ? "Installed"
             : client.cliAvailable
               ? "Not installed"
-              : "CLI not found"}
+              : isApp
+                ? "App not found"
+                : "CLI not found"}
         </span>
       </div>
       <small className={styles.rowHelp}>
         {client.installed
-          ? "Podium is registered — agents in this client can use Podium's MCP tools."
+          ? isApp
+            ? "Podium is registered. The app can use Podium's MCP tools and talk to the assistant."
+            : "Podium is registered — agents in this client can use Podium's MCP tools."
           : client.cliAvailable
-            ? "Run the command below (or press Run) to register Podium."
-            : "Install the client's CLI first, then register Podium here."}
+            ? isApp
+              ? "Press Add to put this in the app's config file. Your other settings stay."
+              : "Run the command below (or press Run) to register Podium."
+            : isApp
+              ? "Install and open the app first, then register Podium here."
+              : "Install the client's CLI first, then register Podium here."}
       </small>
       <div className={styles.clientCommandRow}>
         <code className={styles.clientCommand}>{client.installCommand}</code>
@@ -211,16 +222,18 @@ function McpClientCard({
                 .finally(() => setInstalling(false));
             }}
           >
-            {installing ? "Running…" : "Run"}
+            {installing ? "Running…" : action}
           </button>
           <button
             type="button"
-            aria-label="Copy install command"
-            title="Copy install command"
+            aria-label={isApp ? "Copy config" : "Copy install command"}
+            title={isApp ? "Copy config" : "Copy install command"}
             onClick={() => {
               navigator.clipboard
                 .writeText(client.installCommand)
-                .then(() => toastSuccess("Command copied"))
+                .then(() =>
+                  toastSuccess(isApp ? "Config copied" : "Command copied"),
+                )
                 .catch(() => toastError("Failed to copy to clipboard"));
             }}
           >
@@ -229,8 +242,15 @@ function McpClientCard({
         </div>
       </div>
       <small className={styles.rowHelp}>
-        Check with <code>{client.checkCommand}</code>. If a stale{" "}
-        <code>podium</code> entry exists, Run replaces it automatically.
+        {isApp ? (
+          <>Restart the app to load the change.</>
+        ) : (
+          <>
+            Check with <code>{client.checkCommand}</code>.
+          </>
+        )}{" "}
+        If a stale <code>podium</code> entry exists, {action} replaces it
+        automatically.
       </small>
     </div>
   );
@@ -292,7 +312,8 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
           <h3 className={styles.sectionLabel}>External clients</h3>
           <small className={styles.rowHelp}>
             Register Podium's MCP server so agents in these clients can list
-            processes, read output and spawn sibling agents.
+            processes, read output, spawn sibling agents and message the
+            assistant.
           </small>
           {clients === null ? (
             <small className={styles.rowHelp}>Checking clients…</small>

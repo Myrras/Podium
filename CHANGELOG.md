@@ -19,6 +19,8 @@ when it merges.
 - Floor mode: a front desk in the corner with the assistant's bot and a queue of open items (Reply, Park, Dismiss; messages: Reply or Done), and desks that show agents ready to review or parked. In Floor mode the title bar's Assistant button is gone and the assistant's power button sits on the front desk.
 - Settings > Assistant > Desktop notifications: notify when an agent asks a question, crashed or is ready to review. Messages never notify.
 - The assistant's bot reads through letters while it checks Slack and Teams.
+- Talk to Podium's assistant from the Claude desktop app: the new MCP tools `message_assistant` and `read_assistant` send it a message and read its answer. Those messages show in the chat as "External app"; actions that need your confirmation can still only be confirmed in Podium. Agents Podium launches do not get these tools.
+- Settings > MCP adds Podium to the Claude desktop app with one click.
 - Floor mode: keep agents in view; edge beacons show focused agents that are off screen.
 - The routine Slack/Teams check reads only the Slack channels, direct messages and Teams chats you list (Settings → External polling), by name or id, each with its own switch. Nothing is listed at first, so nothing is checked until you add to the lists.
 - Message items that fall out of scope leave the overview, also when nothing is left to check.

@@ -29,6 +29,7 @@ webview as `assistant:event`.
 | `tool` | an action run |
 | `toolFailed` | an action that failed |
 | `notice` | a Podium-originated note |
+| `externalMessage` | a message from an external app became the running turn |
 | `proposal` | a gated call parked for the user |
 | `proposalResolved` | the user's Confirm/Reject was applied |
 | `turnEnd` | the turn finished |
@@ -222,7 +223,7 @@ are separate thoughts.
 
 ### Editing, caps and interrupt
 
-Only a *user* message is editable/removable (`assistant_queue_edit` /
+Only a *user* message (or an [external](#external-messages) one) is editable/removable (`assistant_queue_edit` /
 `assistant_queue_remove`, `kind: "user"` only). A nudge or a proposal-outcome
 notice is Podium's own text, delivered verbatim. The queue caps at the newest
 20, dropping the oldest with a `queueNotice`.
@@ -262,6 +263,24 @@ block pinned to the bottom of the transcript (`.tail`), waiting rows *below*
 the "thinking" indicator: what is about to happen should not scroll out of
 sight while you read back. It renders only when something is running or
 waiting, so an idle panel looks exactly as it did.
+
+## External messages
+
+An external app (the Claude desktop app, over the
+[stdio bridge](mcp-server.md#talking-to-the-assistant-from-outside)) talks to
+the same conversation. `AssistantManager::send_external` queues a
+`PendingKind::External` item through `deliver_or_queue`; the user can edit,
+withdraw or send it now like a message of their own. It is stored as an
+`external` row and announced with `externalMessage` when its turn starts, on
+every path, since no panel sent it. The panel labels it "External app". The
+session sees a line in front of it saying where it came from.
+
+The item carries a oneshot sender. It moves to `SessionState::answers` once
+the turn is written, and `TurnEnd` sends it the prose since the last
+`external` row, or the turn's error. Every other way a message can end
+(withdrawn, capped, interrupted, new conversation, crash, assistant off) drops
+the sender, which the waiter gets as a failure at once. The caller's wait is
+bounded and giving up does not touch the turn.
 
 ## Attachments
 

@@ -65,6 +65,7 @@ use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
@@ -72,7 +73,7 @@ use chrono::{DateTime, Local, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::Mutex;
+use tokio::sync::{oneshot, Mutex};
 
 use crate::agent::McpConnectInfo;
 use crate::error::{CoreError, CoreResult};
@@ -628,6 +629,9 @@ fn file_name(path: &str) -> String {
 #[serde(rename_all = "camelCase")]
 pub enum PendingKind {
     User,
+    /// A message sent through an external app connected over MCP (the Claude
+    /// desktop app). Handled like a user message, but labelled as external.
+    External,
     Nudge,
     /// The external-sources sweep. Delivered like a proposal-outcome `Notice`,
     /// but it also leaves the same chat row a nudge does (see
@@ -636,9 +640,22 @@ pub enum PendingKind {
     Notice,
 }
 
+impl PendingKind {
+    /// Somebody's own words, so the user may edit, withdraw or push it
+    /// forward. The rest is Podium's text.
+    fn is_message(self) -> bool {
+        matches!(self, Self::User | Self::External)
+    }
+}
+
+/// How one external message's turn ended: the reply, or why it failed. A
+/// dropped sender means it never got that far (withdrawn, interrupted, the
+/// session or conversation ended).
+type TurnAnswer = Result<String, String>;
+
 /// One turn waiting for the session to become free. FIFO — the oldest is
 /// delivered next, as its own turn, never merged with another.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 struct PendingInput {
     id: PendingId,
     kind: PendingKind,
@@ -658,7 +675,52 @@ struct PendingInput {
     /// instead of reporting it undelivered (see
     /// [`AssistantManager::new_conversation`]).
     lasting: bool,
+    /// Who waits for this turn's reply ([`AssistantManager::send_external`]).
+    /// Moves to [`SessionState::answers`] once the turn is written; dropping
+    /// it with the item is how the waiter learns nothing will come.
+    answer: Option<oneshot::Sender<TurnAnswer>>,
 }
+
+/// What an external app gets back for one message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalReply {
+    pub status: ExternalReplyStatus,
+    /// The assistant's prose for this message (only when `answered`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Actions waiting for the user's confirmation in Podium's chat. Nothing
+    /// outside Podium's own window can confirm them.
+    pub pending_proposals: Vec<ProposalInfo>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExternalReplyStatus {
+    Answered,
+    /// The turn outlasted the wait; it goes on.
+    StillWorking,
+    Failed,
+}
+
+/// The assistant's recent conversation, for an external app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalView {
+    /// A turn is running or a message is waiting.
+    pub working: bool,
+    /// Why the last turn failed, if it did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    /// The latest prose rows, oldest first (no tool rows, no nudges).
+    pub messages: Vec<TranscriptEntry>,
+    pub pending_proposals: Vec<ProposalInfo>,
+}
+
+/// Rows an [`ExternalView`] carries at most.
+const EXTERNAL_VIEW_ROWS: usize = 20;
 
 /// UI-facing snapshot of one waiting item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -737,6 +799,9 @@ pub enum AssistantEvent {
     /// handed the session. Shown as-is, so the user knows why the assistant
     /// is about to speak unprompted.
     Notice { text: String },
+    /// A message from an external app (the Claude desktop app) just became the
+    /// running turn. Published on every path, since no panel sent it.
+    ExternalMessage { text: String },
     /// A tool call was held back by the autonomy gate: it runs only once the
     /// user confirms this proposal in the chat.
     Proposal {
@@ -818,6 +883,8 @@ pub enum TranscriptRole {
     /// The user's answer to a Responses item. `text` is the item's label on
     /// the first line, then the reply.
     Reply,
+    /// A message sent through an external app connected over MCP.
+    External,
 }
 
 /// One persisted chat row, replayed into the panel after a restart.
@@ -905,6 +972,23 @@ impl AssistantStore {
             .clone()
     }
 
+    /// The assistant's prose since the last external message: the reply to
+    /// it, when read as that turn ends.
+    fn external_reply(&self) -> String {
+        let inner = self.inner.lock().expect(LOCK_POISONED);
+        let mut prose: Vec<&str> = inner
+            .conversation
+            .transcript
+            .iter()
+            .rev()
+            .take_while(|e| e.role != TranscriptRole::External)
+            .filter(|e| e.role == TranscriptRole::Assistant)
+            .map(|e| e.text.as_str())
+            .collect();
+        prose.reverse();
+        prose.join("\n\n")
+    }
+
     /// Claude's session id for the ongoing conversation, if one was started.
     fn session_id(&self) -> Option<String> {
         self.inner
@@ -965,6 +1049,9 @@ impl AssistantStore {
                 self.append(TranscriptRole::ToolFailed, message.clone())
             }
             AssistantEvent::Notice { text } => self.append(TranscriptRole::Nudge, text.clone()),
+            AssistantEvent::ExternalMessage { text } => {
+                self.append(TranscriptRole::External, text.clone())
+            }
             AssistantEvent::QueueNotice { text } => {
                 self.append(TranscriptRole::Notice, text.clone())
             }
@@ -1081,6 +1168,11 @@ struct SessionState {
     /// current turn to end. FIFO — oldest delivered next, one per `TurnEnd`,
     /// never merged.
     pending: VecDeque<PendingInput>,
+    /// Who waits for the running turn's reply. More than one only when the
+    /// user pushed a second external message into it.
+    answers: Vec<oneshot::Sender<TurnAnswer>>,
+    /// Why the last finished turn failed, if it did.
+    last_error: Option<String>,
 }
 
 impl SessionState {
@@ -1089,7 +1181,15 @@ impl SessionState {
             session: None,
             in_flight: false,
             pending: VecDeque::new(),
+            answers: Vec::new(),
+            last_error: None,
         }
+    }
+
+    /// `item` was written to the session: its turn runs now.
+    fn begin_turn(&mut self, item: &mut PendingInput) {
+        self.in_flight = true;
+        self.answers.extend(item.answer.take());
     }
 
     /// No turn is running any more — however it ended: its `TurnEnd`, an
@@ -1097,6 +1197,8 @@ impl SessionState {
     /// One place to say so, so no exit path forgets it.
     fn end_turn(&mut self) {
         self.in_flight = false;
+        // Whoever still waits learns that no reply is coming.
+        self.answers.clear();
     }
 }
 
@@ -1310,8 +1412,93 @@ impl AssistantManager {
             reply_to,
             recorded: false,
             lasting: false,
+            answer: None,
         };
         Ok(deliver_or_queue(&mut state, item, &self.store, &self.events).await)
+    }
+
+    /// Send a message on behalf of an external app: an ordinary turn (spawns,
+    /// queues) under its own label, whose reply the returned receiver gets
+    /// when that turn ends.
+    pub async fn send_external(
+        &self,
+        text: &str,
+        mcp: Option<McpConnectInfo>,
+    ) -> CoreResult<oneshot::Receiver<TurnAnswer>> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "message must not be blank".to_string(),
+            ));
+        }
+        let mut state = self.state.lock().await;
+        // Under the lock: `disable` flips the flag before it takes it.
+        if !self.is_enabled() {
+            return Err(CoreError::AssistantDisabled);
+        }
+        self.ensure_session(&mut state, mcp.as_ref())?;
+        let (answer, receiver) = oneshot::channel();
+        let item = PendingInput {
+            id: PendingId::new(),
+            kind: PendingKind::External,
+            text: text.to_string(),
+            attachments: Vec::new(),
+            reply_to: None,
+            recorded: false,
+            lasting: false,
+            answer: Some(answer),
+        };
+        let _ = deliver_or_queue(&mut state, item, &self.store, &self.events).await;
+        Ok(receiver)
+    }
+
+    /// Wait up to `wait` for the reply to a [`send_external`] message.
+    ///
+    /// [`send_external`]: Self::send_external
+    pub async fn external_reply(
+        &self,
+        receiver: oneshot::Receiver<TurnAnswer>,
+        wait: Duration,
+    ) -> ExternalReply {
+        let (status, reply, error) = match tokio::time::timeout(wait, receiver).await {
+            Ok(Ok(Ok(reply))) => (ExternalReplyStatus::Answered, Some(reply), None),
+            Ok(Ok(Err(error))) => (ExternalReplyStatus::Failed, None, Some(error)),
+            Ok(Err(_)) => (
+                ExternalReplyStatus::Failed,
+                None,
+                Some(
+                    "the message was withdrawn, or the turn or conversation was ended, before \
+                     the assistant answered"
+                        .to_string(),
+                ),
+            ),
+            Err(_) => (ExternalReplyStatus::StillWorking, None, None),
+        };
+        ExternalReply {
+            status,
+            reply,
+            error,
+            pending_proposals: self.proposals(),
+        }
+    }
+
+    /// The recent conversation, for an external app.
+    pub async fn external_view(&self) -> ExternalView {
+        let state = self.state.lock().await;
+        let mut messages = self.store.transcript();
+        messages.retain(|e| {
+            !matches!(
+                e.role,
+                TranscriptRole::Tool | TranscriptRole::ToolFailed | TranscriptRole::Nudge
+            )
+        });
+        messages.drain(..messages.len().saturating_sub(EXTERNAL_VIEW_ROWS));
+        ExternalView {
+            working: state.in_flight || !state.pending.is_empty(),
+            last_error: state.last_error.clone(),
+            messages,
+            pending_proposals: self.proposals(),
+        }
     }
 
     /// Drop the conversation: kill the session, forget the transcript, the
@@ -1396,7 +1583,7 @@ impl AssistantManager {
         let item = state
             .pending
             .iter_mut()
-            .find(|p| p.id == id && p.kind == PendingKind::User)
+            .find(|p| p.id == id && p.kind.is_message())
             .ok_or(CoreError::QueuedMessageNotFound)?;
         item.text = text.to_string();
         publish_queue(&state, &self.events);
@@ -1413,7 +1600,7 @@ impl AssistantManager {
         let index = state
             .pending
             .iter()
-            .position(|p| p.id == id && p.kind == PendingKind::User)
+            .position(|p| p.id == id && p.kind.is_message())
             .ok_or(CoreError::QueuedMessageNotFound)?;
         let item = state
             .pending
@@ -1421,12 +1608,15 @@ impl AssistantManager {
             .expect("index came from the same queue");
         // Announce it like any other waiting message whose turn came up: the
         // panel promotes the waiting row into the ordinary log on this event.
-        self.events.publish(PodiumEvent::AssistantEvent {
-            event: AssistantEvent::QueueItemDelivered {
-                text: item.text.clone(),
-                reply_to: item.reply_to.as_ref().map(ResponseItem::label),
-            },
-        });
+        // (An external one announces itself, see `record_before_write`.)
+        if item.kind == PendingKind::User {
+            self.events.publish(PodiumEvent::AssistantEvent {
+                event: AssistantEvent::QueueItemDelivered {
+                    text: item.text.clone(),
+                    reply_to: item.reply_to.as_ref().map(ResponseItem::label),
+                },
+            });
+        }
         deliver_bypassing_queue(&mut state, item, &self.store, &self.events).await;
         publish_queue(&state, &self.events);
         Ok(())
@@ -1438,7 +1628,7 @@ impl AssistantManager {
         let index = state
             .pending
             .iter()
-            .position(|p| p.id == id && p.kind == PendingKind::User)
+            .position(|p| p.id == id && p.kind.is_message())
             .ok_or(CoreError::QueuedMessageNotFound)?;
         let item = state
             .pending
@@ -1680,6 +1870,7 @@ impl AssistantManager {
             reply_to: None,
             recorded: false,
             lasting,
+            answer: None,
         };
         let _ = deliver_or_queue(&mut state, item, &self.store, &self.events).await;
     }
@@ -1704,6 +1895,7 @@ impl AssistantManager {
             reply_to: None,
             recorded: false,
             lasting: false,
+            answer: None,
         };
         let _ = deliver_or_queue(&mut state, item, &self.store, &self.events).await;
     }
@@ -1847,6 +2039,7 @@ fn spawn_session(ctx: SpawnCtx) -> CoreResult<Session> {
         crate::platform::quote_arg(&identity_prompt(&ctx.store.memory()))?,
     );
     let mut cmd = Command::new(shell);
+    crate::platform::backend_env(cmd.as_std_mut(), crate::mcp::OWN_SESSION_ENV, "1");
     cmd.args(prefix)
         .arg(command)
         .stdin(Stdio::piped())
@@ -1898,6 +2091,14 @@ fn spawn_session(ctx: SpawnCtx) -> CoreResult<Session> {
                     // this advances the queue even when the turn ended in
                     // error.
                     let mut st = state.lock().await;
+                    st.last_error = error.clone();
+                    for waiting in std::mem::take(&mut st.answers) {
+                        // Nobody listening any more is fine: the wait is bounded.
+                        let _ = waiting.send(match &error {
+                            Some(e) => Err(e.clone()),
+                            None => Ok(store.external_reply()),
+                        });
+                    }
                     let event = AssistantEvent::TurnEnd { error };
                     st.end_turn();
                     store.record(&event);
@@ -2049,7 +2250,7 @@ async fn deliver_bypassing_queue(
         record_before_write(store, events, &mut item);
         match write_turn(session, &item).await {
             Ok(()) => {
-                state.in_flight = true;
+                state.begin_turn(&mut item);
                 return;
             }
             Err(e) => tracing::warn!("could not deliver an assistant message: {e}"),
@@ -2079,7 +2280,7 @@ async fn deliver_or_queue(
             record_before_write(store, events, &mut item);
             match write_turn(session, &item).await {
                 Ok(()) => {
-                    state.in_flight = true;
+                    state.begin_turn(&mut item);
                     return true;
                 }
                 Err(e) => tracing::warn!("could not deliver an assistant message: {e}"),
@@ -2164,7 +2365,7 @@ async fn drain_next(state: &mut SessionState, store: &AssistantStore, events: &E
     record_before_write(store, events, &mut item);
     match write_turn(session, &item).await {
         Ok(()) => {
-            state.in_flight = true;
+            state.begin_turn(&mut item);
             // Shrink the queue *before* announcing the delivery: the panel
             // applies these two in order, and the other way round left one
             // render where the message sat in the log and in the waiting
@@ -2210,6 +2411,13 @@ fn record_before_write(store: &AssistantStore, events: &EventBus, item: &mut Pen
                 format!("{}\n{}", r.label(), item.text),
             ),
         },
+        PendingKind::External => {
+            let event = AssistantEvent::ExternalMessage {
+                text: item.text.clone(),
+            };
+            store.record(&event);
+            events.publish(PodiumEvent::AssistantEvent { event });
+        }
         PendingKind::Nudge | PendingKind::Poll => {
             let event = AssistantEvent::Notice {
                 text: item.text.clone(),
@@ -2473,11 +2681,19 @@ async fn write_turn(session: &mut Session, item: &PendingInput) -> CoreResult<()
     Ok(())
 }
 
+/// Leads every external message in the session.
+const EXTERNAL_PREFIX: &str = "[Sent through an external app the user connected to Podium, such \
+as the Claude desktop app. Your reply goes back to that app.]";
+
 /// The text the session actually sees for `item`. A reply to a Responses
 /// item is typically a word or two ("yes, ship it"), meaningless without the
 /// item it answers — so that rides along in front of it.
 fn wire_text(item: &PendingInput) -> String {
     match &item.reply_to {
+        // Say where it came from: the external app may have worded it itself.
+        None if item.kind == PendingKind::External => {
+            format!("{EXTERNAL_PREFIX}\n\n{}", item.text)
+        }
         None => item.text.clone(),
         // Label and question are JSON-quoted: both can carry text an agent
         // controls (its name, a to-do's), and raw interpolation would let a
@@ -2774,6 +2990,7 @@ mod tests {
             reply_to: None,
             recorded: false,
             lasting: false,
+            answer: None,
         };
 
         record_before_write(&store, &EventBus::new(), &mut item);
@@ -2800,6 +3017,7 @@ mod tests {
             reply_to: None,
             recorded: false,
             lasting: false,
+            answer: None,
         };
 
         let mut notice = item(PendingKind::Notice);
@@ -3822,6 +4040,7 @@ mod tests {
             reply_to: None,
             recorded: false,
             lasting: false,
+            answer: None,
         };
         deliver_or_queue(&mut state, item, &manager.store, &manager.events).await;
     }
@@ -3871,6 +4090,7 @@ mod tests {
             reply_to: None,
             recorded: false,
             lasting: false,
+            answer: None,
         });
         id
     }
@@ -3906,6 +4126,7 @@ mod tests {
             reply_to: Some(answered("Merge the PR now or wait for review?")),
             recorded: false,
             lasting: false,
+            answer: None,
         }
     }
 
@@ -4127,6 +4348,7 @@ mod tests {
             reply_to: None,
             recorded: false,
             lasting,
+            answer: None,
         };
         {
             let mut state = manager.state.lock().await;

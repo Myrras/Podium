@@ -13,9 +13,10 @@ use podium_core::assistant::{
 };
 use podium_core::{
     AdapterRegistry, AgentAdapter, AgentLaunchCtx, AssistantConfig, Attachment, AutonomyMode,
-    CoreError, CoreResult, LaunchPlan, McpConnectInfo, Orchestrator, PendingId, PodiumEvent,
-    ProactivityConfig, ProcessId, ProcessKind, ProcessSpec, ProcessStatus, ResponseItem,
-    ResponseKind, ResponseReason, RestartPolicy, SubagentConfig, SubagentKind, SweepConfig,
+    CoreError, CoreResult, ExternalReplyStatus, LaunchPlan, McpConnectInfo, Orchestrator,
+    PendingId, PodiumEvent, ProactivityConfig, ProcessId, ProcessKind, ProcessSpec, ProcessStatus,
+    ResponseItem, ResponseKind, ResponseReason, RestartPolicy, SubagentConfig, SubagentKind,
+    SweepConfig,
 };
 use tokio::sync::broadcast::Receiver;
 use tokio::time::timeout;
@@ -2861,5 +2862,125 @@ async fn an_agent_stopped_on_request_gets_no_item() {
 
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(agent_item(&orch, agent).is_none());
+    orch.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_external_message_is_marked_and_gets_its_own_reply() {
+    let (orch, dir) = setup(RECORDS_STDIN_CLAUDE);
+    let mut rx = orch.subscribe_events();
+
+    let reply = orch
+        .message_assistant_externally("  what is open?  ", TEST_TIMEOUT)
+        .await
+        .expect("send");
+    assert_eq!(reply.status, ExternalReplyStatus::Answered);
+    assert_eq!(reply.reply.as_deref(), Some("ok"));
+
+    // The panel hears of it, the transcript keeps it apart from the user's
+    // own words, and the session is told where it came from.
+    let events = collect_until(&mut rx, |e| matches!(e, AssistantEvent::TurnEnd { .. })).await;
+    assert!(events.contains(&AssistantEvent::ExternalMessage {
+        text: "what is open?".to_string()
+    }));
+    let rows = orch.assistant_transcript();
+    assert_eq!(rows[0].role, TranscriptRole::External);
+    assert_eq!(rows[0].text, "what is open?");
+    let turn = turn_text(&recorded_stdin(dir.path(), 1).await[0].to_string());
+    assert!(turn.starts_with("[Sent through an external app"), "{turn}");
+    assert!(turn.ends_with("what is open?"), "{turn}");
+
+    assert!(matches!(
+        orch.message_assistant_externally("  ", TEST_TIMEOUT).await,
+        Err(CoreError::InvalidInput(_))
+    ));
+    orch.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_queued_external_message_answers_with_its_own_turn() {
+    let (orch, _dir) = setup(SPAWN_RECORDING_CLAUDE);
+    orch.assistant_send("slow question from the user")
+        .await
+        .expect("send");
+    let reply = orch
+        .message_assistant_externally("second", TEST_TIMEOUT)
+        .await
+        .expect("send");
+    let text = reply.reply.expect("answered");
+    assert!(!text.contains("slow question"), "{text}");
+    assert!(text.contains("second"), "{text}");
+    orch.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_slow_external_message_reports_still_working_and_is_read_later() {
+    let script = FAKE_CLAUDE.replace("read -r _line; do", "read -r _line; do sleep 1");
+    let (orch, _dir) = setup(&script);
+    let mut rx = orch.subscribe_events();
+    let reply = orch
+        .message_assistant_externally("take your time", Duration::from_millis(50))
+        .await
+        .expect("send");
+    assert_eq!(reply.status, ExternalReplyStatus::StillWorking);
+    assert_eq!(reply.reply, None);
+    assert!(orch.external_assistant_view().await.working);
+
+    collect_until(&mut rx, |e| matches!(e, AssistantEvent::TurnEnd { .. })).await;
+    let view = orch.external_assistant_view().await;
+    assert!(!view.working);
+    // The tool row stays out: only what was said.
+    let said: Vec<_> = view.messages.iter().map(|m| (m.role, &*m.text)).collect();
+    assert_eq!(
+        said,
+        vec![
+            (TranscriptRole::External, "take your time"),
+            (TranscriptRole::Assistant, "hi there"),
+        ]
+    );
+    orch.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_external_message_that_gets_no_answer_says_so_at_once() {
+    // A failed turn.
+    let (orch, _dir) = setup(ERRORS_ONCE_THEN_OK_CLAUDE);
+    let reply = orch
+        .message_assistant_externally("hello", TEST_TIMEOUT)
+        .await
+        .expect("send");
+    assert_eq!(reply.status, ExternalReplyStatus::Failed);
+    assert_eq!(reply.error.as_deref(), Some("error_max_turns"));
+    let view = orch.external_assistant_view().await;
+    assert_eq!(view.last_error.as_deref(), Some("error_max_turns"));
+    orch.shutdown().await;
+
+    // A session that dies under it.
+    let (orch, _dir) = setup(DIES_MID_TURN_CLAUDE);
+    let reply = orch
+        .message_assistant_externally("hello", TEST_TIMEOUT)
+        .await
+        .expect("send");
+    assert_eq!(reply.status, ExternalReplyStatus::Failed);
+    orch.shutdown().await;
+
+    // The user withdraws it while it waits.
+    let (orch, _dir) = setup(HANGING_CLAUDE);
+    orch.assistant_send("hang").await.expect("send");
+    let mut rx = orch.subscribe_events();
+    let (reply, ()) = tokio::join!(
+        orch.message_assistant_externally("never mind", TEST_TIMEOUT),
+        async {
+            let queued = |e: &AssistantEvent| matches!(e, AssistantEvent::QueueChanged { items } if items.len() == 1);
+            let events = collect_until(&mut rx, queued).await;
+            let Some(AssistantEvent::QueueChanged { items }) = events.last() else {
+                panic!("the message waits: {events:?}");
+            };
+            orch.assistant_queue_remove(items[0].id)
+                .await
+                .expect("withdraw");
+        }
+    );
+    assert_eq!(reply.expect("send").status, ExternalReplyStatus::Failed);
     orch.shutdown().await;
 }

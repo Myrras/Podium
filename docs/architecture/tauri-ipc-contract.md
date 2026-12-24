@@ -73,6 +73,9 @@ maps camelCase JS argument keys to the snake_case Rust parameters.
 | `mcp_clients_status`    | –                                           | `McpClientInfo[]` |
 | `mcp_client_install`    | `{ clientId }`                              | `McpClientInfo[]` |
 
+`McpClientInfo.checkCommand` is `null` for a client without a CLI (the Claude
+desktop app); its `installCommand` is the config Podium adds.
+
 ## To-dos
 
 | Command                 | Args                                        | Returns           |

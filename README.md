@@ -365,6 +365,10 @@ they did.
   button; on the front desk in Floor mode) turns the assistant off: no session, no desktop
   notifications, and its running sub-agents are stopped. The panel then shows
   "The assistant is off" with a *Turn on* button; the choice is remembered.
+- **From the Claude desktop app** — connect the app in Settings → MCP and it
+  can message the assistant for you and read its answer. Those messages show
+  in the chat as "External app". Actions waiting for your confirmation can
+  only be confirmed in Podium.
 - **Memory** — a markdown file the assistant maintains itself and you can
   edit; it is the continuity between days, since each app launch starts with
   a blank conversation.
@@ -439,7 +443,7 @@ they did.
 ### Built-in MCP server
 
 Podium runs a bearer-authenticated MCP server on an ephemeral localhost port
-and exposes **36 tools** over it (33 to the agents it spawns; the assistant's route adds `add_response`, `spawn_subagent` and `list_subagents`; a lookup sub-agent's own route serves only the read-only tools and its report): process inspection and control, agent
+and exposes **40 tools** over it (34 to the agents it spawns; the assistant's route adds `add_response` and the sub-agent tools; external apps get the agents' ones plus `message_assistant` and `read_assistant`; a lookup sub-agent's own route serves only the read-only tools and its report): process inspection and control, agent
 spawning (and respawning a stuck agent with the answer in its prompt), the
 full to-do, scratchpad and worktree surfaces, the Git board (`get_board`,
 `move_board_item`), assistant memory, Responses items and sub-agents, and sender
@@ -507,7 +511,7 @@ you added by hand alone.
 | **Agents**    | Default adapter, per-adapter command override and default args, how global and `podium.yml` args merge, "suggest worktree", "remember agent sessions" — when you quit Podium, each Claude Code agent in the list, running or not, is resumed on its conversation (after a `/clear`, the one from after it, with the same limits as a restart) the next time its project opens, with its to-dos and model; off by default, not for agents whose own args pick the session, kept for 14 days, forgotten when turned off; "remove exited agents after" — minutes after its last exit that a finished, crashed or stopped agent is removed from the list, with its terminal and to-do links (default 5, `0` = never, at most 1440; terminals and services stay) |
 | **Assistant** | Autonomy mode, desktop notifications on/off, external polling interval + the Slack channels, direct messages and Teams chats to check, reset conversation (asks keep or stop when sub-agents are running)                                 |
 | **Issues**    | GitHub/GitLab setups for the Git board: name, URL (`http://` kept), `gh` account or GitLab token (stored in the OS keychain)          |
-| **MCP**       | One-click registration of the stdio bridge with Claude Code and Auggie, with an installed indicator and a copyable command             |
+| **MCP**       | One-click registration of the stdio bridge with Claude Code, Auggie and the Claude desktop app, with an installed indicator and a copyable command |
 
 ## Windows with a WSL backend
 
@@ -650,14 +654,32 @@ For Auggie:
 auggie mcp add podium --command /path/to/podium --args mcp-bridge --replace
 ```
 
+For the Claude desktop app, press **Add** on its card and restart the app.
+Podium adds this to `claude_desktop_config.json` (macOS
+`~/Library/Application Support/Claude/`, Windows `%APPDATA%\Claude\`) and
+leaves the rest of the file as it is:
+
+```json
+{
+  "mcpServers": {
+    "podium": { "command": "/path/to/podium", "args": ["mcp-bridge"] }
+  }
+}
+```
+
+External apps can also talk to the personal assistant: `message_assistant`
+sends it a message and waits up to 45 seconds for the reply, and
+`read_assistant` fetches the recent conversation when it takes longer. The
+agents Podium launches do not get these two. Everything stays on localhost.
+
 Two more subcommands help statuslines and hooks: `podium todo-title` prints the
 title of the to-do assigned to the current agent session (nothing when there is
 none), and `podium scratchpad-create --title <t>` saves stdin as a new
 scratchpad. See [the MCP server notes](docs/architecture/mcp-server.md#cli-subcommands-for-statuslines-and-hooks)
 for a ccstatusline widget and a Claude Code `SessionEnd` hook.
 
-Agents Podium spawns itself get the URL + token automatically. The token never
-crosses the Tauri IPC bridge, is never logged, and reaches agents and the
+Agents Podium spawns itself get the URL + token automatically. The tokens never
+cross the Tauri IPC bridge, are never logged, and reach agents and the
 stdio bridge only through 0600 files that are wiped on every start.
 
 ## Architecture

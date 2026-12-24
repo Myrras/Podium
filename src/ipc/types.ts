@@ -430,17 +430,24 @@ export interface McpClientInfo {
   /** Stable identifier (e.g. `"claude-code"`). */
   id: string;
   displayName: string;
-  /** Whether the client's CLI resolves on the login-shell PATH. */
+  /**
+   * Whether the client's CLI resolves on the login-shell PATH (the Claude
+   * desktop app: whether the app is there).
+   */
   cliAvailable: boolean;
   /** Whether the `podium` server entry is currently registered. */
   installed: boolean;
-  /** The registration command line, for display / manual copy-paste. */
+  /**
+   * The registration command line (or config, for a client without a CLI),
+   * for display / manual copy-paste.
+   */
   installCommand: string;
   /**
    * The CLI command that lists registered servers, shown in the card hint
-   * (e.g. `claude mcp list` / `auggie mcp list`).
+   * (e.g. `claude mcp list` / `auggie mcp list`); `null` for a client without
+   * a CLI, which Podium registers in its config file.
    */
-  checkCommand: string;
+  checkCommand: string | null;
 }
 
 /**
@@ -573,6 +580,8 @@ export type AssistantEvent =
   | { type: "toolFailed"; message: string }
   /** Podium nudged the assistant itself (an agent finished, to-dos linger, …). */
   | { type: "notice"; text: string }
+  /** A message from an external app (over MCP) just became the running turn. */
+  | { type: "externalMessage"; text: string }
   /** A tool call the autonomy gate held back: it needs the user's decision. */
   | { type: "proposal"; id: string; tool: string; summary: string }
   /** That decision landed; `error` is set when the confirmed action failed. */
@@ -621,11 +630,11 @@ export type AssistantEvent =
 
 /**
  * Whether a queued item can be edited or withdrawn before delivery. Only a
- * user message can; a nudge, a poll or a proposal-outcome notice is Podium's
+ * user message or one from an external app can; a nudge, a poll or a proposal-outcome notice is Podium's
  * own text, delivered verbatim once its turn comes
  * (`podium_core::assistant::PendingKind`).
  */
-export type PendingKind = "user" | "nudge" | "poll" | "notice";
+export type PendingKind = "user" | "external" | "nudge" | "poll" | "notice";
 
 /**
  * One attachment riding along with a chat turn
@@ -673,7 +682,9 @@ export type TranscriptRole =
   | "toolFailed"
   | "nudge"
   /** A reply to a Responses item; `text` is `"<label>\n<reply text>"`. */
-  | "reply";
+  | "reply"
+  /** A message sent through an external app connected over MCP. */
+  | "external";
 
 /** Whether a Responses item wants the user (`podium_core::ResponseKind`). */
 export type ResponseKind = "needsYou" | "fyi";

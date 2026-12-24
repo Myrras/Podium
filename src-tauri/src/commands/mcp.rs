@@ -44,15 +44,18 @@ pub struct McpClientInfo {
     /// Stable identifier (e.g. `"claude-code"`).
     pub id: String,
     pub display_name: String,
-    /// Whether the client's CLI resolves on the login-shell PATH.
+    /// Whether the client's CLI resolves on the login-shell PATH (the Claude
+    /// desktop app: whether the app is there).
     pub cli_available: bool,
     /// Whether the `podium` server entry is currently registered.
     pub installed: bool,
-    /// The registration command line, for display / manual copy-paste.
+    /// The registration command line (or config, for a client without a CLI),
+    /// for display / manual copy-paste.
     pub install_command: String,
     /// The CLI command that lists registered servers, for the card hint
-    /// (e.g. `claude mcp list` / `auggie mcp list`).
-    pub check_command: String,
+    /// (e.g. `claude mcp list` / `auggie mcp list`); `None` for a client
+    /// without a CLI, which Podium registers in its config file.
+    pub check_command: Option<String>,
 }
 
 fn current_exe() -> Result<std::path::PathBuf, IpcError> {
@@ -76,7 +79,7 @@ pub async fn mcp_clients_status() -> Result<Vec<McpClientInfo>, IpcError> {
                     cli_available: status.cli_available,
                     installed: status.installed,
                     install_command: client.add_command(&exe).map_err(IpcError::from)?,
-                    check_command: client.check_command().to_string(),
+                    check_command: client.check_command().map(str::to_string),
                 })
             })
             .collect::<Result<Vec<_>, IpcError>>()

@@ -19,7 +19,7 @@ use crate::agent::{
 use crate::assignment::AssignedAgent;
 use crate::assistant::{
     AssistantConfig, AssistantEvent, AssistantManager, AssistantPolling, Attachment, AutonomyMode,
-    ProposalAction, ProposalInfo, TranscriptEntry,
+    ExternalReply, ExternalView, ProposalAction, ProposalInfo, TranscriptEntry,
 };
 use crate::boards::{BoardStore, CachedBoard};
 use crate::config::AgentsConfig;
@@ -499,6 +499,27 @@ impl Orchestrator {
         }
         let mcp = self.mcp.lock().expect(LOCK_POISONED).clone();
         self.assistant.send(text, attachments, mcp).await
+    }
+
+    /// Send the assistant a message on behalf of an external app and wait up
+    /// to `wait` for its reply. A turn that outlasts the wait goes on; its
+    /// reply is in [`Self::external_assistant_view`] later.
+    pub async fn message_assistant_externally(
+        &self,
+        text: &str,
+        wait: std::time::Duration,
+    ) -> CoreResult<ExternalReply> {
+        if !self.assistant_enabled() {
+            return Err(CoreError::AssistantDisabled);
+        }
+        let mcp = self.mcp.lock().expect(LOCK_POISONED).clone();
+        let receiver = self.assistant.send_external(text, mcp).await?;
+        Ok(self.assistant.external_reply(receiver, wait).await)
+    }
+
+    /// The assistant's recent conversation, for an external app.
+    pub async fn external_assistant_view(&self) -> ExternalView {
+        self.assistant.external_view().await
     }
 
     /// The persisted chat rows the panel replays after a restart.

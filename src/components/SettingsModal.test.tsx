@@ -95,6 +95,15 @@ const sampleClients: McpClientInfo[] = [
       "auggie mcp add podium --command /App/Podium --args mcp-bridge --replace",
     checkCommand: "auggie mcp list",
   },
+  {
+    id: "claude-desktop",
+    displayName: "Claude desktop app",
+    cliAvailable: true,
+    installed: false,
+    installCommand:
+      '{"mcpServers":{"podium":{"command":"/App/Podium","args":["mcp-bridge"]}}}',
+    checkCommand: null,
+  },
 ];
 
 const invoke = vi.fn((cmd: string, args?: unknown) => {
@@ -840,7 +849,7 @@ describe("SettingsModal — MCP tab", () => {
     invoke.mockClear();
   });
 
-  it("lists both external clients with per-client check commands", async () => {
+  it("lists the external clients with per-client check commands", async () => {
     render(<SettingsModal open onClose={() => undefined} />);
     fireEvent.click(screen.getByRole("tab", { name: "MCP" }));
 
@@ -849,6 +858,23 @@ describe("SettingsModal — MCP tab", () => {
     // The hint shows each client's own list command.
     expect(screen.getByText("claude mcp list")).toBeInTheDocument();
     expect(screen.getByText("auggie mcp list")).toBeInTheDocument();
+  });
+
+  it("adds Podium to the Claude desktop app, which has no CLI", async () => {
+    render(<SettingsModal open onClose={() => undefined} />);
+    fireEvent.click(screen.getByRole("tab", { name: "MCP" }));
+
+    expect(await screen.findByText("Claude desktop app")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Restart the app to load the change/),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("mcp_client_install", {
+        clientId: "claude-desktop",
+      }),
+    );
   });
 
   it("registers the Auggie bridge when its Run is pressed", async () => {

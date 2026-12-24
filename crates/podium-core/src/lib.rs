@@ -41,7 +41,8 @@ pub use agent::{
 pub use assignment::AssignedAgent;
 pub use assistant::{
     AssistantConfig, AssistantEvent, AssistantSettings, Attachment, AttachmentInfo, AutonomyMode,
-    PendingKind, ProposalInfo, QueuedMessage, TranscriptEntry, TranscriptRole,
+    ExternalReply, ExternalReplyStatus, ExternalView, PendingKind, ProposalInfo, QueuedMessage,
+    TranscriptEntry, TranscriptRole,
 };
 pub use boards::CachedBoard;
 pub use error::{CoreError, CoreResult};

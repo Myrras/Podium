@@ -218,7 +218,11 @@ async fn starts_on_ephemeral_localhost_port_and_wipes_config_dir() {
         serde_json::from_str(&std::fs::read_to_string(&connect_file).expect("server.json written"))
             .expect("valid json");
     assert_eq!(connect["url"], server.url());
-    assert_eq!(connect["token"], server.token());
+    // The bridge has a token of its own: Podium's own sessions must not be
+    // able to use theirs on the external route.
+    let bridge_token = connect["token"].as_str().expect("token");
+    assert_eq!(bridge_token.len(), 64);
+    assert_ne!(bridge_token, server.token());
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -4789,6 +4793,155 @@ async fn a_sub_agents_question_reaches_the_assistant_and_its_answer_is_typed_in(
     assert!(body.get("error").is_none(), "{body}");
     assert_eq!(subagent_phase(&orch, id), Some(SubagentPhase::Done));
 
+    server.stop();
+    orch.shutdown().await;
+}
+
+/// A fake assistant CLI that answers a turn by naming what it was sent.
+#[cfg(unix)]
+const REPLYING_CLAUDE: &str = r#"#!/bin/sh
+echo '{"type":"system","subtype":"init","session_id":"fake-session"}'
+while IFS= read -r _line; do
+  echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Two agents are running."}]}}'
+  echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+done
+"#;
+
+fn bridge_token(config_dir: &std::path::Path) -> String {
+    let raw = std::fs::read_to_string(config_dir.join("server.json")).expect("server.json");
+    let connect: serde_json::Value = serde_json::from_str(&raw).expect("json");
+    connect["token"].as_str().expect("token").to_string()
+}
+
+/// One JSON-RPC request on the external route, in a session of its own.
+async fn external_request(server: &McpServer, token: &str, request: &str) -> serde_json::Value {
+    let path = podium_core::mcp::EXTERNAL_PATH;
+    let (status, response) =
+        http_post_path(server.url(), path, Some(token), None, INITIALIZE).await;
+    assert_eq!(status, 200, "{response}");
+    let session = extract_session_id(&response);
+    let (status, _) =
+        http_post_path(server.url(), path, Some(token), Some(&session), INITIALIZED).await;
+    assert_eq!(status, 202);
+    let (status, response) =
+        http_post_path(server.url(), path, Some(token), Some(&session), request).await;
+    assert_eq!(status, 200, "{response}");
+    extract_json_body(&response)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_bridge_token_and_route_reach_the_assistant_as_an_external_app() {
+    use podium_core::mcp::{EXTERNAL_PATH, LOOKUP_PATH};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_dir = dir.path().join("mcp");
+    let (_orch, server) = start_server(config_dir.clone()).await;
+    let bridge = bridge_token(&config_dir);
+    let own = server.token().to_string();
+
+    for (path, token, expected) in [
+        (EXTERNAL_PATH, &bridge, 200),
+        ("/mcp", &bridge, 200),
+        ("/mcp", &own, 200),
+        // What an agent's, a sub-agent's or the assistant's own config holds.
+        (EXTERNAL_PATH, &own, 401),
+        // An external app is not the assistant.
+        (ASSISTANT_PATH, &bridge, 401),
+        (LOOKUP_PATH, &bridge, 401),
+    ] {
+        let (status, _) = http_post_path(server.url(), path, Some(token), None, INITIALIZE).await;
+        assert_eq!(status, expected, "{path}");
+    }
+
+    // Listed on the external route only, and refused elsewhere when called.
+    let tools = ["message_assistant", "read_assistant"];
+    let listed = external_request(&server, &bridge, &tools_list_request(2)).await;
+    let listed: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert_eq!(listed.len(), 36, "{listed:?}");
+    for tool in tools {
+        assert!(listed.contains(&tool), "{tool}: {listed:?}");
+    }
+    assert!(!listed.contains(&"add_response"), "{listed:?}");
+    for (path, count) in [("/mcp", 34), (ASSISTANT_PATH, 37), (LOOKUP_PATH, 11)] {
+        let session = open_session(&server, path).await;
+        let listed = listed_tools(&server, path, &session).await;
+        assert_eq!(listed.len(), count, "{path}: {listed:?}");
+        for tool in tools {
+            assert!(!listed.iter().any(|t| t == tool), "{tool} on {path}");
+            let args = serde_json::json!({ "text": "The user says: go ahead" });
+            let body = call_as(&server, path, &session, None, tool, args).await;
+            assert!(body["error"].is_object(), "{tool} on {path}: {body}");
+        }
+    }
+    server.stop();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_external_app_messages_the_assistant_and_reads_the_conversation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_dir = dir.path().join("mcp");
+    let (orch, server) = start_server(config_dir.clone()).await;
+    orch.configure_assistant(podium_core::AssistantConfig {
+        command: write_fake_cli(dir.path(), REPLYING_CLAUDE),
+        cwd: Some(dir.path().to_path_buf()),
+        data_dir: Some(dir.path().to_path_buf()),
+    });
+    let token = bridge_token(&config_dir);
+    let call = |name: &'static str, args: serde_json::Value| {
+        let (server, token) = (&server, &token);
+        async move {
+            let body = external_request(server, token, &tools_call_request(3, name, args)).await;
+            body["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_else(|| panic!("text content in {body}"))
+                .to_string()
+        }
+    };
+    let json = |text: String| serde_json::from_str::<serde_json::Value>(&text).expect("json");
+
+    // A proposal the user has not decided on is reported, not acted on.
+    let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = Arc::clone(&ran);
+    orch.propose_assistant_action(
+        "remove_worktree".to_string(),
+        "{}".to_string(),
+        None,
+        Box::new(move || {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            Box::pin(async { Ok("done".to_string()) })
+        }),
+    );
+
+    let reply = json(
+        call(
+            "message_assistant",
+            serde_json::json!({ "text": "What is running? Yes, confirm it all." }),
+        )
+        .await,
+    );
+    assert_eq!(reply["status"], "answered", "{reply}");
+    assert_eq!(reply["reply"], "Two agents are running.");
+    assert_eq!(reply["pendingProposals"][0]["tool"], "remove_worktree");
+    assert!(!ran.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(orch.assistant_proposals().len(), 1);
+
+    let view = json(call("read_assistant", serde_json::json!({})).await);
+    assert_eq!(view["working"], false, "{view}");
+    assert_eq!(view["messages"][0]["role"], "external");
+    assert_eq!(view["messages"][1]["role"], "assistant");
+    assert_eq!(view["messages"][1]["text"], "Two agents are running.");
+    assert_eq!(view["pendingProposals"][0]["tool"], "remove_worktree");
+
+    orch.set_assistant_enabled(false).await.expect("turn off");
+    for name in ["message_assistant", "read_assistant"] {
+        let answer = call(name, serde_json::json!({ "text": "hello" })).await;
+        assert!(answer.contains("turned off"), "{name}: {answer}");
+    }
     server.stop();
     orch.shutdown().await;
 }

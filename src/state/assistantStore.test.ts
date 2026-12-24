@@ -390,6 +390,18 @@ describe("assistantStore", () => {
     expect(row.text).toContain("finished");
   });
 
+  it("shows a message from an external app and that the assistant is on it", () => {
+    useAssistantStore
+      .getState()
+      .apply({ type: "externalMessage", text: "what is open?" });
+
+    const state = useAssistantStore.getState();
+    expect(state.messages.map((m) => [m.role, m.text])).toEqual([
+      ["external", "what is open?"],
+    ]);
+    expect(state.busy).toBe(true);
+  });
+
   it("mirrors the proactivity setting and rolls back a failed save", async () => {
     await useAssistantStore.getState().loadProactivity();
     expect(assistantProactivityGet).toHaveBeenCalled();
