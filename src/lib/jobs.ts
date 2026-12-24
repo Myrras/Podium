@@ -1,0 +1,29 @@
+import type { JobId, JobSummary } from "../ipc/jobs";
+import type { ProcessId } from "../ipc/types";
+
+type Jobs = Record<JobId, JobSummary>;
+
+/** The job the agent in this process works on; the latest one if it had several. */
+export function jobOfProcess(
+  jobs: Jobs,
+  order: JobId[],
+  processId: ProcessId,
+): JobSummary | undefined {
+  const id = order.find((j) => jobs[j]?.agent?.processId === processId);
+  return id === undefined ? undefined : jobs[id];
+}
+
+/** Jobs by what they ask of the user. `order` is newest update first. */
+export function groupJobs(jobs: Jobs, order: JobId[]) {
+  const all = order.flatMap((id) => jobs[id] ?? []);
+  const oldestFirst = (state: JobSummary["state"]) =>
+    all.filter((j) => j.state === state).reverse();
+  return {
+    /** Waits for the user: questions, then results; the longest waiting first. */
+    forYou: [...oldestFirst("needsYou"), ...oldestFirst("ready")],
+    underway: all.filter(
+      (j) => j.state === "starting" || j.state === "working",
+    ),
+    done: all.filter((j) => j.state === "done"),
+  };
+}
