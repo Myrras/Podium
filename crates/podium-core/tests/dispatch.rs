@@ -309,7 +309,10 @@ async fn an_unsure_router_asks_and_the_answer_decides() {
     let id = s.create("The login is broken", None).await;
     assert_eq!(s.question(id).await.1, ["planning", "No project"]);
     s.answer(id, "planning").await;
-    assert_eq!(project(&s.started(id).await), "planning");
+    let job = s.started(id).await;
+    assert_eq!(project(&job), "planning");
+    // A clicked answer is marked: its words are not the user's own.
+    assert!(job.thread.iter().any(|e| e.picked && e.text == "planning"));
     // The router had its say about the rules: none.
     assert!(!s.launches()[0].0.contains("Never  push"));
 
@@ -317,7 +320,9 @@ async fn an_unsure_router_asks_and_the_answer_decides() {
     let id = s.create("The login is broken", None).await;
     s.question(id).await;
     s.answer(id, " WebShop ").await;
-    assert_eq!(project(&s.started(id).await), "webshop");
+    let job = s.started(id).await;
+    assert_eq!(project(&job), "webshop");
+    assert!(job.thread.iter().all(|e| !e.picked), "typed");
 
     // No project, of the kind the router saw in it.
     let id = s.create("The login is broken", None).await;

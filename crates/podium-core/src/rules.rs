@@ -104,6 +104,10 @@ impl RuleStore {
                 inner.stored.converted = true;
                 if std::fs::rename(&path, path.with_extension("json.bad")).is_ok() {
                     inner.path = Some(path);
+                    // At once: without a file the next start would convert.
+                    if let Err(e) = save(&inner.path, &inner.stored) {
+                        tracing::warn!("the rules could not be saved: {e}");
+                    }
                     inner.problem = Some(
                         "The rules could not be read. The file is kept as rules.json.bad."
                             .to_string(),
@@ -485,6 +489,8 @@ mod tests {
         assert!(texts(&store).is_empty(), "removed rules stay removed");
         let kept = dir.path().join("rules.json.bad");
         assert_eq!(std::fs::read_to_string(kept).unwrap(), "{");
+        store.load(dir.path());
+        assert!(texts(&store).is_empty(), "nor at the next start");
     }
 
     #[test]

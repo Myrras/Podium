@@ -210,7 +210,7 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
-  gap: var(--sp-2);
+  gap: var(--sp-1);
   margin: 0;
   font-size: var(--fs-xs);
   color: var(--text-muted);
