@@ -62,6 +62,26 @@ export function deskSpot(roomW: number, index: number) {
 // Desk.module.css, from the desk's corner: the pad is 76 px wide at (38, 8),
 // and its mark sticks out 6 px at the top right.
 const PAD = { left: 38, right: 114, middle: 46, bottom: 84 };
+/**
+ * The line from the desk at `a` to a later one at `b`: straight between two
+ * neighbours, else through the gaps around the desks, so it does not seem to
+ * belong to a desk it passes.
+ */
+export function linkPath(
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+): string {
+  const middle = a.y + PAD.middle;
+  if (a.y === b.y && b.x - a.x === DESK_W + 8)
+    return `M${a.x + PAD.right} ${middle}H${b.x + PAD.left}`;
+  const above = `V${b.y - 4}H${b.x + DESK_W / 2}V${b.y + 8}`;
+  if (a.y === b.y) return `M${a.x + DESK_W / 2} ${a.y + 8}${above}`;
+  // Down on the side that `b` is on.
+  return b.x < a.x
+    ? `M${a.x + PAD.left} ${middle}H${a.x - 4}${above}`
+    : `M${a.x + PAD.right} ${middle}H${a.x + DESK_W + 4}${above}`;
+}
+
 /** The "?" mark, at the size it has at BUBBLE_Z (it grows to the bottom left). */
 const MARK = { x: 94, y: 2, w: 26, h: 26 };
 /** Below this zoom a question bubble is too small to read. */

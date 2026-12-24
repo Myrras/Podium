@@ -496,6 +496,27 @@ impl JobStore {
         self.commit(&mut inner, jobs, None)
     }
 
+    /// Link the jobs in each pair to each other and nothing else. Not an
+    /// update either.
+    pub fn set_links(&self, pairs: &[(JobId, JobId)]) -> CoreResult<()> {
+        let mut inner = self.inner.lock().expect(LOCK_POISONED);
+        let mut jobs = inner.jobs.clone();
+        for job in jobs.iter_mut().map(|j| &mut j.summary) {
+            job.linked = pairs
+                .iter()
+                .filter_map(|(a, b)| match job.id {
+                    id if id == *a => Some(*b),
+                    id if id == *b => Some(*a),
+                    _ => None,
+                })
+                .collect();
+        }
+        if jobs == inner.jobs {
+            return Ok(());
+        }
+        self.commit(&mut inner, jobs, None)
+    }
+
     pub fn reopen(&self, id: JobId) -> CoreResult<Updated> {
         self.update(id, |job| {
             if !matches!(job.summary.state, JobState::Ready | JobState::Done) {
@@ -779,6 +800,8 @@ fn load(path: &Path) -> Result<Vec<Job>, String> {
         if let Some(project) = &mut job.project {
             project.id = None;
         }
+        // Between agents at work, of which there are none yet.
+        job.linked.clear();
     }
     Ok(jobs)
 }

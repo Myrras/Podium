@@ -151,7 +151,13 @@ export function AssistantPane() {
             <JobList onOpen={open} />
           </div>
           {openId !== null && (
-            <OpenJob id={openId} onBack={() => setOpenId(null)} />
+            <OpenJob
+              // Another job starts over, with the focus on Back.
+              key={openId}
+              id={openId}
+              onBack={() => setOpenId(null)}
+              onOpenJob={setOpenId}
+            />
           )}
         </>
       )}
@@ -159,7 +165,15 @@ export function AssistantPane() {
   );
 }
 
-function OpenJob({ id, onBack }: { id: string; onBack: () => void }) {
+function OpenJob({
+  id,
+  onBack,
+  onOpenJob,
+}: {
+  id: string;
+  onBack: () => void;
+  onOpenJob: (id: string) => void;
+}) {
   const processId = useJobStore((s) => s.jobs[id]?.agent?.processId);
   const active = useProcessStore((s) => s.activeProcessId);
   // A sub-agent's terminal is in the work area by its own route.
@@ -183,6 +197,7 @@ function OpenJob({ id, onBack }: { id: string; onBack: () => void }) {
       </button>
       <JobThread
         id={id}
+        onOpenJob={onOpenJob}
         onShowHere={
           inWorkArea
             ? () => {

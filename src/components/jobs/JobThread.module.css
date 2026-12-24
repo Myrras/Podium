@@ -38,6 +38,19 @@
   min-width: 0;
 }
 
+/* Its text lines up with the title; one row per job, so they stay short. */
+.linked {
+  display: block;
+  max-width: 100%;
+  margin: var(--sp-1) 0 0 calc(-1 * var(--sp-1));
+  padding: 2px var(--sp-1);
+  font-size: var(--fs-sm);
+  color: var(--accent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .asker,
 .note,
 .gone {

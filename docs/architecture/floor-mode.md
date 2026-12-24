@@ -228,6 +228,10 @@ is cleared.
   through `subagentProcess`, cannot be kept in view, and their terminal opens
   with `openSubagentInWorkArea`. In `layoutRooms` it `yields`: it takes a free
   spot and never pushes a room.
+- **Links.** `JobLinks` draws a line between two desks of the room whose jobs name
+  each other in `linked`: straight between neighbours, else through the gaps
+  around the desks (`linkPath`). It comes before the desks, so they cover it. Not
+  below `FAR_Z`, where only its label stays.
 - **Snapshots.** `jobs:changed` brings every job as a new object. `keepSame` hands
   out the old one for a job that did not change, so only the rooms of changed
   jobs re-render.

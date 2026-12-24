@@ -16,6 +16,7 @@ import { reorderIds } from "../../state/projectStore";
 import { Desk } from "./Desk";
 import { JobBubble } from "./JobBubble";
 import { JobDesk } from "./JobDesk";
+import { JobLinks } from "./JobLinks";
 import styles from "./Room.module.css";
 import { RoomNameplate } from "./RoomNameplate";
 import { RoomWall } from "./RoomWall";
@@ -146,6 +147,7 @@ export const Room = memo(function Room({ room }: { room: RoomModel }) {
       <div className={styles.wall}>
         <RoomWall room={room} />
       </div>
+      <JobLinks room={room} />
       <div className={styles.desks}>
         {room.desks.map((desk, i) => {
           const { job, process } = desk;
