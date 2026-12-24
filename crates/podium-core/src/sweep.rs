@@ -827,9 +827,14 @@ mod tests {
     fn the_not_working_notice_is_podiums_own_one_line() {
         let polling = AssistantPolling {
             interval_minutes: 10,
-            slack: true,
-            teams: false,
-            scope: Default::default(),
+            scope: crate::assistant::SweepScope {
+                slack_people: vec![crate::assistant::SweepScopeEntry {
+                    id: "Ada".into(),
+                    label: None,
+                    enabled: true,
+                }],
+                ..Default::default()
+            },
         };
         let text = not_working_text(&polling, FAIL_START);
         assert!(text.starts_with("[Podium] The routine check of Slack is not working"));

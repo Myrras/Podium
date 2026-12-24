@@ -130,12 +130,7 @@ const invoke = vi.fn((cmd: string, args?: unknown) => {
     case "assistant_polling_get":
       return Promise.resolve({
         intervalMinutes: 10,
-        slack: true,
-        teams: true,
         scope: {
-          slackDms: true,
-          slackPublicChannels: true,
-          slackPrivateChannels: true,
           slackChannels: [],
           slackPeople: [{ id: "U0456DEF", label: "Dana" }],
           teams: [],
@@ -371,9 +366,6 @@ describe("SettingsModal — Agents tab", () => {
 });
 
 const SCOPE = {
-  slackDms: true,
-  slackPublicChannels: true,
-  slackPrivateChannels: true,
   slackChannels: [],
   slackPeople: [{ id: "U0456DEF", label: "Dana" }],
   teams: [],
@@ -409,7 +401,7 @@ describe("SettingsModal — Assistant tab", () => {
     );
   });
 
-  it("shows the polling interval and source toggles, and saves changes", async () => {
+  it("shows the polling interval, with no source switches, and saves it", async () => {
     render(<SettingsModal open onClose={() => undefined} />);
     fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
 
@@ -417,123 +409,50 @@ describe("SettingsModal — Assistant tab", () => {
       "Check interval, in minutes (0 = off)",
     );
     expect(interval).toHaveValue(10);
+    for (const name of ["Slack", "Teams", "Direct messages"]) {
+      expect(screen.queryByRole("switch", { name })).toBeNull();
+    }
 
     fireEvent.change(interval, { target: { value: "30" } });
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("assistant_polling_set", {
         intervalMinutes: 30,
-        slack: true,
-        teams: true,
-        scope: SCOPE,
-      }),
-    );
-
-    const slack = screen.getByRole("switch", { name: "Slack" });
-    expect(slack).toHaveAttribute("aria-checked", "true"); // default on
-    fireEvent.click(slack);
-    await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("assistant_polling_set", {
-        intervalMinutes: 30,
-        slack: false,
-        teams: true,
-        scope: SCOPE,
-      }),
-    );
-
-    const teams = screen.getByRole("switch", { name: "Teams" });
-    expect(teams).toHaveAttribute("aria-checked", "true"); // default on
-    fireEvent.click(teams);
-    await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("assistant_polling_set", {
-        intervalMinutes: 30,
-        slack: false,
-        teams: false,
         scope: SCOPE,
       }),
     );
   });
 
-  it("renders the stored scope as lines and saves edits on blur", async () => {
+  it.each([
+    ["Add Slack channel", "slackChannels", "#release"],
+    ["Add Slack person", "slackPeople", "Jane Doe"],
+    ["Add Teams chat or person", "teams", "Release crew"],
+  ])("%s: adds, switches off and removes", async (label, key, value) => {
     render(<SettingsModal open onClose={() => undefined} />);
     fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
-
-    const people = await screen.findByLabelText("Only these Slack people");
-    await waitFor(() => expect(people).toHaveValue("U0456DEF Dana"));
-
-    fireEvent.change(people, {
-      target: { value: "U0456DEF Dana\n\n  U0999XYZ  " },
-    });
-    expect(invoke).not.toHaveBeenCalledWith(
-      "assistant_polling_set",
-      expect.anything(),
-    );
-    fireEvent.blur(people);
-    await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("assistant_polling_set", {
-        intervalMinutes: 10,
-        slack: true,
-        teams: true,
-        scope: {
-          ...SCOPE,
-          slackPeople: [{ id: "U0456DEF", label: "Dana" }, { id: "U0999XYZ" }],
-        },
-      }),
-    );
-  });
-
-  it("switches Slack conversation types off", async () => {
-    render(<SettingsModal open onClose={() => undefined} />);
-    fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
-    await screen.findByDisplayValue("U0456DEF Dana");
-
-    const dms = screen.getByRole("switch", { name: "Direct messages" });
-    expect(dms).toHaveAttribute("aria-checked", "true");
-    fireEvent.click(dms);
-    await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("assistant_polling_set", {
-        intervalMinutes: 10,
-        slack: true,
-        teams: true,
-        scope: { ...SCOPE, slackDms: false },
-      }),
-    );
-    // An off type wins over its list.
-    await waitFor(() =>
-      expect(screen.getByLabelText("Only these Slack people")).toBeDisabled(),
-    );
-  });
-
-  it("adds, switches off and removes Slack channels", async () => {
-    render(<SettingsModal open onClose={() => undefined} />);
-    fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
-    await screen.findByDisplayValue("U0456DEF Dana");
-    const saved = (slackChannels: unknown[]) =>
+    // A stored entry with id and name still shows.
+    await screen.findByRole("switch", { name: "U0456DEF Dana" });
+    const before = key === "slackPeople" ? SCOPE.slackPeople : [];
+    const saved = (entries: unknown[]) =>
       waitFor(() =>
         expect(invoke).toHaveBeenCalledWith("assistant_polling_set", {
           intervalMinutes: 10,
-          slack: true,
-          teams: true,
-          scope: { ...SCOPE, slackChannels },
+          scope: { ...SCOPE, [key]: [...before, ...entries] },
         }),
       );
 
-    const input = screen.getByLabelText("Add Slack channel");
-    fireEvent.change(input, { target: { value: " C0123ABC #general " } });
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
-    await saved([{ id: "C0123ABC", label: "#general" }]);
+    const input = screen.getByLabelText(label);
+    fireEvent.change(input, { target: { value: ` ${value} ` } });
+    fireEvent.submit(input.closest("form")!);
+    await saved([{ id: value }]);
     expect(input).toHaveValue("");
 
-    const row = await screen.findByRole("switch", {
-      name: "C0123ABC #general",
-    });
+    const row = await screen.findByRole("switch", { name: value });
     expect(row).toHaveAttribute("aria-checked", "true");
     fireEvent.click(row);
-    await saved([{ id: "C0123ABC", label: "#general", enabled: false }]);
+    await saved([{ id: value, enabled: false }]);
     await waitFor(() => expect(row).toHaveAttribute("aria-checked", "false"));
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Remove C0123ABC #general" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: `Remove ${value}` }));
     await saved([]);
   });
 

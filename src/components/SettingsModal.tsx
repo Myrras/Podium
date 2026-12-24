@@ -20,7 +20,6 @@ import { useAssistantStore } from "../state/assistantStore";
 import { useIssueStore } from "../state/issueStore";
 import { useLayoutStore } from "../state/layoutStore";
 import { AUTONOMY_LABELS } from "./AssistantPane";
-import { formatScopeLines, parseScopeLines } from "../lib/sweepScope";
 import { isWindows } from "../lib/platform";
 import { isSubagentLive } from "../lib/subagents";
 import {
@@ -324,39 +323,32 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
   );
 }
 
-const SLACK_TYPES = [
-  ["slackDms", "Direct messages"],
-  ["slackPublicChannels", "Public channels"],
-  ["slackPrivateChannels", "Private channels"],
-] as const;
-
-/** The listed Slack channels: a switch per row, remove, and an add input. */
-function ChannelList({
-  disabled,
+/** One scope list: a switch per row, remove, and an add input. */
+function ScopeList({
+  label,
+  addLabel,
+  placeholder,
   entries,
   onSave,
 }: {
-  disabled: boolean;
+  label: string;
+  addLabel: string;
+  placeholder: string;
   entries: SweepScopeEntry[];
   onSave: (entries: SweepScopeEntry[]) => void;
 }) {
   const [draft, setDraft] = useState("");
   return (
-    <div
-      className={styles.field}
-      role="group"
-      aria-label="Only these Slack channels"
-    >
-      <span className={styles.rowLabel}>Only these Slack channels</span>
+    <div className={styles.field} role="group" aria-label={label}>
+      <span className={styles.rowLabel}>{label}</span>
       {entries.map((entry, i) => {
-        const name = formatScopeLines([entry]);
+        const name = [entry.id, entry.label].filter(Boolean).join(" ");
         return (
           <SettingToggle
             // Index too: a hand-edited list may repeat an id.
             key={`${entry.id} ${i}`}
             label={name}
             value={entry.enabled !== false}
-            disabled={disabled}
             onChange={(enabled) =>
               onSave(entries.map((e, j) => (j === i ? { ...e, enabled } : e)))
             }
@@ -365,7 +357,6 @@ function ChannelList({
                 type="button"
                 className="ghost"
                 aria-label={`Remove ${name}`}
-                disabled={disabled}
                 onClick={() => onSave(entries.filter((_, j) => j !== i))}
               >
                 Remove
@@ -378,73 +369,24 @@ function ChannelList({
         className={styles.clientCommandRow}
         onSubmit={(e) => {
           e.preventDefault();
-          const [added] = parseScopeLines(draft);
-          if (!added) return;
-          if (!entries.some((entry) => entry.id === added.id)) {
-            onSave([...entries, added]);
+          const id = draft.trim();
+          if (!id) return;
+          if (!entries.some((entry) => entry.id === id)) {
+            onSave([...entries, { id }]);
           }
           setDraft("");
         }}
       >
         <input
-          aria-label="Add Slack channel"
-          placeholder="C0123ABC #general"
-          disabled={disabled}
+          aria-label={addLabel}
+          placeholder={placeholder}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
         />
-        <button type="submit" disabled={disabled || !draft.trim()}>
+        <button type="submit" disabled={!draft.trim()}>
           Add
         </button>
       </form>
-      <small className={styles.rowHelp}>
-        The channel id, then an optional name. No rows = all channels; all rows
-        off = no channels.
-      </small>
-    </div>
-  );
-}
-
-/** One scope list as a textarea: "id label" per line, saved on blur. */
-function ScopeField({
-  id,
-  label,
-  disabled,
-  entries,
-  onSave,
-}: {
-  id: string;
-  label: string;
-  disabled: boolean;
-  entries: SweepScopeEntry[];
-  onSave: (entries: SweepScopeEntry[]) => void;
-}) {
-  const stored = formatScopeLines(entries);
-  const [draft, setDraft] = useState(stored);
-  // Follow the stored value when it changes from outside (load, rollback).
-  const [seen, setSeen] = useState(stored);
-  if (seen !== stored) {
-    setSeen(stored);
-    setDraft(stored);
-  }
-  return (
-    <div className={styles.field}>
-      <label htmlFor={id}>{label}</label>
-      <textarea
-        id={id}
-        rows={3}
-        disabled={disabled}
-        value={draft}
-        placeholder="C0123ABC #general"
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={() => {
-          const parsed = parseScopeLines(draft);
-          if (formatScopeLines(parsed) !== stored) onSave(parsed);
-        }}
-      />
-      <small className={styles.rowHelp}>
-        One per line: the id, then an optional name. Empty = no limit.
-      </small>
     </div>
   );
 }
@@ -452,7 +394,7 @@ function ScopeField({
 /**
  * Assistant tab: the same autonomy setting the chat panel's header exposes
  * (both mirror the one persisted value), desktop notifications, and the
- * external-source (Slack/Teams) check's interval and per-source toggles.
+ * external-source (Slack/Teams) check's interval and what it reads.
  */
 function AssistantTab() {
   const autonomy = useAssistantStore((s) => s.autonomy);
@@ -522,7 +464,7 @@ function AssistantTab() {
       <section className={styles.section}>
         <h3 className={styles.sectionLabel}>External polling</h3>
         <small className={styles.rowHelp}>
-          Checks the sources below on a timer. Anything that needs you shows up
+          Only what you list here is checked. Anything that needs you shows up
           in Responses. A shorter interval costs more.
         </small>
         <div className={styles.field}>
@@ -542,41 +484,10 @@ function AssistantTab() {
             }
           />
         </div>
-        <SettingToggle
-          label="Slack"
-          help="Check your Slack messages for things that need you."
-          value={polling.slack}
-          onChange={(enabled) =>
-            void setPolling({ ...polling, slack: enabled })
-          }
-        />
-        <small className={styles.rowHelp}>
-          A type that is off is never read; the channel rows narrow channels,
-          the people list narrows direct messages.
-        </small>
-        {SLACK_TYPES.map(([key, label]) => (
-          <SettingToggle
-            key={key}
-            label={label}
-            help={key === "slackDms" ? "Group messages included." : undefined}
-            value={polling.scope[key]}
-            disabled={!polling.slack}
-            onChange={(enabled) =>
-              void setPolling({
-                ...polling,
-                scope: { ...polling.scope, [key]: enabled },
-              })
-            }
-          />
-        ))}
-        <ChannelList
-          disabled={
-            !polling.slack ||
-            !(
-              polling.scope.slackPublicChannels ||
-              polling.scope.slackPrivateChannels
-            )
-          }
+        <ScopeList
+          label="Slack channels"
+          addLabel="Add Slack channel"
+          placeholder="#release"
           entries={polling.scope.slackChannels}
           onSave={(slackChannels) =>
             void setPolling({
@@ -585,10 +496,10 @@ function AssistantTab() {
             })
           }
         />
-        <ScopeField
-          id="scope-slack-people"
-          label="Only these Slack people"
-          disabled={!polling.slack || !polling.scope.slackDms}
+        <ScopeList
+          label="Slack direct messages"
+          addLabel="Add Slack person"
+          placeholder="Jane Doe"
           entries={polling.scope.slackPeople}
           onSave={(slackPeople) =>
             void setPolling({
@@ -597,21 +508,16 @@ function AssistantTab() {
             })
           }
         />
-        <SettingToggle
-          label="Teams"
-          help="Check your Teams messages for things that need you."
-          value={polling.teams}
-          onChange={(enabled) =>
-            void setPolling({ ...polling, teams: enabled })
-          }
-        />
-        <ScopeField
-          id="scope-teams"
-          label="Only these Teams chats or people"
-          disabled={!polling.teams}
+        <ScopeList
+          label="Teams chats or people"
+          addLabel="Add Teams chat or person"
+          placeholder="Jane Doe"
           entries={polling.scope.teams}
           onSave={(teams) =>
-            void setPolling({ ...polling, scope: { ...polling.scope, teams } })
+            void setPolling({
+              ...polling,
+              scope: { ...polling.scope, teams },
+            })
           }
         />
       </section>

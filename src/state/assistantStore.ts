@@ -407,12 +407,7 @@ export const useAssistantStore = create<AssistantState>((set, get) => ({
   enabled: true,
   polling: {
     intervalMinutes: 10,
-    slack: true,
-    teams: true,
     scope: {
-      slackDms: true,
-      slackPublicChannels: true,
-      slackPrivateChannels: true,
       slackChannels: [],
       slackPeople: [],
       teams: [],
@@ -703,8 +698,6 @@ export const useAssistantStore = create<AssistantState>((set, get) => ({
       set({
         polling: await assistantPollingSet(
           settings.intervalMinutes,
-          settings.slack,
-          settings.teams,
           settings.scope,
         ),
       });

@@ -14,15 +14,15 @@ when it merges.
 
 - Floor mode: a map with a room per project and a desk per agent, with to-dos, scratchpads, commands and services as fixtures on each room's wall, right-click menus, the agent's terminal in a modal with a single header bar (stop icon at the left; stop asks first; × closes the agent or terminal and asks first, Shift skips that; a click beside it hides the modal), and markers at the edge for rooms that need you. The Git board opens in a modal over the floor, also from a Git board button on each room's nameplate. An open to-do or scratchpad, the terminal modal and the Git board modal resize from their corner and remember their size. Choose it on first start or in Settings > General > View; Project mode stays as it was. Desks run oldest to newest; drag one onto another to reorder a room.
 - Floor mode: worktrees have their own nameplate button, with terminal, command and remove icons on each worktree.
-- The assistant keeps an overview of what needs you, in *Needs you* and *Parked*: agents waiting on you, crashed, or ready to review, and Slack and Teams messages from the last 2 days still waiting for a reply. Rows show the agent's bot with its state; click one to go to the agent. An agent's item leaves the list once you open the agent or answer it, and comes back only when it asks something new.
+- The assistant keeps an overview of what needs you, in *Needs you* and *Parked*: agents waiting on you, crashed, or ready to review, and Slack and Teams messages from the last 2 days still waiting for a reply (one you reacted to with an emoji counts as answered). Rows show the agent's bot with its state; click one to go to the agent. An agent's item leaves the list once you open the agent or answer it, and comes back only when it asks something new.
 - Park an agent's item until it changes, or dismiss it; both survive a restart. A message only has Reply and Done.
 - Floor mode: a front desk in the corner with the assistant's bot and a queue of open items (Reply, Park, Dismiss; messages: Reply or Done), and desks that show agents ready to review or parked. In Floor mode the title bar's Assistant button is gone and the assistant's power button sits on the front desk.
 - Settings > Assistant > Desktop notifications: notify when an agent asks a question, crashed or is ready to review. Messages never notify.
 - The assistant's bot reads through letters while it checks Slack and Teams.
 - Read-aloud for the assistant (macOS): the speaker button reads replies aloud. Nothing leaves the machine.
 - Floor mode: keep agents in view; edge beacons show focused agents that are off screen.
-- The routine Slack/Teams check can be limited to specific channels and people (Settings → External polling).
-- Settings → External polling has switches for Slack direct messages, public channels and private channels, and each listed Slack channel can be switched off without removing it. Message items that fall out of scope leave the overview, also when nothing is left to check.
+- The routine Slack/Teams check reads only the Slack channels, direct messages and Teams chats you list (Settings → External polling), by name or id, each with its own switch. Nothing is listed at first, so nothing is checked until you add to the lists.
+- Message items that fall out of scope leave the overview, also when nothing is left to check.
 
 ### Changed
 

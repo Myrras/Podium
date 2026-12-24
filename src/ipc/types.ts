@@ -747,26 +747,22 @@ export type AutonomyMode = "full" | "confirm-destructive" | "propose-all";
 
 /** One channel, chat or person the sweep is limited to. */
 export interface SweepScopeEntry {
-  /** Source-side id (e.g. a Slack channel id). */
+  /** A name or a source-side id, as typed. */
   id: string;
-  /** Optional human-readable name, shown in Settings only. */
+  /** Optional human-readable name next to the id. */
   label?: string;
   /** `false` keeps the entry listed but not looked at; absent = on. */
   enabled?: boolean;
 }
 
 /**
- * What the polling sweep may look at (`podium_core::assistant::SweepScope`).
- * The switches pick the kinds of Slack conversation; `slackChannels` narrows
- * the channels, `slackPeople` the direct messages. An empty list narrows
- * nothing; a list with every entry off allows nothing.
+ * The only things the polling sweep reads
+ * (`podium_core::assistant::SweepScope`). An empty list, or one with every
+ * entry off, means that kind is not swept.
  */
 export interface SweepScope {
-  /** Direct messages, group ones included. */
-  slackDms: boolean;
-  slackPublicChannels: boolean;
-  slackPrivateChannels: boolean;
   slackChannels: SweepScopeEntry[];
+  /** Direct messages with these people. */
   slackPeople: SweepScopeEntry[];
   /** Teams chats or people. */
   teams: SweepScopeEntry[];
@@ -774,15 +770,11 @@ export interface SweepScope {
 
 /**
  * Settings for the assistant's proactive external-source polling sweep
- * (`podium_core::assistant::AssistantPolling`). `intervalMinutes` is how often the sweep
- * runs; `0` turns it off. Each source toggle governs whether that source is
- * swept at all.
+ * (`podium_core::assistant::AssistantPolling`). `intervalMinutes` is how often
+ * the sweep runs; `0` turns it off. Nothing listed in `scope`: no sweep.
  */
 export interface PollingSettings {
   intervalMinutes: number;
-  slack: boolean;
-  teams: boolean;
-  /** Limits the sweep to these channels/people; all empty = look at everything. */
   scope: SweepScope;
 }
 

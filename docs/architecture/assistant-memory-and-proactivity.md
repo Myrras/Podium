@@ -145,20 +145,18 @@ prompt asks it to name the unreachable source in one plain line instead of
 JSON, which is an unreadable answer and so a failed sweep (see below). Slack and Teams need no integration: the session inherits the user's own
 user-scope MCP servers (`--strict-mcp-config` deliberately not passed, or
 they would be hidden), so this is `poll_prompt` wording plus a timer.
-`assistant.sweepScope` (`SweepScope`) limits the sweep. Three switches,
-`slackDms` (group DMs included), `slackPublicChannels` and
-`slackPrivateChannels` (all default on), pick the kinds of Slack conversation;
-`slackChannels` then narrows the channels and `slackPeople` the direct
-messages (each a list of `{ id, label?, enabled? }`, `enabled` default on);
-`teams` narrows Teams. A kind that is off wins over its list. An empty list
-(blank ids don't count) narrows nothing; a list with every entry off allows
-nothing of its kind, never everything. `poll_prompt` names what to read and
-what not to; with everything on and no lists it adds nothing. A source with
-nothing left to read is off: it is not named, its parsed messages are dropped,
-and with neither source left no sweep runs and the watcher takes every `msg:`
-item off on its next tick (the reconcile below with an empty set). A listed
-message item that falls outside a narrowed scope is not reported by the next
-sweep, so it leaves like any other. The scope is a wording limit,
+`assistant.sweepScope` (`SweepScope`) is the only thing the sweep reads; there
+is no global switch. Three lists, `slackChannels`, `slackPeople` (direct
+messages) and `teams`, of `{ id, label?, enabled? }` (`enabled` default on).
+`id` is a name or an id as typed; the model looks it up. An empty list, or one
+with every entry off or blank, means that kind is not swept. `poll_prompt`
+names exactly what is listed. A source with nothing listed is off: it is not
+named and its parsed messages are dropped; with neither source left no sweep
+runs and the watcher takes every `msg:` item off on its next tick (the
+reconcile below with an empty set). A listed message item that falls outside
+the lists is not reported by the next sweep, so it leaves like any other.
+Settings written with the old global and type switches load; those fields are
+ignored. The scope is a wording limit,
 not an access control: the session still holds the user's full Slack/Teams
 access. That session
 also loads the user's own `podium mcp-bridge` server (the agents' route:
@@ -220,8 +218,9 @@ into one faint "Podium check" line.
 **The sweep is stateless and files Responses items itself.** Every sweep asks
 (`assistant::poll_prompt`, which carries the current time) for the *full* set
 of messages from the last `MESSAGE_WINDOW_DAYS` (2) days still waiting for the
-user — a message that asks the user something with no reply from them — as one
-strict JSON object:
+user — a message that asks the user something with no reply from them; their own
+emoji reaction (not anyone else's) counts as a reply, where the tools show
+reactions — as one strict JSON object:
 
 ```json
 {"messages":[{"source":"slack","conversation":"<id>","thread":"<id or the conversation id>",
