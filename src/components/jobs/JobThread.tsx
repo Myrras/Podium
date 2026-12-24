@@ -13,6 +13,7 @@ import {
 
 import type { JobSummary, ThreadEntry } from "../../ipc/jobs";
 import { subagentProcess } from "../../lib/subagents";
+import { watchInThread } from "../../state/agentActivityStore";
 import { useAssistantStore } from "../../state/assistantStore";
 import { useJobStore } from "../../state/jobStore";
 import { useProcessStore } from "../../state/processStore";
@@ -36,6 +37,30 @@ const AT_BOTTOM_PX = 40;
 
 /** Unsent messages per job, for as long as the app runs. */
 const drafts = new Map<string, string>();
+
+/** As people read a name: "Y o\u200bu" and "ＹＯＵ" are "You" too. */
+const looks = (name: string) =>
+  name
+    .normalize("NFKC")
+    .replace(/[\p{C}\p{Z}]/gu, "")
+    .toLowerCase();
+
+/** The name above each sender's messages. */
+function senderNames(job: JobSummary): Record<ThreadEntry["from"], string> {
+  const own = {
+    you: "You",
+    agent: job.agent?.name ?? "Agent",
+    dispatcher: "Dispatcher",
+    podium: "Podium",
+  };
+  const name = job.origin.type === "colleague" ? job.origin.name : "Colleague";
+  // Anyone can call themselves "You" in Slack.
+  const taken = [...Object.values(own), "Agent"].map(looks);
+  return {
+    ...own,
+    colleague: taken.includes(looks(name)) ? `${name} (colleague)` : name,
+  };
+}
 
 interface Props {
   id: string;
@@ -133,7 +158,7 @@ function Thread({ id, onClose, defaultTab = "thread", onShowHere }: Props) {
             <JobStatePill job={job} />
             <span className={styles.asker}>
               {job.origin.type === "colleague"
-                ? `Asked by ${job.origin.name} · ${job.origin.source}`
+                ? `Asked by ${senderNames(job).colleague} · ${job.origin.source}`
                 : "You asked"}
             </span>
           </div>
@@ -177,7 +202,7 @@ function Thread({ id, onClose, defaultTab = "thread", onShowHere }: Props) {
           ) : (
             <p className={styles.note}>Loading…</p>
           )}
-          <JobQuestion job={job} />
+          <JobQuestion job={job} onOpenTerminal={() => setTab("terminal")} />
           {job.question?.to === "colleague" && (
             <p className={styles.note}>{job.question.text}</p>
           )}
@@ -222,13 +247,7 @@ function Entries({ job, thread }: { job: JobSummary; thread: ThreadEntry[] }) {
     [...thread]
       .reverse()
       .find((e) => e.from !== "you" && e.text === job.question?.text);
-  const names: Record<ThreadEntry["from"], string> = {
-    you: "You",
-    agent: job.agent?.name ?? "Agent",
-    dispatcher: "Dispatcher",
-    colleague: job.origin.type === "colleague" ? job.origin.name : "Colleague",
-    podium: "Podium",
-  };
+  const names = senderNames(job);
   return thread
     .filter((e) => e !== asked)
     .map((e) => (
@@ -312,6 +331,8 @@ function Terminal({
   // A queued one has no terminal yet.
   const process =
     own ?? (subagent?.startedAt ? subagentProcess(subagent) : undefined);
+  const shown = onShowHere ? undefined : process?.id;
+  useEffect(() => (shown ? watchInThread(shown) : undefined), [shown]);
   if (!process) {
     return <p className={styles.note}>The agent is not running.</p>;
   }

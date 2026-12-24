@@ -285,6 +285,8 @@ export interface SubagentInfo {
   error: string | null;
   /** What it asked the assistant, while `waiting`. */
   question: string | null;
+  /** The job it works on; `null` for one of the chat's own. */
+  job: string | null;
 }
 
 /**

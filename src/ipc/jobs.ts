@@ -33,6 +33,8 @@ export interface JobQuestion {
   /** Index into `options`. */
   recommended?: number;
   to: "you" | "colleague";
+  /** It stands in the agent's terminal and is answered there. */
+  terminal?: boolean;
 }
 
 /** The project a job is about; still readable once that is closed. */

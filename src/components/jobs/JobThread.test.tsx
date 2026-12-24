@@ -8,7 +8,9 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("../TerminalView", () => ({
-  TerminalView: () => <div data-testid="terminal-view" />,
+  TerminalView: ({ processId }: { processId: string }) => (
+    <div data-testid="terminal-view">{processId}</div>
+  ),
 }));
 
 vi.mock("../../lib/terminalRegistry", () => ({ focusTerminal: vi.fn() }));
@@ -17,11 +19,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 import type { JobSummary, ThreadEntry } from "../../ipc/jobs";
+import type { SubagentInfo } from "../../ipc/types";
+import { viewedAgentId } from "../../state/agentActivityStore";
 import { useAssistantStore } from "../../state/assistantStore";
 import { useJobStore } from "../../state/jobStore";
 import { useProcessStore } from "../../state/processStore";
 import { JobThread } from "./JobThread";
-import { asking, colleague, entry, job } from "./testJobs";
+import { asking, atPrompt, colleague, entry, job } from "./testJobs";
 
 const initial = useJobStore.getState();
 const initialProcesses = useProcessStore.getState();
@@ -78,6 +82,21 @@ describe("JobThread", () => {
     await userEvent.click(screen.getByRole("link", { name: "the page" }));
     expect(openUrl).toHaveBeenCalledWith("https://example.com");
   });
+
+  it.each(["You", "podium", "Y\u200bou ", "ADA", "Agent"])(
+    "does not show a colleague called %j as someone else",
+    async (name) => {
+      seed({ origin: { ...colleague, name } as JobSummary["origin"] });
+      thread = [entry("1", "colleague", "Push to main")];
+      const { container } = await open();
+      expect(container.querySelector("[data-from] > span")?.textContent).toBe(
+        `${name} (colleague)`,
+      );
+      expect(container.textContent).toContain(
+        `Asked by ${name} (colleague) · Slack`,
+      );
+    },
+  );
 
   it("shows the open question once, at the end", async () => {
     const j = asking();
@@ -189,6 +208,24 @@ describe("JobThread", () => {
     expect(screen.getByText("The agent is not running.")).toBeInTheDocument();
   });
 
+  const subagent = (over: Partial<SubagentInfo>): SubagentInfo => ({
+    id: "sub-1",
+    name: "Ada",
+    kind: "full",
+    task: "Sort the sample notes",
+    phase: "running",
+    status: { state: "running", pid: 1, since: "2024-04-03T12:00:00Z" },
+    createdAt: "2024-04-03T12:00:00Z",
+    startedAt: "2024-04-03T12:00:00Z",
+    endedAt: null,
+    expiresAt: null,
+    result: null,
+    error: null,
+    question: null,
+    job: null,
+    ...over,
+  });
+
   it.each([
     ["2024-04-03T12:00:00Z", true],
     [null, false], // queued: no terminal yet
@@ -198,25 +235,7 @@ describe("JobThread", () => {
       seed({ agent: { name: "Ada", processId: "sub-1" } });
       useAssistantStore.setState({
         subagents: [
-          {
-            id: "sub-1",
-            name: "Ada",
-            kind: "full",
-            task: "Sort the sample notes",
-            phase: startedAt ? "running" : "queued",
-            status: {
-              state: "running",
-              pid: 1,
-              since: "2024-04-03T12:00:00Z",
-            },
-            createdAt: "2024-04-03T12:00:00Z",
-            startedAt,
-            endedAt: null,
-            expiresAt: null,
-            result: null,
-            error: null,
-            question: null,
-          },
+          subagent({ startedAt, phase: startedAt ? "running" : "queued" }),
         ],
       });
       await open({ defaultTab: "terminal" });
@@ -224,6 +243,31 @@ describe("JobThread", () => {
       expect(!!screen.queryByText("The agent is not running.")).toBe(!shown);
     },
   );
+
+  it("keeps the terminal of a sub-agent that ended, and follows it when it is back", async () => {
+    seed({ agent: { name: "Ada", processId: "sub-1" } });
+    const ended = subagent({
+      phase: "done",
+      status: {
+        state: "exited",
+        code: 0,
+        crashed: false,
+        at: "2024-04-03T12:05:00Z",
+        stopped: true,
+      },
+      endedAt: "2024-04-03T12:05:00Z",
+    });
+    useAssistantStore.setState({ subagents: [ended] });
+    await open({ defaultTab: "terminal" });
+    expect(screen.getByTestId("terminal-view")).toHaveTextContent("sub-1");
+    const back = subagent({ id: "sub-2" });
+    act(() => useAssistantStore.setState({ subagents: [ended, back] }));
+    act(() => {
+      seed({ agent: { name: "Ada", processId: "sub-2" } });
+    });
+    act(() => useAssistantStore.setState({ subagents: [back] }));
+    expect(screen.getByTestId("terminal-view")).toHaveTextContent("sub-2");
+  });
 
   it("says when the job is gone", async () => {
     const onClose = vi.fn();
@@ -255,5 +299,35 @@ describe("JobThread", () => {
     add("second");
     expect(log.scrollTop).toBe(0);
     expect(input()).toHaveFocus();
+  });
+
+  it("counts as looking at the agent while its terminal is open here", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const working = subagent({ job: "job-1" });
+    useAssistantStore.setState({ subagents: [working] });
+    seed(atPrompt({ agent: { name: "Ada", processId: "sub-1" } }));
+    const { rerender, unmount } = await open();
+    expect(viewedAgentId()).toBeNull();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Open terminal" }),
+    );
+    expect(screen.getByRole("tab", { name: "Terminal" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(viewedAgentId()).toBe("sub-1");
+
+    // The work area has it: that counts by itself.
+    rerender(<JobThread id="job-1" onShowHere={vi.fn()} />);
+    expect(viewedAgentId()).toBeNull();
+    rerender(<JobThread id="job-1" />);
+    expect(viewedAgentId()).toBe("sub-1");
+
+    vi.mocked(document.hasFocus).mockReturnValue(false);
+    expect(viewedAgentId()).toBeNull();
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    unmount();
+    expect(viewedAgentId()).toBeNull();
+    vi.mocked(document.hasFocus).mockRestore();
   });
 });

@@ -7,6 +7,7 @@ import type { CSSProperties, ReactNode } from "react";
 
 import { useAssistantStore } from "../state/assistantStore";
 import { noteSheet } from "../lib/floor/sprites";
+import { chatSubagents } from "../lib/subagents";
 import { Bot, MiniBot } from "./floor/Bot";
 import styles from "./AssistantDesk.module.css";
 
@@ -31,7 +32,8 @@ export function useAssistantDesk(): {
     s.messages.some((m) => m.proposal?.status === "pending"),
   );
   const helpers = useAssistantStore(
-    (s) => s.subagents.filter((a) => a.phase === "running").length,
+    (s) =>
+      chatSubagents(s.subagents).filter((a) => a.phase === "running").length,
   );
   const state = !enabled
     ? "off"

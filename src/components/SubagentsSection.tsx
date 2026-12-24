@@ -13,6 +13,7 @@ import { useEffect, useState, type KeyboardEvent } from "react";
 
 import type { SubagentInfo, SubagentPhase } from "../ipc/types";
 import {
+  chatSubagents,
   formatElapsed,
   isSubagentLive,
   subagentElapsedMs,
@@ -35,7 +36,7 @@ const PHASE_LABELS: Record<SubagentPhase, string> = {
 };
 
 export function SubagentsSection() {
-  const subagents = useAssistantStore((s) => s.subagents);
+  const subagents = chatSubagents(useAssistantStore((s) => s.subagents));
   const [open, setOpen] = useState(true);
   // One clock for the whole section, ticking only while something runs, so
   // the running times stay live without a timer per row.

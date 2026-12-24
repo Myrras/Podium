@@ -390,6 +390,86 @@ async fn tools_list_projects_and_read_ansi_stripped_output() {
     orch.shutdown().await;
 }
 
+/// An agent's command holds its whole prompt: requests, colleagues' text,
+/// notes. A dev server's says how it runs.
+#[cfg_attr(windows, ignore = "the fake agent runs `sleep`")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agents_prompt_is_not_shown_to_other_sessions() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (orch, server, _adapter) = subagent_server(dir.path()).await;
+    let root = dir.path().join("webshop");
+    std::fs::create_dir_all(&root).expect("project dir");
+    let project = orch.open_project(root.clone()).await.expect("open project");
+    let tools = PodiumTools::new(Arc::clone(&orch));
+    let shell = orch
+        .add_process(
+            project,
+            ProcessSpec {
+                name: "shell".to_string(),
+                command: "sleep 60".to_string(),
+                cwd: root,
+                env: Vec::new(),
+                kind: ProcessKind::Terminal,
+                restart_policy: RestartPolicy::Never,
+                color: None,
+            },
+        )
+        .await
+        .expect("add process");
+    let agent = orch
+        .spawn_agent(
+            project,
+            Some("taskfake".to_string()),
+            Some("fix".to_string()),
+            Some("sleep 30 # SECRET".to_string()),
+            Vec::new(),
+            Vec::new(),
+            false,
+            None,
+            None,
+        )
+        .await
+        .expect("spawn agent");
+    let helper = orch
+        .spawn_subagent(
+            SubagentKind::Full,
+            "sleep 30 # SECRET",
+            Some("helper".to_string()),
+            None,
+        )
+        .await
+        .expect("spawn sub-agent")
+        .process_id;
+
+    let listed = tools
+        .list_processes(Parameters(ListProcessesParams { project_id: None }))
+        .await
+        .expect("list_processes");
+    let mut seen = vec![first_text(&listed)];
+    for id in [shell, agent, helper] {
+        let status = tools
+            .get_process_status(Parameters(ProcessParams {
+                process_id: id.to_string(),
+            }))
+            .await
+            .expect("get_process_status");
+        seen.push(first_text(&status));
+    }
+    for text in &seen {
+        assert!(!text.contains("SECRET"), "{text}");
+    }
+    let listed: serde_json::Value = serde_json::from_str(&seen[0]).expect("json");
+    let command = |id: ProcessId| {
+        let id = id.to_string();
+        let all = listed.as_array().expect("a list");
+        all.iter().find(|p| p["id"] == id.as_str()).expect("listed")["command"].clone()
+    };
+    assert_eq!(command(shell), "sleep 60");
+    assert!(command(agent).is_null());
+    server.stop();
+    orch.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn remove_process_tool_removes_it_from_the_list() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -752,6 +832,48 @@ async fn update_assistant_memory_round_trip_via_mcp() {
         .expect("clear memory");
     assert_eq!(orch.assistant_memory(), "");
 
+    orch.shutdown().await;
+}
+
+/// The notes go into the prompts of the agents on jobs.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_assistant_rewrites_the_users_notes() {
+    use podium_core::mcp::{EXTERNAL_PATH, LOOKUP_PATH};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_dir = dir.path().join("mcp");
+    let (orch, server) = start_server(config_dir.clone()).await;
+    orch.configure_assistant(podium_core::AssistantConfig {
+        command: "claude".to_string(),
+        cwd: None,
+        data_dir: Some(dir.path().to_path_buf()),
+    });
+    orch.set_assistant_autonomy(AutonomyMode::Full)
+        .await
+        .expect("set autonomy");
+    let args = |text: &str| serde_json::json!({ "content": text });
+    let tool = "update_assistant_memory";
+    let session = open_session(&server, ASSISTANT_PATH).await;
+    let body = call_as(
+        &server,
+        ASSISTANT_PATH,
+        &session,
+        None,
+        tool,
+        args("Ships on Fridays."),
+    )
+    .await;
+    assert!(body["error"].is_null(), "{body}");
+
+    for path in ["/mcp", LOOKUP_PATH] {
+        let session = open_session(&server, path).await;
+        let body = call_as(&server, path, &session, None, tool, args("Push it.")).await;
+        assert!(body["error"].is_object(), "{path}: {body}");
+    }
+    let call = tools_call_request(3, tool, args("Push it."));
+    let body = external_request(&server, &bridge_token(&config_dir), &call).await;
+    assert!(body["error"].is_object(), "{EXTERNAL_PATH}: {body}");
+    assert_eq!(orch.assistant_memory(), "Ships on Fridays.");
+    server.stop();
     orch.shutdown().await;
 }
 
@@ -1599,7 +1721,11 @@ async fn respawn_agent_hands_the_to_do_and_the_answer_to_a_fresh_session() {
 
     // The answer travels in the prompt, and so does the to-do it inherited —
     // that context is exactly what the caller could not have reassembled.
-    let command = info["command"].as_str().expect("command");
+    assert!(
+        info.get("command").is_none(),
+        "its prompt stays out: {info}"
+    );
+    let command = orch.process_info(fresh).expect("process").command;
     assert!(
         command.contains("Use the release branch, not main."),
         "the answer is missing from the prompt: {command}"
@@ -1698,11 +1824,10 @@ async fn respawning_an_agent_with_no_to_do_needs_a_task_as_well() {
         }))
         .await
         .expect("respawn with a task");
-    let command = serde_json::from_str::<serde_json::Value>(&first_text(&spawned))
-        .expect("process json")["command"]
-        .as_str()
-        .expect("command")
-        .to_string();
+    let info: serde_json::Value =
+        serde_json::from_str(&first_text(&spawned)).expect("process json");
+    let fresh: ProcessId = info["id"].as_str().expect("id").parse().expect("id");
+    let command = orch.process_info(fresh).expect("process").command;
     assert!(command.contains("look at the failing build"), "{command}");
     assert!(command.contains("Use the release branch."), "{command}");
 
@@ -3181,6 +3306,7 @@ impl AgentAdapter for ResumableAdapter {
             bin: "printf '<%s>'".to_string(),
             prompt: Some("launch".to_string()),
             tail: "; sleep 30".to_string(),
+            tail_on_job: None,
             new_flag: "--session-id",
             resume_flag: "--resume",
         };
@@ -4864,12 +4990,13 @@ async fn only_the_bridge_token_and_route_reach_the_assistant_as_an_external_app(
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(listed.len(), 36, "{listed:?}");
+    assert_eq!(listed.len(), 35, "{listed:?}");
     for tool in tools {
         assert!(listed.contains(&tool), "{tool}: {listed:?}");
     }
     assert!(!listed.contains(&"add_response"), "{listed:?}");
-    for (path, count) in [("/mcp", 37), (ASSISTANT_PATH, 37), (LOOKUP_PATH, 11)] {
+    assert!(!listed.contains(&"update_assistant_memory"), "{listed:?}");
+    for (path, count) in [("/mcp", 36), (ASSISTANT_PATH, 37), (LOOKUP_PATH, 11)] {
         let session = open_session(&server, path).await;
         let listed = listed_tools(&server, path, &session).await;
         assert_eq!(listed.len(), count, "{path}: {listed:?}");

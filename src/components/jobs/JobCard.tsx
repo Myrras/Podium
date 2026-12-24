@@ -6,6 +6,7 @@ import type { DeskState } from "../../lib/floor/types";
 import { Bot } from "../floor/Bot";
 import { JobQuestion, QuestionAnnouncer } from "./JobQuestion";
 import { JobStatePill } from "./JobStatePill";
+import type { JobTab } from "./JobThread";
 import styles from "./JobCard.module.css";
 
 const POSE: Record<JobSummary["state"], DeskState> = {
@@ -21,7 +22,7 @@ export function JobCard({
   onOpen,
 }: {
   job: JobSummary;
-  onOpen: (id: string) => void;
+  onOpen: (id: string, tab?: JobTab) => void;
 }) {
   const meta = [
     job.origin.type === "colleague" && `For ${job.origin.name}`,
@@ -60,7 +61,10 @@ export function JobCard({
       </div>
       {job.question?.to === "you" && (
         <div className={styles.ask}>
-          <JobQuestion job={job} />
+          <JobQuestion
+            job={job}
+            onOpenTerminal={() => onOpen(job.id, "terminal")}
+          />
         </div>
       )}
       <QuestionAnnouncer job={job} />

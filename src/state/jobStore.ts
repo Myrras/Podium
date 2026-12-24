@@ -21,6 +21,8 @@ import {
   type ThreadEntry,
 } from "../ipc/jobs";
 import type { Attachment, ProjectId } from "../ipc/types";
+import { notifyAssistant } from "../lib/notify";
+import { useAssistantStore } from "./assistantStore";
 import { toastError } from "./toastStore";
 
 /**
@@ -65,6 +67,25 @@ function indexed(jobs: JobSummary[]): Pick<JobStoreState, "jobs" | "order"> {
     jobs: Object.fromEntries(jobs.map((j) => [j.id, j])),
     order: jobs.map((j) => j.id),
   };
+}
+
+/**
+ * One desktop ping per job that starts to need the user, while they are
+ * elsewhere. A job not seen before is no news: the list was not loaded yet.
+ */
+function notifyJobs(before: Record<JobId, JobSummary>, jobs: JobSummary[]) {
+  // `proactive` is the "Desktop notifications" setting.
+  if (document.hasFocus() || !useAssistantStore.getState().proactive) return;
+  for (const job of jobs) {
+    const was = before[job.id]?.state;
+    if (was === undefined || was === job.state) continue;
+    if (job.state === "needsYou")
+      notifyAssistant(
+        "Needs you",
+        [job.title, job.question?.text].filter(Boolean).join(": "),
+      );
+    else if (job.state === "ready") notifyAssistant("Result ready", job.title);
+  }
 }
 
 /** Run a command; a refusal becomes a toast. Returns whether it went through. */
@@ -138,6 +159,7 @@ export const useJobStore = create<JobStoreState>((set, get) => ({
 
   applyJobs: (jobs) => {
     snapshotGen++;
+    notifyJobs(get().jobs, jobs);
     set((s) => {
       const next = indexed(jobs);
       return {

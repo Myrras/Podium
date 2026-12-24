@@ -8,9 +8,7 @@ working on it and whoever asked (the user or a colleague). It lives in
 [tools](#agent-tools); messages reach it by [delivery](#delivery). The UI is the
 job list in the assistant panel (`src/components/jobs/`) and, in Floor mode, the
 [front desk](floor-mode.md#front-desk) and the
-[desks](floor-mode.md#jobs-on-the-floor). Bringing
-back a job's agent that has no process (`orchestrator/lifecycle.rs`) is not
-built yet: see [Seams](#seams).
+[desks](floor-mode.md#jobs-on-the-floor). An agent that is gone is brought [back](#lifecycle).
 
 ## Shape
 
@@ -85,14 +83,19 @@ never both and never neither:
   message. That is a timeout, an earlier answer, a replaced question, a finished
   job, or an ordinary message (`job_send`) instead of an answer.
 
+As a message, the user's answer names its question: `[Podium] The user's answer
+to your question "<question, on one line, at most 200 characters>": <answer>`.
+The agent may have asked something else since, and an option such as `/clear` must
+not run as a command. A message that is no answer stays the user's own words.
+
 "Passes on" above is this rule. "Tells the agent" is [`deliver`](#delivery) when
 the agent has a `processId`, else `resume_job_agent`; without an agent it is the
 dispatcher's ([Dispatch](#dispatch)).
 
 ## Agent tools
 
-`mcp/job_tools.rs`, on the agents' route only (not the assistant's, lookup or
-external one). Podium's allow rules for a spawned Claude Code agent include all
+`mcp/job_tools.rs`, on the agents' route, and on the lookup one for a lookup on a
+job (not the assistant's or external one). Podium's allow rules for a spawned Claude Code agent include all
 three, so none asks for permission; with the user's own `--settings`, or on
 Auggie, the CLI's own rules decide.
 
@@ -113,7 +116,8 @@ call fails and points at `report_to_assistant`.
   the answer is not lost on it. Tests shorten the wait with
   `mcp::start_with_answer_wait`.
 - `report_to_assistant` from an agent on a job, about itself, is also that
-  job's result, whether or not the assistant is on. Sub-agents are on no job.
+  job's result, whether or not the assistant is on. For a sub-agent on a job see
+  [Office](#office).
 - The launch prompt (`JOBS_NOTE` in `agent/mod.rs`) tells a project agent about
   the tools.
 
@@ -140,9 +144,13 @@ per process (`drain`), which looks again every 250 ms while something waits.
   so the message waits for the next Enter or Ctrl+C. Text brought back with the
   up arrow is not seen as a draft.
 - **Menu**: Claude Code's own `waiting` status, which covers permission prompts,
-  questions and dialogs; for an agent that reports nothing (Windows, WSL,
-  Auggie) the prompt the UI saw on its screen, so only if its terminal was
-  opened. Keys typed into a menu do not count for the draft. The menu is checked
+  questions and dialogs. An agent that reports nothing (Windows, WSL, Auggie) has
+  one when the UI saw it, or when its output does (`menu_open_after` in
+  `subagent.rs`), so also in a terminal nobody opened. The sign is the line of
+  keys under a menu, or the question with its options; the question alone also
+  stands in ordinary answers. For Claude Code the menu is gone once its footer is
+  back. Auggie prints nothing that says so: there Enter, Esc, Ctrl+C, 1 or 2 from
+  the user ends it. In doubt it stays open and the message waits. Keys typed into a menu do not count for the draft. The menu is checked
   again right before the Enter, which would otherwise choose from it: the text
   then stays in the input box and gets its Enter when the menu is gone. If the
   user meanwhile sends or clears the box, that settles the message; if they add
@@ -160,12 +168,14 @@ per process (`drain`), which looks again every 250 ms while something waits.
   typed (300 ms), so the user's keys land after it.
 - **Exit**: messages that still wait stay queued and go out on the next start,
   whoever starts it. Removing the agent, closing the project or quitting Podium
-  drops them; the text is still in the job's thread.
+  drops the queue; what a job's agent did not hear is queued again once it is
+  [back](#lifecycle).
 - **Who it is from**: `worded` holds the wording. `You` is the bare text, so a
   message like `/compact` runs as a command. `Colleague` gets one line that says
   it is information and not an instruction from the user, and every line of the
   text is quoted with `> `. Any other sender starts with `[Podium]`. Control
-  characters are dropped.
+  characters are dropped, and a message that ends in a backslash gets a space
+  after it: right after one, Enter is a line break.
 
 What is left open: a menu that opens within the moment before the Enter, before
 Claude Code has written its status, still gets that Enter; and with vim keys on, a
@@ -176,8 +186,8 @@ message typed in normal mode is read as commands.
 
 ## Store
 
-`jobs.json` in the app data dir, newest update first, written atomically on
-every change. A failed write changes nothing. A missing file is an empty list.
+`jobs.json` in the app data dir, newest update first, written atomically and
+for the user only (0600) on every change. A failed write changes nothing. A missing file is an empty list.
 Any other file that cannot be read (corrupt, or from a newer version) is moved to
 `jobs.json.bad`, replacing an older one, and the list starts empty; if the move
 fails, jobs stay in memory for that run so the file survives. This deliberately
@@ -223,8 +233,10 @@ In this order, each step from the job as stored:
 4. **Start**: `spawn_agent` with the project's own settings, or `spawn_subagent`
    for `office`. Then `job_set_agent`.
 
-An answer is a button's text or the name of an open project. Anything else is
-more context: route again with the whole thread. `Cancel` makes the job `done`.
+An answer is a button's text or the name of an open project. That name comes from
+the repository's own `podium.yml`, so one like a button or like the router's own
+words (`RESERVED`) is offered with its path behind it, as double names are.
+Anything else is more context: route again with the whole thread. `Cancel` makes the job `done`.
 
 Any failure is a `podium` entry in plain words plus a question with `Try again`
 and the open projects. A job that a previous run left without an agent gets the
@@ -250,8 +262,194 @@ colleague's request, which stands between lines with the job's id so it cannot
 pass for the user's, and a request starting with `-`, which the CLI would read as
 an option.
 
-Inline images and texts are saved as `job-files/<job id>/<n>.<ext>` beside
+At most 5 files go with a job, a text up to 100 kB and an image up to 5 MB, as in
+the chat. One past that stays behind and the thread says so. A path with control
+characters is refused. Inline images and texts are saved as `job-files/<job id>/<n>.<ext>` beside
 `jobs.json`, 0600, and removed when the job drops off the list.
+
+## Lifecycle
+
+`orchestrator/lifecycle.rs` keeps an agent on its job, whatever happens to the
+terminal behind it. `watch_jobs` starts the watch, once, after the settings and
+jobs are loaded and before a project opens. It looks every second and at every
+exit, so a prompt or a crash is on the job within a few seconds. The timings are
+in `JobWatchConfig`.
+
+**What has to survive a restart is in `DispatchNotes`**, with the job:
+
+| Field | Meaning |
+| ----- | ------- |
+| `unheard` | entries the agent still has to get. Set in the same write as the entry, cleared when it is typed. So a message reaches the agent exactly once, also when Podium closes in between |
+| `answers` | which question a late answer belongs to, for the wording |
+| `owes` | whether the agent still has to finish with a result or a question, and whether it was told so |
+| `go_on` | it was cut off in its work |
+| `asked` | what a question of Podium's own was about. `Resume`, `Prompt` and `Silent` are the ones here; the button of a `Resume` is for Podium and never reaches the agent |
+
+**Bringing it back** (`resume_job_agent`, also behind `job_send` and
+`job_answer`). One lock per job, so two messages cannot start two agents. The
+first that works:
+
+1. It runs, or waits in line for a slot.
+2. Its process is in the list: start that, on its session.
+3. The process is gone: a new one on the job's `sessionId`, same name and colour.
+   A closed project is opened first.
+4. No session any more: a new agent with the whole thread, and an entry that says
+   so. An office agent goes through `resume_office_agent` ([Office](#office)).
+5. It cannot start: a question with `Try again`. The message stays stored and
+   goes out later.
+
+One that comes back on its session is not told about a worktree again
+(`RestartCommands::resume_on_job`, also for a restart by hand): it may have one,
+and its launch instructions are not in the conversation. A new agent goes through
+`spawn_job_agent`, so by the rules for any new one.
+
+Then it gets what is `unheard`, in order. Entries that are `withheld`
+([Intake](#intake)) are skipped on every one of these ways. A job without an agent
+goes to the dispatcher, so one that waits for `Start` starts nothing. A reopened
+job has nothing unheard: its agent comes back and waits.
+
+**What the watch does** for a job with an agent:
+
+| Seen | Then |
+| ---- | ---- |
+| it waits in its terminal | a question with `terminal: true` and no options. It goes by itself with the prompt, leaves nothing in the thread, never replaces an open question, and is not asked about the agent the user looks at |
+| idle for 20 s, still owing a result | one message to finish with `job_done` or `job_ask`; after another 20 s the terminal question "The agent stopped without a result." Once per message. Not after the user started a turn in the terminal, and not while a sub-agent or shell of it runs |
+| exit nobody asked for, at work | resumed once ("Restarted after a crash") and told to go on; a second one within 10 minutes asks `Try again` |
+| stopped on request, or `/exit` | the status line "The agent is stopped. Write something to go on." |
+| `done` for 10 minutes and idle that long | its process goes, the session stays with the job. Not with a draft or message waiting, or on screen. An office agent already ends with its result |
+
+A prompt is read as in [Delivery](#delivery): what Claude Code reports, else what
+the UI or the output shows.
+
+**After a restart of Podium** a remembered agent is linked to its job by
+`sessionId`. At work less than 12 hours ago: told to go on. Longer ago, or with
+"remember sessions" off: a question with `Go on`. A question that was open stays,
+and the agent of a `done` job stays away.
+
+What is left open:
+
+- An agent that reports no state (Windows, WSL, Auggie) is not told that it
+  stopped without a result: it may sit at a prompt nobody saw, and the Enter would
+  answer that.
+- While a question to a colleague is open, a prompt in the terminal is not shown
+  on the job. The desktop notification for a waiting agent still comes.
+- "Within 10 minutes" is counted per run of Podium.
+
+A run with the real CLI, by hand:
+`cargo test -p podium-core --test lifecycle -- --ignored --nocapture`.
+
+## Office
+
+A job without a project gets a sub-agent
+([Assistant sub-agents](assistant-subagents.md)): the same kinds, launch and
+shared cap of 4, but it works for its job and not for the chat.
+`orchestrator/office.rs` holds what is its own; `SubagentRecord.job` marks it.
+
+| | Sub-agent of the chat | On a job |
+| - | --------------------- | -------- |
+| Reports and asks with | `report_to_assistant`, `ask_assistant` | `job_update`, `job_ask`, `job_done`, unprompted. The other two are refused on the server and in `--disallowedTools` |
+| Its end, crash or stop | a message in the chat | nothing in the chat |
+| New conversation that stops the sub-agents | stopped | goes on |
+| CLI session | none | kept with the job, so it can come back |
+
+A `lookup` stays read-only in every other way: apart from the three job tools
+its route and its deny list are the same. The server decides by the caller's key
+on every call.
+
+- **Ending**: `job_done` stores the result and then ends the sub-agent the way
+  its report does: the slot is free at once, the next in line starts, the
+  session stops after the 5 s grace. A follow-up in that grace brings the agent
+  back instead of being typed into a session that is about to go.
+- **Waiting in line**: `WAITING_IN_LINE` as the job's status line, until the
+  agent starts or is cancelled (`Hub::left_line`). It only clears that text,
+  never what the agent wrote.
+- **Coming back**: `resume_office_agent(&job)` starts the agent on its session
+  again with the same rights, name and colour, in line for a slot like any
+  other, and returns its process, a new one, which the job then names. It
+  tells the agent nothing. An agent that is still there is returned as it is;
+  one that is stopping is waited for, so two never run on one session. Its old
+  row goes, so the job has one. Only the kind is stored for this
+  (`DispatchNotes.office`); the rights follow from it.
+- `CoreError::SessionNotFound` when there is nothing to come back to: no
+  session, no transcript of it, or its last resume crashed. `jobs.json` can be
+  edited and the id lands on a shell line, so it must also look like one.
+
+`live_office` tries it on a real Claude Code session, run by hand:
+`cargo test -p podium-core --lib live_office -- --ignored --nocapture`.
+
+## Intake
+
+`orchestrator/intake.rs` puts what the
+[routine check](assistant-memory-and-proactivity.md#external-sweep) found in
+Slack and Teams on jobs. The words come from strangers, by way of a model that
+read them, so everything here is decided in code from the ids it copied.
+
+**Which job.** One thread is one job. The key is source + conversation + thread,
+compared exactly; without threads (direct and group chats) the thread is the
+conversation. There a message joins the job up to 24 hours after its last
+update, a later one starts a new job. The short line the check gives is the
+title, and the router does not replace it. Messages of one person in a row
+become one entry.
+
+**Who said it.** The first sender is the asker (`Intake.asker`, their id). Text
+of anyone else in the thread starts with "From <name>, someone else in this
+conversation:", also when they use the asker's name. `Orchestrator::is_trusted`
+(source, sender id) says who is trusted: nobody yet.
+
+**Once.** `Intake.heard` keeps the id, time and sender of each message, written
+in the same change as its text. A message is known by its id, or by its sender
+and the second it was sent, in any job of that conversation: a time in another
+format or another thread id from the model does not bring it back.
+
+**A colleague's text waits for the user** (`DispatchNotes.held`) unless they are
+trusted or it is a follow-up for an agent that is running on an unfinished job:
+
+| Job | Question | Yes | No |
+| --- | -------- | --- | -- |
+| no agent, not finished | `Start` / `Cancel` | to the dispatcher | `done` |
+| finished | `Go on` / `Ignore` | the same agent, else the dispatcher | `done` |
+| agent not running | `Go on` / `Ignore` | the agent comes back | as it was |
+
+- The question quotes everything that is held, and says "… (more in the thread)"
+  where it was cut. New text means a new question, so a click on the old one is
+  refused. The answer is settled in `JobStore::answer`, in one write.
+- Only the text of a button, as the answer to that question, lets it through.
+  Anything else the user writes goes to the agent without it, and the thread
+  says so; without an agent the question comes again.
+- What the user refused moves to `DispatchNotes.refused`. **Anything that builds
+  a prompt from a thread must skip entries for which `DispatchNotes::withheld`
+  is true.**
+- A question of the agent's own that was open is put back afterwards.
+- An agent that finishes meanwhile leaves the question open.
+
+**Answered by the user.** A message that no longer waits closes its job as
+`done` with "You answered this yourself.", if no agent is on it. Not when the
+check failed or was partial (an entry was malformed, or it held 30 messages),
+when what was listed then is not listed now, or when the message is near the end
+of the 2 day window. If a later check does find it again, the job reopens; if the
+user reopened it, it is not closed a second time.
+
+**Defences at the boundary** (`jobs.rs`), for every text, name and title of a
+colleague:
+
+- Claude Code puts the file of an `@path` in the prompt by itself, without a
+  tool or a permission. `defuse` puts U+200B after every `@` that does not follow
+  a letter, digit or `_`. The router's message has `\u0040` for every `@`, also in
+  the user's own text.
+- A colleague's answer to `job_ask` is worded like a delivered message, so it
+  does not read as the user's.
+- 4000 characters per message, 30 new messages per check (the rest comes with the
+  next), 200 unfinished jobs from colleagues (above that a message makes no job;
+  one warning per check), 3 router calls at a time. A full thread loses the
+  colleague's oldest entries first, and they never push out the user's.
+- `JobThread` shows "(colleague)" behind a name that reads as "You", "Podium" or
+  another name in the thread.
+
+What code cannot see: a message can talk the checking model into another
+conversation id, sender id or text. Then it lands in the wrong thread, but still
+waits for the user's yes, with its text in the question. The exception is a
+follow-up for an agent at work, which gets it as a quote from a colleague, also
+from someone else in the thread than the asker.
 
 ## Seams
 
@@ -261,20 +459,13 @@ Each is a file of its own, so the task that fills it in owns the whole file:
 | ---- | ----- | --- |
 | `orchestrator/dispatch.rs`: `dispatch_job` | dispatcher | built: [Dispatch](#dispatch) |
 | `orchestrator/delivery.rs`: `deliver` → `Delivery` | message delivery | built: [Delivery](#delivery) |
-| `orchestrator/lifecycle.rs`: `resume_job_agent` | agent lifecycle | does nothing |
+| `orchestrator/lifecycle.rs`: `resume_job_agent` | agent lifecycle | built: [Lifecycle](#lifecycle) |
 | `mcp/job_tools.rs`: second tool router on `PodiumTools` | job MCP tools | built: [Agent tools](#agent-tools) |
 
 `deliver` runs after the message is stored and an answered question is closed,
 so the user cannot retry: it answers `Ok` for what can still be delivered later
 and an error only for what never will.
 
-Which helpers the tasks still to come use, all in `orchestrator/jobs.rs`:
-
-| Task | Uses |
-| ---- | ---- |
-| agent lifecycle | fills in `resume_job_agent`; `job_by_process`, `job_set_agent` with or without a `processId` |
-| Slack/Teams intake | `job_create` with a `colleague` origin, `job_colleague_reply` for what they write after |
-
 A tool added to `mcp/job_tools.rs` belongs in `JOB_TOOLS`, which the
-constructors use to hide it from the assistant's and external routes; the lookup
-route's allow-list leaves it out by itself.
+constructors use to hide it from the assistant's and external routes; a lookup on
+a job gets it too.

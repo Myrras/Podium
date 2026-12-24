@@ -29,6 +29,7 @@ vi.mock("../ipc/commands", () => ({
   processActivity: () => processActivity(),
 }));
 
+import type { JobQuestion } from "../ipc/jobs";
 import type {
   OutputActivity,
   ProcessInfo,
@@ -37,6 +38,7 @@ import type {
 } from "../ipc/types";
 import { useAssistantStore } from "./assistantStore";
 import { useFloorStore } from "./floorStore";
+import { useJobStore } from "./jobStore";
 import { useLayoutStore } from "./layoutStore";
 import { useProcessStore } from "./processStore";
 import {
@@ -134,6 +136,7 @@ describe("agentActivityStore", () => {
       result: null,
       error: null,
       question: null,
+      job: null,
     };
     useAssistantStore.setState({
       subagents: [
@@ -170,6 +173,42 @@ describe("agentActivityStore", () => {
     expect(processReportWaiting).toHaveBeenCalledWith("sub-1");
   });
 
+  it("leaves the ping about an agent on a job to that job", () => {
+    seed([proc("a1", AGENT, RUNNING)]);
+    viewport.mockReturnValue("Do you want to proceed?\n❯ 1. Yes");
+    const onJob = (question?: JobQuestion) =>
+      useJobStore.getState().applyJobs([
+        {
+          id: "job-1",
+          title: "Fix the sample export",
+          state: "working",
+          origin: { type: "you" },
+          agent: { name: "Ada", processId: "a1" },
+          question,
+          statusLine: "",
+          attachments: [],
+          linked: [],
+          seen: true,
+          createdAt: "2026-01-01T10:00:00Z",
+          updatedAt: "2026-01-01T10:00:00Z",
+        },
+      ]);
+    onJob();
+    tick();
+    expect(notifyAgentWaiting).not.toHaveBeenCalled();
+    // The backend hears of it either way: that is what the job goes by.
+    expect(processReportWaiting).toHaveBeenCalledWith("a1");
+
+    // A prompt does not show on a job that waits for a colleague.
+    viewport.mockReturnValue(null);
+    tick();
+    viewport.mockReturnValue("Do you want to proceed?\n❯ 1. Yes");
+    onJob({ id: "q", text: "Which one?", options: [], to: "colleague" });
+    tick();
+    expect(notifyAgentWaiting).toHaveBeenCalledTimes(1);
+    useJobStore.getState().applyJobs([]);
+  });
+
   it("does not ping for a sub-agent whose terminal the user is watching", () => {
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
     useLayoutStore.setState({ openSubagent: "sub-1" });
@@ -189,6 +228,7 @@ describe("agentActivityStore", () => {
           result: null,
           error: null,
           question: null,
+          job: null,
         },
       ],
     });

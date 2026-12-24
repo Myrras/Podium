@@ -2,6 +2,7 @@
 
 import { create } from "zustand";
 
+import type { JobTab } from "../components/jobs/JobThread";
 import type { JobId } from "../ipc/jobs";
 import type { ProcessId, ProjectId } from "../ipc/types";
 import type {
@@ -30,6 +31,8 @@ interface FloorData {
   terminalId: ProcessId | null;
   /** The job whose thread is open. */
   jobId: JobId | null;
+  /** The tab it opened on. */
+  jobTab: JobTab;
   hoverDesk: ProcessId | null;
   agentModal: AgentModalRequest | null;
   scratchpadAgentModal: ScratchpadAgentModalRequest | null;
@@ -60,7 +63,7 @@ export interface FloorState extends FloorData {
   openTerminal: (id: ProcessId) => void;
   closeTerminal: () => void;
   /** Open a job's thread; closes the popovers and the terminal. */
-  openJob: (id: JobId) => void;
+  openJob: (id: JobId, tab?: JobTab) => void;
   closeJob: () => void;
   setHoverDesk: (id: ProcessId | null) => void;
   /** Add to the focused agents, or remove when already there. */
@@ -83,6 +86,7 @@ const initial = (): FloorData => ({
   deskPopover: null,
   terminalId: null,
   jobId: null,
+  jobTab: "thread",
   hoverDesk: null,
   agentModal: null,
   scratchpadAgentModal: null,
@@ -118,8 +122,8 @@ export const useFloorStore = create<FloorState>((set) => ({
     set({ terminalId, jobId: null, popover: null, deskPopover: null });
   },
   closeTerminal: () => set({ terminalId: null }),
-  openJob: (jobId) =>
-    set({ jobId, terminalId: null, popover: null, deskPopover: null }),
+  openJob: (jobId, jobTab = "thread") =>
+    set({ jobId, jobTab, terminalId: null, popover: null, deskPopover: null }),
   closeJob: () => set({ jobId: null }),
   setHoverDesk: (hoverDesk) => set({ hoverDesk }),
   toggleFocus: (id) =>

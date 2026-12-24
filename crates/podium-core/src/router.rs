@@ -160,6 +160,9 @@ fn message(request: &Request) -> String {
         "memory": memory,
     })
     .to_string()
+    // Claude Code puts the file of an `@path` in the prompt by itself, also
+    // for the user's own text. Escaped it reads the same to the model.
+    .replace('@', "\\u0040")
 }
 
 fn command_line(config: &RouterConfig) -> CoreResult<String> {
@@ -373,6 +376,24 @@ mod tests {
             parse(&long, &request).title.unwrap().chars().count(),
             MAX_TITLE_CHARS
         );
+    }
+
+    #[test]
+    fn the_router_reads_no_file_for_an_at_sign() {
+        let memory = ["See @~/notes".to_string()];
+        let mut request = request("look at @/etc/hosts and \\@\"/a b\"", &memory);
+        request.projects[0].name = "@web".to_string();
+        request.later.push(Said {
+            from: "user",
+            text: "or @./x".to_string(),
+        });
+        let message = message(&request);
+        assert!(!message.contains('@'), "{message}");
+        let read: Value = serde_json::from_str(&message).unwrap();
+        assert_eq!(read["request"], request.text);
+        assert_eq!(read["later"][0]["text"], "or @./x");
+        assert_eq!(read["projects"][0]["name"], "@web");
+        assert_eq!(read["memory"][0], "1: See @~/notes");
     }
 
     #[test]

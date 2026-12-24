@@ -13,10 +13,10 @@ use podium_core::assistant::{
 };
 use podium_core::{
     AdapterRegistry, AgentAdapter, AgentLaunchCtx, AssistantConfig, Attachment, AutonomyMode,
-    CoreError, CoreResult, ExternalReplyStatus, LaunchPlan, McpConnectInfo, Orchestrator,
-    PendingId, PodiumEvent, ProactivityConfig, ProcessId, ProcessKind, ProcessSpec, ProcessStatus,
-    ResponseItem, ResponseKind, ResponseReason, RestartPolicy, SubagentConfig, SubagentKind,
-    SweepConfig,
+    CoreError, CoreResult, ExternalReplyStatus, JobOrigin, JobState, LaunchPlan, McpConnectInfo,
+    Orchestrator, PendingId, PodiumEvent, ProactivityConfig, ProcessId, ProcessKind, ProcessSpec,
+    ProcessStatus, ResponseItem, ResponseKind, ResponseReason, RestartPolicy, SubagentConfig,
+    SubagentKind, SweepConfig,
 };
 use tokio::sync::broadcast::Receiver;
 use tokio::time::timeout;
@@ -343,10 +343,10 @@ fn fast_proactivity() -> ProactivityConfig {
 }
 
 /// Watcher timings whose external sweep fires almost at once: one "minute" of
-/// `poll_interval_minutes` is 10ms here.
+/// `poll_interval_minutes` is 2ms here, so the shortest interval is 10ms.
 fn fast_polling() -> ProactivityConfig {
     ProactivityConfig {
-        poll_unit: Duration::from_millis(10),
+        poll_unit: Duration::from_millis(2),
         ..fast_proactivity()
     }
 }
@@ -1665,19 +1665,23 @@ async fn sweep_answers(dir: &Path, k: usize, answer: &str) {
 }
 
 /// The sweep's JSON answer listing one waiting Slack DM per `(sender,
-/// conversation, newest)`.
+/// conversation, time)`.
 fn waiting_dms(entries: &[(&str, &str, chrono::DateTime<chrono::Utc>)]) -> String {
     let messages: Vec<serde_json::Value> = entries
         .iter()
-        .map(|(sender, conversation, newest)| {
+        .map(|(sender, conversation, at)| {
             serde_json::json!({
                 "source": "slack",
                 "conversation": conversation,
                 "thread": conversation,
-                "sender": sender,
-                "place": "Slack, direct message",
-                "newest": newest.to_rfc3339(),
-                "text": "Can you approve the deploy?",
+                "text": "Approve the deploy",
+                "waiting": [{
+                    "id": at.timestamp().to_string(),
+                    "at": at.to_rfc3339(),
+                    "sender_id": format!("U-{sender}"),
+                    "sender": sender,
+                    "text": "Can you approve the deploy?",
+                }],
             })
         })
         .collect();
@@ -1685,7 +1689,7 @@ fn waiting_dms(entries: &[(&str, &str, chrono::DateTime<chrono::Utc>)]) -> Strin
 }
 
 #[tokio::test]
-async fn waiting_messages_become_responses_items_that_follow_the_sweep() {
+async fn waiting_messages_become_jobs_that_follow_the_sweep() {
     let dir = tempfile::tempdir().expect("tempdir");
     let orch = Arc::new(setup_in(dir.path(), &sweep_fake(SWEEP_ANSWERS_FROM_FILES)));
     slack_every_tick(&orch);
@@ -1695,55 +1699,35 @@ async fn waiting_messages_become_responses_items_that_follow_the_sweep() {
     let stale = now - chrono::Duration::days(3);
     let ada = [("Ada", "D0FAKE1", asked), ("Linus", "D0FAKE2", stale)];
 
-    // A new message: one item, with who and where. The stale one is cut off.
+    // A new message: one job. The stale one is cut off.
     sweep_answers(dir.path(), 1, &waiting_dms(&ada)).await;
-    let items = orch.assistant_responses();
-    assert_eq!(items.len(), 1, "{items:?}");
-    let item = &items[0];
-    assert_eq!(item.key, "msg:slack:D0FAKE1:D0FAKE1");
-    assert_eq!(item.kind, ResponseKind::NeedsYou);
-    assert_eq!(item.reason, ResponseReason::Message);
-    assert_eq!(item.sender.as_deref(), Some("Ada"));
-    assert_eq!(item.source.as_deref(), Some("Slack, direct message"));
-    assert_eq!(item.text, "Can you approve the deploy?");
-    let first = item.id;
+    let jobs = orch.jobs_list();
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    assert_eq!(jobs[0].title, "Approve the deploy");
+    assert!(
+        matches!(&jobs[0].origin, JobOrigin::Colleague { name, source, .. }
+            if name == "Ada" && source == "Slack"),
+        "{jobs:?}"
+    );
 
-    // The same answer again: unchanged, the very same item.
+    // The same answer again, and one that cannot be read: nothing changes.
     sweep_answers(dir.path(), 2, &waiting_dms(&ada)).await;
-    let items = orch.assistant_responses();
-    assert_eq!(items.len(), 1, "{items:?}");
-    assert_eq!(items[0].id, first);
+    sweep_answers(dir.path(), 3, "Slack is unreachable (not signed in).").await;
+    assert_eq!(orch.jobs_list(), jobs);
 
-    // Dismissed, then the same message again: it stays dismissed.
-    orch.dismiss_assistant_response(first).expect("dismiss");
-    sweep_answers(dir.path(), 3, &waiting_dms(&ada)).await;
+    // Replied to: done.
+    sweep_answers(dir.path(), 4, r#"{"messages":[]}"#).await;
+    assert_eq!(orch.jobs_list()[0].state, JobState::Done);
+
+    // None of it reached the chat or the Responses list.
     assert!(orch.assistant_responses().is_empty());
-
-    // A newer message in that conversation: back, open.
-    let newer = [("Ada", "D0FAKE1", asked + chrono::Duration::minutes(10))];
-    sweep_answers(dir.path(), 4, &waiting_dms(&newer)).await;
-    let items = orch.assistant_responses();
-    assert_eq!(items.len(), 1, "{items:?}");
-    assert_ne!(items[0].id, first);
-    let back = items[0].id;
-
-    // An answer that cannot be read touches nothing and says nothing.
-    sweep_answers(dir.path(), 5, "Slack is unreachable (not signed in).").await;
-    let items = orch.assistant_responses();
-    assert_eq!(items.iter().map(|i| i.id).collect::<Vec<_>>(), [back]);
-
-    // Replied to: gone.
-    sweep_answers(dir.path(), 6, r#"{"messages":[]}"#).await;
-    assert!(orch.assistant_responses().is_empty());
-
-    // None of it reached the chat.
     assert!(!dir.path().join("stdin.jsonl").exists());
     assert!(orch.assistant_transcript().is_empty());
     orch.shutdown().await;
 }
 
 #[tokio::test]
-async fn a_narrowed_scope_reaches_the_sweep_and_drops_what_it_no_longer_reports() {
+async fn a_narrowed_scope_reaches_the_sweep_and_answers_nothing() {
     let dir = tempfile::tempdir().expect("tempdir");
     let orch = Arc::new(setup_in(dir.path(), &sweep_fake(SWEEP_ANSWERS_FROM_FILES)));
     slack_every_tick(&orch);
@@ -1751,45 +1735,40 @@ async fn a_narrowed_scope_reaches_the_sweep_and_drops_what_it_no_longer_reports(
     let asked = chrono::Utc::now() - chrono::Duration::hours(1);
     let ada = waiting_dms(&[("Ada", "D0FAKE1", asked)]);
     sweep_answers(dir.path(), 1, &ada).await;
-    assert_eq!(orch.assistant_responses().len(), 1);
+    let jobs = orch.jobs_list();
+    assert_eq!(jobs.len(), 1);
 
     let mut polling = orch.assistant_polling();
     polling.scope.slack_people.clear();
     polling.scope.slack_channels = listed("C0FAKE");
     orch.set_assistant_polling(polling).expect("set scope");
-    // Sweep 2 was already on its way; sweep 3 carries the scope.
-    sweep_answers(dir.path(), 2, &ada).await;
+    // Sweep 2 was already on its way, so what it misses says nothing; sweep 3
+    // carries the scope, and does not look at Ada.
+    sweep_answers(dir.path(), 2, r#"{"messages":[]}"#).await;
     let turns = recorded_lines(dir.path(), "sweep-stdin.jsonl", 3).await;
     assert!(
         turn_text(&turns[2]).contains("look only at the channels C0FAKE;"),
         "{turns:?}"
     );
     sweep_answers(dir.path(), 3, r#"{"messages":[]}"#).await;
-    assert!(orch.assistant_responses().is_empty());
+    assert_eq!(orch.jobs_list(), jobs);
     orch.shutdown().await;
 }
 
 #[tokio::test]
-async fn switching_every_source_off_clears_the_message_items() {
+async fn a_source_switched_off_during_the_sweep_brings_no_jobs() {
     let dir = tempfile::tempdir().expect("tempdir");
     let orch = Arc::new(setup_in(dir.path(), &sweep_fake(SWEEP_ANSWERS_FROM_FILES)));
     slack_every_tick(&orch);
     podium_core::proactivity::spawn(&orch, fast_polling());
+    recorded_lines(dir.path(), "sweep-stdin.jsonl", 1).await;
+    let mut polling = orch.assistant_polling();
+    polling.scope.slack_people.clear();
+    polling.scope.teams = listed("Grace");
+    orch.set_assistant_polling(polling).expect("set scope");
     let asked = chrono::Utc::now() - chrono::Duration::hours(1);
     sweep_answers(dir.path(), 1, &waiting_dms(&[("Ada", "D0FAKE1", asked)])).await;
-    assert_eq!(orch.assistant_responses().len(), 1);
-
-    // Nothing left listed.
-    let mut polling = orch.assistant_polling();
-    polling.scope = SweepScope::default();
-    orch.set_assistant_polling(polling).expect("all off");
-    timeout(TEST_TIMEOUT, async {
-        while !orch.assistant_responses().is_empty() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the items leave");
+    assert!(orch.jobs_list().is_empty());
     orch.shutdown().await;
 }
 
@@ -1807,10 +1786,10 @@ fn sweep_config(dir: &Path, turn_timeout: Duration) -> SweepConfig {
 async fn a_hung_sweep_is_killed_and_the_next_one_runs() {
     let dir = tempfile::tempdir().expect("tempdir");
     let found = sweep_says(
-        r#"{\"messages\":[{\"source\":\"teams\",\"conversation\":\"19:fake\",\"sender\":\"Grace\",\"place\":\"Teams, chat\",\"newest\":\"NEWEST\",\"text\":\"Q3 numbers?\"}]}"#,
+        r#"{\"messages\":[{\"source\":\"teams\",\"conversation\":\"19:fake\",\"text\":\"Q3\",\"waiting\":[{\"id\":\"1\",\"at\":\"SENT\",\"sender_id\":\"U1\",\"sender\":\"Grace\",\"text\":\"Q3 numbers?\"}]}]}"#,
     )
     .replace(
-        "NEWEST",
+        "SENT",
         &(chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339(),
     );
     // The first spawn hangs: told by the spawn count, so a timeout that beats
@@ -1834,19 +1813,18 @@ async fn a_hung_sweep_is_killed_and_the_next_one_runs() {
     podium_core::proactivity::spawn(&orch, fast_polling());
 
     // The first session hangs past the timeout and is killed; the next sweep
-    // starts fresh and files what it found.
-    let item = timeout(TEST_TIMEOUT, async {
+    // starts fresh and makes a job of what it found.
+    let job = timeout(TEST_TIMEOUT, async {
         loop {
-            if let Some(item) = orch.assistant_responses().into_iter().next() {
-                return item;
+            if let Some(job) = orch.jobs_list().into_iter().next() {
+                return job;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
-    .expect("the second sweep files its message");
-    assert_eq!(item.key, "msg:teams:19:fake:19:fake");
-    assert_eq!(item.sender.as_deref(), Some("Grace"));
+    .expect("the second sweep makes its job");
+    assert_eq!(job.title, "Q3");
     let spawns = recorded_lines(dir.path(), "sweep-spawns.txt", 2).await;
     assert!(spawns.iter().all(|s| s == "-"), "{spawns:?}");
     orch.shutdown().await;

@@ -20,9 +20,12 @@
 //! user in its terminal); it keeps its slot and never expires. Every
 //! ended phase frees its slot; the row stays visible for
 //! [`SubagentConfig::linger`] and is then removed together with its process.
+//!
+//! One that works on a job (`SubagentRecord::job`) reports with the job tools
+//! instead: `job_done` ends it `done`, nothing about it reaches the
+//! assistant, and it can come back on its CLI session (`orchestrator/office.rs`).
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -30,7 +33,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, CoreResult};
-use crate::ids::ProcessId;
+use crate::ids::{JobId, ProcessId};
 use crate::process::ProcessStatus;
 
 /// How many sub-agents may run at once; more wait their turn.
@@ -65,6 +68,9 @@ const WORKSPACE_PLANTS: &[&str] = &[".claude", ".mcp.json", "CLAUDE.md", "CLAUDE
 /// would sit in a terminal nobody watches: a question goes to the assistant
 /// with `ask_assistant` instead. A lookup is refused the same two.
 const FULL_DISALLOWED_CLI_TOOLS: &str = "SendMessage,Agent,Task,AskUserQuestion";
+
+/// How a sub-agent of the chat hands in its result and asks a question.
+pub(crate) const CHAT_TOOLS: [&str; 2] = ["report_to_assistant", "ask_assistant"];
 
 /// Longest question kept on a sub-agent's row (and quoted in its nudge).
 pub const MAX_QUESTION_CHARS: usize = 2000;
@@ -230,6 +236,8 @@ pub struct SubagentInfo {
     pub error: Option<String>,
     /// What it asked the assistant, while `waiting`.
     pub question: Option<String>,
+    /// The job it works on; one of the chat's own has none.
+    pub job: Option<JobId>,
 }
 
 /// What a sub-agent process carries on its [`crate::ProcessInfo`].
@@ -273,6 +281,9 @@ pub(crate) struct SubagentRecord {
     /// told. A stop the assistant asked for itself (`stop_process`), or a new
     /// conversation that cleared them, is not news to anyone.
     pub stopped_by_user: bool,
+    /// The job it works on. Its thread is told everything, the assistant
+    /// nothing.
+    pub job: Option<JobId>,
     /// The secret its MCP config sends as [`crate::mcp::CALLER_HEADER`], so
     /// the server knows a call is this sub-agent's own (see
     /// [`SubagentBook::caller`]).
@@ -370,6 +381,7 @@ impl SubagentBook {
                 error: None,
                 question: None,
                 stopped_by_user: false,
+                job: None,
                 caller_key: None,
             },
         );
@@ -386,6 +398,15 @@ impl SubagentBook {
                     .is_some_and(|k| crate::mcp::constant_time_eq(k.as_bytes(), key.as_bytes()))
             })
             .map(|(id, _)| *id)
+    }
+
+    /// The latest sub-agent on `job`, ended or not.
+    pub fn on_job(&self, job: JobId) -> Option<(ProcessId, &SubagentRecord)> {
+        self.records
+            .iter()
+            .filter(|(_, r)| r.job == Some(job))
+            .max_by_key(|(_, r)| r.seq)
+            .map(|(id, r)| (*id, r))
     }
 
     /// Hand the free slots to the oldest queued sub-agents, marking them
@@ -538,6 +559,7 @@ impl SubagentRecord {
             result: self.result.clone(),
             error: self.error.clone(),
             question: self.question.clone(),
+            job: self.job,
         }
     }
 }
@@ -554,6 +576,7 @@ impl SubagentRecord {
 /// ([`crate::mcp::LOOKUP_PATH`]), which serves and runs nothing else. A full
 /// sub-agent keeps the normal prompts: one waiting on a shell command is
 /// reported like any waiting agent, and the user answers it in its terminal.
+/// One `on_job` has the job tools where the others have [`CHAT_TOOLS`].
 ///
 /// Both kinds load only the user's own settings (`--setting-sources user`):
 /// all sub-agents share one working directory, and its project or local
@@ -578,6 +601,7 @@ impl SubagentRecord {
 pub fn launch_args(
     kind: SubagentKind,
     lean: bool,
+    on_job: bool,
     args: &[String],
     user_default_args: &[String],
 ) -> Vec<String> {
@@ -601,12 +625,15 @@ pub fn launch_args(
             "--permission-mode".to_string(),
             "bypassPermissions".to_string(),
             "--disallowedTools".to_string(),
-            lookup_disallowed_tools().join(","),
+            lookup_disallowed_tools(on_job).join(","),
         ]),
-        SubagentKind::Full => args.extend([
-            "--disallowedTools".to_string(),
-            FULL_DISALLOWED_CLI_TOOLS.to_string(),
-        ]),
+        SubagentKind::Full => {
+            let mut denied = FULL_DISALLOWED_CLI_TOOLS.to_string();
+            if on_job {
+                denied.extend(CHAT_TOOLS.map(|tool| format!(",mcp__podium__{tool}")));
+            }
+            args.extend(["--disallowedTools".to_string(), denied]);
+        }
     }
     args
 }
@@ -653,16 +680,22 @@ pub fn scrub_workspace(root: &std::path::Path) -> Vec<&'static str> {
 }
 
 /// The Podium tools a sub-agent may call without a permission prompt — and
-/// the only ones a lookup may call at all: the read-only ones, its own
-/// report and its question to the assistant. `add_response` and `list_subagents` count as read-only for the
+/// the only ones a lookup may call at all: the read-only ones and, to hand in
+/// its result and ask, the job tools when it is `on_job` and else
+/// [`CHAT_TOOLS`]. `add_response` and `list_subagents` count as read-only for the
 /// assistant's gate but are the assistant's own (the agents' route does not
 /// even serve them), so they are left out.
-pub(crate) fn unprompted_podium_tools() -> Vec<&'static str> {
+pub(crate) fn unprompted_podium_tools(on_job: bool) -> Vec<&'static str> {
+    let own: &[&str] = if on_job {
+        &crate::mcp::JOB_TOOLS
+    } else {
+        &CHAT_TOOLS
+    };
     crate::assistant::READ_ONLY_TOOLS
         .iter()
         .copied()
         .filter(|tool| !matches!(*tool, "add_response" | "list_subagents"))
-        .chain(["report_to_assistant", "ask_assistant"])
+        .chain(own.iter().copied())
         .collect()
 }
 
@@ -671,23 +704,18 @@ pub(crate) fn unprompted_podium_tools() -> Vec<&'static str> {
 /// of Podium's MCP server but [`unprompted_podium_tools`]. Generated from the
 /// server's own tool list, so a tool added later is refused until it is
 /// classified read-only.
-pub fn lookup_disallowed_tools() -> Vec<String> {
-    static DENIED: OnceLock<Vec<String>> = OnceLock::new();
-    DENIED
-        .get_or_init(|| {
-            let allowed = unprompted_podium_tools();
-            LOOKUP_DISALLOWED_CLI_TOOLS
-                .iter()
-                .map(|tool| tool.to_string())
-                .chain(
-                    crate::mcp::tools::PodiumTools::all_tool_names()
-                        .into_iter()
-                        .filter(|tool| !allowed.contains(&tool.as_str()))
-                        .map(|tool| format!("mcp__podium__{tool}")),
-                )
-                .collect()
-        })
-        .clone()
+pub fn lookup_disallowed_tools(on_job: bool) -> Vec<String> {
+    let allowed = unprompted_podium_tools(on_job);
+    LOOKUP_DISALLOWED_CLI_TOOLS
+        .iter()
+        .map(|tool| tool.to_string())
+        .chain(
+            crate::mcp::tools::PodiumTools::all_tool_names()
+                .into_iter()
+                .filter(|tool| !allowed.contains(&tool.as_str()))
+                .map(|tool| format!("mcp__podium__{tool}")),
+        )
+        .collect()
 }
 
 /// Refuse a sub-agent's `args` unless they are only [`SUBAGENT_ARG_FLAGS`],
@@ -724,6 +752,50 @@ fn plain_arg_value(value: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "-_.:[]".contains(c))
 }
 
+/// The line of keys under a menu: permission prompts, questions, the
+/// folder-trust dialog, `/model` and the like. The last is Auggie's (1.2). The
+/// dot tells it from an answer that mentions the key.
+const MENU_HINTS: [&str; 5] = [
+    "·esctocancel",
+    "esctocancel·",
+    "entertoconfirm·",
+    "entertoselect·",
+    "↑↓navigate",
+];
+/// What Claude Code's footer says when its input box is there instead.
+const CLAUDE_INPUT_HINTS: [&str; 3] = ["esctointerrupt", "?forshortcuts", "shift+tabtocycle"];
+
+/// Whether `output` (ANSI stripped) leaves an agent's CLI with a menu open:
+/// the last sign in it of a menu or of the input box decides, `None` without
+/// either. An agent other than `claude` shows no sign of its input box.
+///
+/// Compared without blanks: the CLIs draw some of those as cursor moves. The
+/// question of a prompt is not enough by itself, since an agent asks "do you
+/// want to …" in its answers too, and Claude Code draws those again whenever
+/// it scrolls.
+pub(crate) fn menu_open_after(output: &str, claude: bool) -> Option<bool> {
+    let text: String = output
+        .to_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let last = |signs: &[&str]| signs.iter().filter_map(|s| text.rfind(s)).max();
+    // For a menu with no such line: a plan to approve, and older versions.
+    let asked = |at: &usize| {
+        let options: String = text[*at..].chars().take(200).collect();
+        options.contains("❯1.yes") || options.contains(">1.yes")
+    };
+    let question = ["doyouwantto", "wouldyouliketo"]
+        .iter()
+        .flat_map(|question| text.rmatch_indices(question))
+        .map(|(at, _)| at)
+        .filter(asked)
+        .max();
+    let menu = last(&MENU_HINTS).max(question);
+    let input = last(&CLAUDE_INPUT_HINTS).filter(|_| claude);
+    (menu.is_some() || input.is_some()).then_some(menu > input)
+}
+
 /// Whether `screen` (a sub-agent's ANSI-stripped output since it started)
 /// shows Claude Code's folder-trust dialog and nothing else that asks: its
 /// header, its "Yes, I trust this folder" option and its "No, exit" one —
@@ -736,7 +808,10 @@ fn plain_arg_value(value: &str) -> bool {
 /// a keypress that comes too soon, so it is the user's to answer.
 pub fn shows_trust_prompt(screen: &str) -> bool {
     let screen = screen.to_lowercase();
-    let header = screen.contains("quick safety check") || screen.contains("do you trust the files");
+    // As of 2.1.358, and two older ones.
+    let header = screen.contains("trust this folder?")
+        || screen.contains("quick safety check")
+        || screen.contains("do you trust the files");
     let confirm = screen.contains("yes, i trust this folder") || screen.contains("yes, proceed");
     let cancel = screen.contains("no, exit");
     header && confirm && cancel && !shows_permission_prompt(&screen) && !session_started(&screen)
@@ -1081,15 +1156,23 @@ mod tests {
     fn a_lookup_is_denied_every_podium_tool_that_changes_something() {
         // Lean or not, the restrictions are the same.
         for lean in [true, false] {
-            let args = launch_args(SubagentKind::Lookup, lean, &[], &[]);
-            assert_eq!(after(&args, "--setting-sources"), Some("user"));
-            assert_eq!(after(&args, "--permission-mode"), Some("bypassPermissions"));
-            assert_lookup_denied(after(&args, "--disallowedTools").expect("denied tools"));
+            for on_job in [true, false] {
+                let args = launch_args(SubagentKind::Lookup, lean, on_job, &[], &[]);
+                assert_eq!(after(&args, "--setting-sources"), Some("user"));
+                assert_eq!(after(&args, "--permission-mode"), Some("bypassPermissions"));
+                let denied = after(&args, "--disallowedTools").expect("denied tools");
+                assert_lookup_denied(denied, on_job);
+            }
         }
     }
 
-    fn assert_lookup_denied(denied: &str) {
+    fn assert_lookup_denied(denied: &str, on_job: bool) {
         let denied: Vec<&str> = denied.split(',').collect();
+        // The tools it may use besides the read-only ones, and those that are
+        // for the other sort of lookup.
+        let job = ["job_update", "job_ask", "job_done"].as_slice();
+        let chat = ["report_to_assistant", "ask_assistant"].as_slice();
+        let (own, other) = if on_job { (job, chat) } else { (chat, job) };
         for tool in [
             "Bash",
             "Edit",
@@ -1105,12 +1188,13 @@ mod tests {
         }
         let tools = crate::mcp::tools::PodiumTools::all_tool_names();
         assert!(tools.len() >= 36, "{tools:?}");
-        let allowed = unprompted_podium_tools();
+        let allowed = unprompted_podium_tools(on_job);
+        assert_eq!(allowed.len(), 9 + own.len(), "{allowed:?}");
         for tool in &tools {
             let rule = format!("mcp__podium__{tool}");
             let reads = crate::assistant::READ_ONLY_TOOLS.contains(&tool.as_str())
                 && !matches!(tool.as_str(), "add_response" | "list_subagents");
-            if reads || matches!(tool.as_str(), "report_to_assistant" | "ask_assistant") {
+            if reads || own.contains(&tool.as_str()) {
                 assert!(allowed.contains(&tool.as_str()), "{tool}");
                 assert!(!denied.contains(&rule.as_str()), "{tool} must stay allowed");
             } else {
@@ -1131,19 +1215,19 @@ mod tests {
             "spawn_subagent",
             "answer_subagent",
             "add_response",
-        ] {
+        ]
+        .iter()
+        .chain(other)
+        {
             assert!(
                 denied.contains(&format!("mcp__podium__{tool}").as_str()),
                 "{tool}"
             );
         }
-        for tool in [
-            "report_to_assistant",
-            "ask_assistant",
-            "get_process_output",
-            "list_todos",
-            "verify_sender",
-        ] {
+        for tool in ["get_process_output", "list_todos", "verify_sender"]
+            .iter()
+            .chain(own)
+        {
             assert!(
                 !denied.contains(&format!("mcp__podium__{tool}").as_str()),
                 "{tool}"
@@ -1156,7 +1240,7 @@ mod tests {
     #[test]
     fn a_full_sub_agent_keeps_its_prompts_but_starts_no_subagents() {
         for lean in [true, false] {
-            let args = launch_args(SubagentKind::Full, lean, &[], &[]);
+            let args = launch_args(SubagentKind::Full, lean, false, &[], &[]);
             assert_eq!(after(&args, "--setting-sources"), Some("user"));
             assert_eq!(
                 after(&args, "--disallowedTools"),
@@ -1164,6 +1248,16 @@ mod tests {
             );
             assert!(!args.iter().any(|a| a == "--permission-mode"), "{args:?}");
         }
+        // On a job nothing changes but how it reports.
+        let args = launch_args(SubagentKind::Full, true, true, &[], &[]);
+        assert_eq!(
+            after(&args, "--disallowedTools"),
+            Some(
+                "SendMessage,Agent,Task,AskUserQuestion,mcp__podium__report_to_assistant,\
+                 mcp__podium__ask_assistant"
+            )
+        );
+        assert!(!args.iter().any(|a| a == "--permission-mode"), "{args:?}");
     }
 
     /// The value following `flag` in `args`.
@@ -1185,7 +1279,7 @@ mod tests {
             (SubagentKind::Full, "sonnet"),
         ] {
             for lean in [true, false] {
-                let args = launch_args(kind, lean, &strings(&["--effort", "low"]), &[]);
+                let args = launch_args(kind, lean, false, &strings(&["--effort", "low"]), &[]);
                 assert_eq!(after(&args, "--model"), Some(model), "{kind:?}");
                 assert_eq!(args.iter().filter(|a| *a == "--model").count(), 1);
             }
@@ -1199,7 +1293,7 @@ mod tests {
         // In the line so far (the spawn's args, or the user's defaults when
         // it has none): nothing is added.
         for own in [&["--model", "opus"][..], &["--model=opus"][..]] {
-            let args = launch_args(SubagentKind::Lookup, true, &strings(own), &[]);
+            let args = launch_args(SubagentKind::Lookup, true, false, &strings(own), &[]);
             assert!(!args.iter().any(|a| a == "--model"), "{args:?}");
         }
         // Only in the user's defaults, which the spawn's own args replaced:
@@ -1211,6 +1305,7 @@ mod tests {
             let args = launch_args(
                 SubagentKind::Full,
                 true,
+                false,
                 &strings(&["--effort", "low"]),
                 &strings(defaults),
             );
@@ -1219,6 +1314,7 @@ mod tests {
         // The spawn's own model beats the user's default one.
         let args = launch_args(
             SubagentKind::Full,
+            false,
             false,
             &strings(&["--model", "haiku"]),
             &strings(&["--model", "opus"]),
@@ -1237,7 +1333,7 @@ mod tests {
     /// built-in tools its kind needs; one that is not lean keeps all three.
     #[test]
     fn a_lean_sub_agent_starts_with_only_what_its_kind_needs() {
-        let lookup = launch_args(SubagentKind::Lookup, true, &[], &[]);
+        let lookup = launch_args(SubagentKind::Lookup, true, false, &[], &[]);
         assert!(
             lookup.iter().any(|a| a == "--strict-mcp-config"),
             "{lookup:?}"
@@ -1250,7 +1346,7 @@ mod tests {
             after(&lookup, "--tools"),
             Some("Read,Grep,Glob,WebFetch,WebSearch,ToolSearch")
         );
-        let full = launch_args(SubagentKind::Full, true, &[], &[]);
+        let full = launch_args(SubagentKind::Full, true, false, &[], &[]);
         assert_eq!(
             after(&full, "--tools"),
             Some("Bash,Read,Edit,Write,Grep,Glob,WebFetch,WebSearch,ToolSearch")
@@ -1260,7 +1356,7 @@ mod tests {
             assert!(!LOOKUP_DISALLOWED_CLI_TOOLS.contains(&tool), "{tool}");
         }
         for kind in [SubagentKind::Lookup, SubagentKind::Full] {
-            let args = launch_args(kind, false, &[], &[]);
+            let args = launch_args(kind, false, false, &[], &[]);
             for flag in ["--strict-mcp-config", "--disable-slash-commands", "--tools"] {
                 assert!(!args.iter().any(|a| a == flag), "{flag}: {args:?}");
             }
@@ -1386,10 +1482,32 @@ mod tests {
     #[test]
     fn the_trust_dialog_is_recognised_by_its_whole_structure() {
         assert!(shows_trust_prompt(TRUST_DIALOG));
+        // Claude Code 2.1.358.
+        assert!(shows_trust_prompt(
+            "Trust this folder?\n\n /tmp/demo\n\n Files here can run code without asking.\n\n \
+             ❯ No, exit\n   Yes, I trust this folder\n\n enter to confirm · esc to cancel"
+        ));
         // The older wording.
         assert!(shows_trust_prompt(
             "Do you trust the files in this folder?\n> 1. Yes, proceed\n  2. No, exit"
         ));
+    }
+
+    #[test]
+    fn talk_of_a_menu_is_not_a_menu() {
+        for text in [
+            "Do you want to continue with step two?",
+            "Do you want to keep it?\n1. Yes, and add a test\n2. No",
+            "Press Esc to cancel, or Enter to select an option.",
+        ] {
+            for claude in [true, false] {
+                assert_eq!(menu_open_after(text, claude), None, "{text}");
+            }
+        }
+        // Only Claude Code's footer says that a menu is gone.
+        let text = "↑↓ navigate  enter select\nWorking... (esc to interrupt)";
+        assert_eq!(menu_open_after(text, false), Some(true));
+        assert_eq!(menu_open_after(text, true), Some(false));
     }
 
     #[test]

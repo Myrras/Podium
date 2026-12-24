@@ -12,7 +12,8 @@ The watcher lives in `proactivity.rs`; its setting `proactive` sits in the
 **Memory** is a separate `assistant-memory.md` in the same dir: free-form
 markdown appended to the identity prompt at spawn under `# Your memory`, so it
 survives new conversations. The assistant maintains it itself through the
-`update_assistant_memory` MCP tool (full replace — an empty string clears it),
+`update_assistant_memory` MCP tool (full replace — an empty string clears it;
+only on its own route),
 and the user can read, edit or clear it in the panel's memory view. It is read
 fresh from disk on every spawn, so hand-editing the file works. A change
 reaches a *running* session only on its next spawn.
@@ -28,12 +29,14 @@ call).
 
 ### Items
 
+An agent on a [job](jobs.md#lifecycle) gets none of the agent items below: its job
+says that it waits, crashed or is ready.
+
 | Item | Key | Reason | Filed when | Goes when |
 | ---- | --- | ------ | ---------- | --------- |
 | Agent waiting | `agent:<id>` | `question` | the agent waits on the user (Claude Code's own `waiting` report, else the prompt the UI saw: `process_report_waiting` → `report_agent_waiting` / `agents_awaiting_input`) | it stops waiting (only a `question` item goes; a review filed meanwhile stays); dismissed at once when the user opens, types into or replies to it |
 | Agent crashed | `agent:<id>` | `crashed` | exit that was not a stop on request | restarted or removed; dismissed at once when the user opens it |
 | Ready to review | `agent:<id>` | `review` | `report_to_assistant`, or the agent completing its to-do (`file_review_response`) | the user types into the agent, or it is removed; dismissed at once when the user opens it |
-| Message | `msg:<source>:<conversation>:<thread>` | `message` | the external sweep (below) | replied or aged out |
 
 A second review while the first is still listed (open or parked), e.g.
 `complete_todo` then `report_to_assistant`, only updates its text
@@ -64,8 +67,7 @@ new fingerprint and comes back open:
 new on every run, so the first tick's `reconcile_agent_responses` drops every
 `agent:` item an earlier run left (a pending review included).
 
-The fingerprint is `question:<since>` / `crashed:<since>` / `review:<ms>` /
-the newest message's time, so re-filing the same episode is `Unchanged`:
+The fingerprint is `question:<since>` / `crashed:<since>` / `review:<ms>`, so re-filing the same episode is `Unchanged`:
 nothing is published and nothing pings. An agent the user is viewing gets
 none of the agent items. There is no silence timer, no escalation and no
 triage: the old nudges (silent agent, lingering to-dos, escalation, the
@@ -73,18 +75,21 @@ Haiku FORWARD/DROP triage) and the "Start my day" button are gone.
 
 ### Notifications
 
-Desktop notifications come from the Responses list only (frontend half:
-[Terminal & activity](terminal-and-activity.md#assistant-notifications)). A
+Desktop notifications come from the Responses list (frontend half:
+[Terminal & activity](terminal-and-activity.md#assistant-notifications)) and from
+jobs: `jobStore.ts` sends one when a job it knew becomes `needsYou` or `ready`
+while the window is not in front. `notifyAgentWaiting` leaves out an agent on a
+job, unless that waits for a colleague. In the Responses list a
 new item pings only for reason `crashed` or `review`, plus the existing prompt
 ping for a waiting agent (`notifyAgentWaiting`; the `question` item adds none,
-so there is one ping per episode). `message` items never ping. A proposal's
+so there is one ping per episode). A proposal's
 `needsYou` item (below) pings. All of it is gated by the "Desktop
 notifications" setting (`proactive`).
 
 ### Viewing
 
 **Viewing** is what keeps the assistant quiet about the agent the user is
-looking at. The frontend's activity monitor reports it (`process_report_viewing`
+looking at, in the work area or in the thread of a job. The frontend's activity monitor reports it (`process_report_viewing`
 → `Orchestrator::set_viewing`, in memory only, at most one process, never a
 non-agent). The flag lives on `ManagedProcess.viewing`, so a removed process
 drops it by itself, and `ProcessInfo.viewing` carries it to
@@ -121,7 +126,8 @@ question nobody asked it. It is classified **destructive**, so
 ## External sweep
 
 Alongside the event-driven lane runs a slow one: the **external sweep**, every
-`poll_interval_minutes` (default 10; `0` is off), checking the enabled
+`poll_interval_minutes` (default 5; `0` is off, and `AssistantPolling` never
+says less than `MIN_POLL_INTERVAL_MINUTES`, 5, whatever the file holds), checking the enabled
 sources for anything needing the user. It runs **on Haiku in a session of
 its own** (`sweep.rs`, `SweepManager`), never in the assistant's: a second
 long-lived headless child, `exec claude -p --input-format stream-json
@@ -152,9 +158,7 @@ messages) and `teams`, of `{ id, label?, enabled? }` (`enabled` default on).
 with every entry off or blank, means that kind is not swept. `poll_prompt`
 names exactly what is listed. A source with nothing listed is off: it is not
 named and its parsed messages are dropped; with neither source left no sweep
-runs and the watcher takes every `msg:` item off on its next tick (the
-reconcile below with an empty set). A listed message item that falls outside
-the lists is not reported by the next sweep, so it leaves like any other.
+runs. A job of a conversation that is no longer listed stays as it is.
 Settings written with the old global and type switches load; those fields are
 ignored. The scope is a wording limit,
 not an access control: the session still holds the user's full Slack/Teams
@@ -215,38 +219,37 @@ delivered as `PendingKind::Poll`: it leaves the same `Notice` row a nudge
 does (`record_before_write`, stored as a `nudge` row), so the panel folds it
 into one faint "Podium check" line.
 
-**The sweep is stateless and files Responses items itself.** Every sweep asks
-(`assistant::poll_prompt`, which carries the current time) for the *full* set
-of messages from the last `MESSAGE_WINDOW_DAYS` (2) days still waiting for the
-user — a message that asks the user something with no reply from them; their own
-emoji reaction (not anyone else's) counts as a reply, where the tools show
-reactions — as one strict JSON object:
+**The sweep is stateless.** Every sweep asks (`assistant::poll_prompt`, which
+carries the current time) for the *full* set of messages from the last
+`MESSAGE_WINDOW_DAYS` (2) days still waiting for the user — a message that asks
+the user something with no reply from them; their own emoji reaction (not anyone
+else's) counts as a reply, where the tools show reactions — word for word, as one
+strict JSON object:
 
 ```json
-{"messages":[{"source":"slack","conversation":"<id>","thread":"<id or the conversation id>",
-  "sender":"<name>","place":"Slack, direct message","newest":"<RFC 3339>","text":"<short gist>"}]}
+{"messages":[{"source":"slack","conversation":"<id>","thread":"<id>","text":"<short gist>",
+  "waiting":[{"id":"<message id>","at":"<RFC 3339>","sender_id":"<id>","sender":"<name>",
+    "text":"<word for word>"}]}]}
 ```
 
-`sweep::parse_messages` reads it (from the first `{` to the last `}`, so a
-code fence or a line of prose around it is tolerated). A malformed entry
-(unknown source, missing field, bad time, an id over 200 chars) is dropped on
-its own, logged at debug without content; entries older than the window are
-dropped in code too. An answer with no readable `messages` array is a failed
-sweep and files and removes **nothing**, so a bad run never wipes the list.
-`sender`/`place` are clipped to 40 chars, `text` to 300.
+`thread` is the id of the thread's first message in a channel, and the
+conversation id in a direct or group chat. `sweep::parse_waiting` reads the answer
+(from the first `{` to the last `}`, so a code fence or a line of prose around it
+is tolerated). A malformed entry or message (unknown source, missing field, bad
+time, an id over 200 chars or with control characters) is dropped on its own,
+logged at debug without content, and makes the check *partial*, as does an answer
+with 30 messages, the most the prompt asks for. Messages older than the window are
+dropped in code too, and a time in the future counts as now. An answer with no
+readable `messages` array is a failed sweep and changes **nothing**. Names are
+clipped to 40 chars, a message to 4000, both without control characters.
 
-On hand-off (re-checking enabled and the poll settings, and
-dropping entries of a source switched off since),
-`Orchestrator::sync_message_responses` upserts each as a `needsYou` item, key
-`msg:<source>:<conversation>:<thread>`, reason `message`, `sender`,
-`source` = place, fingerprint = `newest`, then drops every `msg:` item not in
-the set: a replied or aged-out conversation leaves the list. A *dismissed* one
-stays until its `newest` is over 2 days old, so a sweep that misses a thread
-once cannot bring it back as new when the next one finds it. Same `newest` is
-`Unchanged` (nothing written, a dismissed item stays dismissed); a newer one
-is `Changed` and back to open. Message items never ping (the frontend skips
-reason `message`). With nothing to read or a zero interval no sweep runs at
-all; the `proactive` setting does not affect it.
+On hand-off (re-checking enabled and the poll settings, and dropping entries of a
+source switched off since) `Orchestrator::take_in_messages` puts them on jobs: see
+[Intake](jobs.md#intake). Lists that changed while the sweep ran make it partial.
+Responses gets no message items any more; `msg:` items from before go with the
+first check that works, or on the next tick when no sweep will run. With nothing
+to read or a zero interval no sweep runs at all; the `proactive` setting does not
+affect it.
 
 ## The silence contract
 

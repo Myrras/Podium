@@ -4,7 +4,7 @@
 
 use tauri::State;
 
-use podium_core::{CommentId, LinkId, ProjectId, TodoId, TodoInfo};
+use podium_core::{CommentId, LinkId, ProjectId, ThreadFrom, TodoId, TodoInfo};
 
 use crate::error::IpcError;
 use crate::state::AppState;
@@ -180,16 +180,14 @@ pub fn todo_remove(
         .map_err(Into::into)
 }
 
-/// Best-effort cancel/rollback request sent to an agent's stdin when the user
-/// unassigns its to-do. Podium-owned text; a trailing newline submits it if
-/// the agent is sitting at an input prompt.
+/// Best-effort cancel/rollback request to an agent when the user unassigns its
+/// to-do. Podium-owned text.
 const CANCEL_REQUEST: &str = "Please stop working on the current Podium to-do and roll back any \
-     uncommitted changes you made for it.\n";
+     uncommitted changes you made for it.";
 
 /// Unassign a to-do from its agent (the sidebar (x) action). Before clearing
-/// the link, a best-effort cancel/rollback request is injected into the
-/// (still-)assigned agent's stdin — best-effort because it only lands if the
-/// agent is running and at an input prompt. Returns the updated to-do.
+/// the link, the (still-)assigned agent is asked to cancel and roll back, if it
+/// is running. Returns the updated to-do.
 #[tauri::command]
 pub async fn todo_unassign(
     state: State<'_, AppState>,
@@ -201,7 +199,7 @@ pub async fn todo_unassign(
     if let Some(agent) = state.orchestrator.agent_for_todo(todo_id) {
         let _ = state
             .orchestrator
-            .write_stdin(agent, CANCEL_REQUEST.as_bytes())
+            .deliver_if_running(agent, ThreadFrom::Podium, CANCEL_REQUEST)
             .await;
     }
     state

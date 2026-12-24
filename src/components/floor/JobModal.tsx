@@ -18,6 +18,7 @@ import { trapTab } from "./trapTab";
 
 export function JobModal() {
   const jobId = useFloorStore((s) => s.jobId);
+  const tab = useFloorStore((s) => s.jobTab);
   const closeJob = useFloorStore((s) => s.closeJob);
   const title = useJobStore((s) => (jobId ? s.jobs[jobId]?.title : undefined));
   const overlay = useRef<HTMLDivElement>(null);
@@ -70,7 +71,7 @@ export function JobModal() {
             close();
         }}
       >
-        <JobThread id={jobId} onClose={close} />
+        <JobThread id={jobId} defaultTab={tab} onClose={close} />
       </div>
     </div>,
     document.body,

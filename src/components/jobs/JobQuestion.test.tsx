@@ -9,26 +9,28 @@ import { invoke } from "@tauri-apps/api/core";
 import { useJobStore } from "../../state/jobStore";
 import { useToastStore } from "../../state/toastStore";
 import { JobQuestion } from "./JobQuestion";
-import { asking } from "./testJobs";
+import { asking, atPrompt } from "./testJobs";
 
+const openTerminal = vi.fn();
 const initial = useJobStore.getState();
 
 describe("JobQuestion", () => {
   beforeEach(() => {
     useJobStore.setState(initial, true);
     useToastStore.setState({ toasts: [] });
+    openTerminal.mockClear();
     vi.mocked(invoke).mockReset().mockResolvedValue(undefined);
   });
 
   it("puts the recommended option first and says so", () => {
-    render(<JobQuestion job={asking()} />);
+    render(<JobQuestion job={asking()} onOpenTerminal={openTerminal} />);
     const [first] = screen.getAllByRole("button");
     expect(first).toHaveAccessibleName("Fix the code (recommended)");
     expect(first).toHaveClass("primary");
   });
 
   it("answers with the option's text, once", async () => {
-    render(<JobQuestion job={asking()} />);
+    render(<JobQuestion job={asking()} onOpenTerminal={openTerminal} />);
     const user = userEvent.setup();
     await user.tab();
     await user.keyboard("{Enter}");
@@ -44,7 +46,7 @@ describe("JobQuestion", () => {
   });
 
   it("answers with the user's own text", async () => {
-    render(<JobQuestion job={asking()} />);
+    render(<JobQuestion job={asking()} onOpenTerminal={openTerminal} />);
     await userEvent.type(screen.getByRole("textbox"), " Both {Enter}{Enter}");
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(invoke).toHaveBeenCalledWith(
@@ -58,7 +60,7 @@ describe("JobQuestion", () => {
       kind: "invalid",
       message: "this question is no longer open",
     });
-    render(<JobQuestion job={asking()} />);
+    render(<JobQuestion job={asking()} onOpenTerminal={openTerminal} />);
     const button = screen.getByRole("button", { name: "Change the test" });
     await act(() => userEvent.click(button));
     expect(button).toBeEnabled();
@@ -66,17 +68,41 @@ describe("JobQuestion", () => {
   });
 
   it("starts fresh on a new question", async () => {
-    const { rerender } = render(<JobQuestion job={asking()} />);
+    const { rerender } = render(
+      <JobQuestion job={asking()} onOpenTerminal={openTerminal} />,
+    );
     await userEvent.click(screen.getByRole("button", { name: /Change/ }));
     const next = asking();
     next.question = { ...next.question!, id: "q-2" };
-    rerender(<JobQuestion job={next} />);
+    rerender(<JobQuestion job={next} onOpenTerminal={openTerminal} />);
     expect(screen.getByRole("button", { name: /Change/ })).toBeEnabled();
   });
 
   it("has no field when compact", () => {
-    render(<JobQuestion job={asking()} compact />);
+    render(
+      <JobQuestion job={asking()} onOpenTerminal={openTerminal} compact />,
+    );
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
     expect(screen.getAllByRole("button")).toHaveLength(2);
   });
+
+  it.each([false, true])(
+    "only leads to the terminal for a question there (compact: %s)",
+    async (compact) => {
+      render(
+        <JobQuestion
+          job={atPrompt()}
+          onOpenTerminal={openTerminal}
+          compact={compact}
+        />,
+      );
+      expect(
+        screen.getByText("Wants permission to use Bash"),
+      ).toBeInTheDocument();
+      expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button"));
+      expect(openTerminal).toHaveBeenCalledTimes(1);
+      expect(invoke).not.toHaveBeenCalled();
+    },
+  );
 });

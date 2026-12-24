@@ -33,6 +33,7 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::McpConnectInfo;
 use crate::error::CoreResult;
 use crate::orchestrator::Orchestrator;
+pub(crate) use job_tools::JOB_TOOLS;
 use tools::PodiumTools;
 
 /// Endpoint the personal assistant connects to. Same tools and same bearer
@@ -42,8 +43,8 @@ use tools::PodiumTools;
 pub const ASSISTANT_PATH: &str = "/mcp-assistant";
 
 /// Endpoint a *lookup* sub-agent connects to: same bearer token, but it only
-/// serves the read-only tools and `report_to_assistant`, and refuses every
-/// other call outright (see [`tools::PodiumTools::new_lookup`]). A lookup runs
+/// serves the read-only tools and the ones to report and ask with, and refuses
+/// every other call outright (see [`tools::PodiumTools::new_lookup`]). A lookup runs
 /// without permission prompts, so what it may do is decided here, on the
 /// server, not by the tool names the CLI hides from it.
 pub const LOOKUP_PATH: &str = "/mcp-lookup";

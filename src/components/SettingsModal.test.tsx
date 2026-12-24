@@ -106,6 +106,8 @@ const sampleClients: McpClientInfo[] = [
   },
 ];
 
+let pollingInterval = 10;
+
 const invoke = vi.fn((cmd: string, args?: unknown) => {
   switch (cmd) {
     case "mcp_clients_status":
@@ -138,7 +140,7 @@ const invoke = vi.fn((cmd: string, args?: unknown) => {
       return Promise.resolve((args as { enabled: boolean }).enabled);
     case "assistant_polling_get":
       return Promise.resolve({
-        intervalMinutes: 10,
+        intervalMinutes: pollingInterval,
         scope: {
           slackChannels: [],
           slackPeople: [{ id: "U0456DEF", label: "Dana" }],
@@ -414,10 +416,13 @@ describe("SettingsModal — Assistant tab", () => {
     render(<SettingsModal open onClose={() => undefined} />);
     fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
 
-    const interval = await screen.findByLabelText(
-      "Check interval, in minutes (0 = off)",
-    );
-    expect(interval).toHaveValue(10);
+    const interval = await screen.findByLabelText("Check interval");
+    expect(interval).toHaveValue("10");
+    const choices = [...interval.querySelectorAll("option")];
+    expect(choices.map((o) => o.textContent)).toEqual([
+      "Off",
+      ...[5, 10, 15, 30, 60].map((n) => `Every ${n} minutes`),
+    ]);
     for (const name of ["Slack", "Teams", "Direct messages"]) {
       expect(screen.queryByRole("switch", { name })).toBeNull();
     }
@@ -429,6 +434,18 @@ describe("SettingsModal — Assistant tab", () => {
         scope: SCOPE,
       }),
     );
+  });
+
+  it("keeps showing an interval that is none of the choices", async () => {
+    pollingInterval = 7;
+    render(<SettingsModal open onClose={() => undefined} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Check interval")).toHaveDisplayValue(
+        "Every 7 minutes",
+      ),
+    );
+    pollingInterval = 10;
   });
 
   it.each([
@@ -483,6 +500,39 @@ describe("SettingsModal — Assistant tab", () => {
     );
   });
 
+  it("resets at once when only a job has a sub-agent, which goes on", async () => {
+    useAssistantStore.setState({
+      subagents: [
+        {
+          id: "sub-1",
+          name: "Ticket check",
+          kind: "lookup",
+          task: "Ticket check",
+          phase: "running",
+          status: { state: "running", pid: 7, since: "2026-01-01T10:00:00Z" },
+          createdAt: "2026-01-01T10:00:00Z",
+          startedAt: "2026-01-01T10:00:00Z",
+          endedAt: null,
+          expiresAt: null,
+          result: null,
+          error: null,
+          question: null,
+          job: "job-1",
+        },
+      ],
+    });
+    render(<SettingsModal open onClose={() => undefined} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Reset conversation" }),
+    );
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("assistant_new_conversation", {
+        stopSubagents: false,
+      }),
+    );
+  });
+
   describe("with sub-agents still running", () => {
     beforeEach(() => {
       useAssistantStore.setState({
@@ -501,6 +551,7 @@ describe("SettingsModal — Assistant tab", () => {
             result: null,
             error: null,
             question: null,
+            job: null,
           },
           {
             id: "sub-2",
@@ -516,6 +567,7 @@ describe("SettingsModal — Assistant tab", () => {
             result: null,
             error: null,
             question: null,
+            job: null,
           },
         ],
       });

@@ -27,7 +27,7 @@ import { SubagentsSection } from "./SubagentsSection";
 import { CloseIcon } from "./icons";
 import { JobComposer } from "./jobs/JobComposer";
 import { JobList } from "./jobs/JobList";
-import { JobThread } from "./jobs/JobThread";
+import { JobThread, type JobTab } from "./jobs/JobThread";
 import styles from "./AssistantPane.module.css";
 
 /** Shared with the Settings → Assistant tab, which mirrors this same picker. */
@@ -43,14 +43,16 @@ export function AssistantPane() {
   const chat = usePaneView((s) => s.chat);
 
   const [openId, setOpenId] = useState<string | null>(null);
+  const [openTab, setOpenTab] = useState<JobTab>();
   const paneRef = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   /** Where the open thread was opened from, to return there. */
   const from = useRef<{ id: string; top: number } | null>(null);
 
-  function open(id: string) {
+  function open(id: string, tab?: JobTab) {
     from.current = { id, top: listRef.current?.scrollTop ?? 0 };
     setOpenId(id);
+    setOpenTab(tab);
   }
 
   useLayoutEffect(() => {
@@ -151,7 +153,7 @@ export function AssistantPane() {
             <JobList onOpen={open} />
           </div>
           {openId !== null && (
-            <OpenJob id={openId} onBack={() => setOpenId(null)} />
+            <OpenJob id={openId} tab={openTab} onBack={() => setOpenId(null)} />
           )}
         </>
       )}
@@ -159,7 +161,15 @@ export function AssistantPane() {
   );
 }
 
-function OpenJob({ id, onBack }: { id: string; onBack: () => void }) {
+function OpenJob({
+  id,
+  tab,
+  onBack,
+}: {
+  id: string;
+  tab?: JobTab;
+  onBack: () => void;
+}) {
   const processId = useJobStore((s) => s.jobs[id]?.agent?.processId);
   const active = useProcessStore((s) => s.activeProcessId);
   // A sub-agent's terminal is in the work area by its own route.
@@ -183,6 +193,7 @@ function OpenJob({ id, onBack }: { id: string; onBack: () => void }) {
       </button>
       <JobThread
         id={id}
+        defaultTab={tab}
         onShowHere={
           inWorkArea
             ? () => {
