@@ -64,8 +64,8 @@ export function CommandsFixturePopover({
 
   // After Popover's own focus-in (a layout effect), so the field wins.
   useEffect(() => {
-    if (hasList) inputRef.current?.focus({ preventScroll: true });
-  }, [hasList]);
+    if (hasList && !editing) inputRef.current?.focus({ preventScroll: true });
+  }, [hasList, editing]);
 
   if (!project) return null;
 

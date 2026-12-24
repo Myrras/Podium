@@ -53,7 +53,8 @@ subscription stays mounted in App. `Floor` calls `floorStore.reset()` on unmount
 - `rooms.ts`: `deskState`, `useRooms`/`getRooms` (never write), `roomOf`,
   `useFloorData` (loads to-dos, scratchpads and worktrees once per added project and
   enabled section, forgetting removed projects, and writes back changed room
-  positions in one `setFloorPositions`; only `FloorMap` calls it).
+  positions in one `setFloorPositions`, also after Reset layout cleared them;
+  only `FloorMap` calls it).
   `orderDesks` sorts a room's desks by `seq` (oldest first), with the ids of
   `floorDeskOrder` first in that order, so a new agent lands last; bot
   variants follow `seq`, so a drag never changes a bot's look.
@@ -199,10 +200,15 @@ covered.
   backdrop is `data-popover-keep`, so cancelling a modal keeps the popover.
 - Key handlers sit on the surface, so focus must not end up on `<body>`.
   WebKit drops it there without a blur when the focused element is removed:
-  `useKeepFocus` (popover, board card, terminal card) then focuses the surface
-  again. A close calls its `release` before blurring a field. `ContextMenu` and
-  `Modal` give focus back to where it was (`returnFocus`), only if it is still
-  inside them or on `<body>`. The Git board's search field clears on Esc; empty,
+  `useKeepFocus` (popover, board card, terminal card, map viewport) then focuses
+  the surface again. A close calls its `release` before blurring a field.
+  `ContextMenu` and `Modal` give focus back to where it was (`returnFocus`),
+  only if it is still inside them or on `<body>`. The terminal modal and the
+  board do the same (`useReturnFocus`), with the map viewport
+  (`[data-floor-map]`) when the opener is gone; swapping their content (Next)
+  keeps the first opener. `Modal` focuses its card once mounted, unless a child
+  took the focus. The Commands search field takes no focus while Edit commands
+  is open. The Git board's search field clears on Esc; empty,
   it blurs and lets Esc through, so the next handler closes the board.
 - The board's card ignores keys bubbled from a modal portalled out of it.
 - Close blurs first: `Popover` (Esc, ×, outside mousedown, a vanished anchor)

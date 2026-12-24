@@ -626,4 +626,36 @@ describe("FloorTerminalModal", () => {
     expect(useLayoutStore.getState().openSubagent).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
+
+  it("gives focus back to the first opener, also after Next", () => {
+    seed([proc("a1", "Fix login"), proc("a2", "Add tests")], ["a2"]);
+    const opener = document.createElement("button");
+    document.body.append(opener);
+    render(<FloorTerminalModal />);
+    opener.focus();
+    open("a1");
+    screen.getByLabelText("terminal input").focus();
+    fireEvent.click(screen.getByRole("button", { name: /Next/ }));
+    screen.getByLabelText("terminal input").focus();
+    expect(fireEvent.mouseDown(screen.getByRole("presentation"))).toBe(false);
+    expect(opener).toHaveFocus();
+    opener.remove();
+  });
+
+  it("gives focus to the map when its process and opener are removed", () => {
+    const opener = document.createElement("button");
+    const map = document.createElement("div");
+    map.tabIndex = -1;
+    map.dataset.floorMap = "";
+    document.body.append(opener, map);
+    render(<FloorTerminalModal />);
+    opener.focus();
+    open("a1");
+    screen.getByLabelText("terminal input").focus();
+    opener.remove();
+    act(() => useProcessStore.setState({ processes: [] }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(map).toHaveFocus();
+    map.remove();
+  });
 });

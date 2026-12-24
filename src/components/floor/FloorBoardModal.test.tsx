@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { createPortal } from "react-dom";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({
@@ -110,5 +110,54 @@ describe("FloorBoardModal", () => {
     );
     render(<FloorBoardModal />);
     expect(screen.getByRole("dialog").style.width).toBe("");
+  });
+
+  /** A focused button standing in for what opened the board, and the map. */
+  function openedFrom() {
+    const opener = document.createElement("button");
+    const map = document.createElement("div");
+    map.tabIndex = -1;
+    map.dataset.floorMap = "";
+    document.body.append(opener, map);
+    render(<FloorBoardModal />);
+    opener.focus();
+    open();
+    return { opener, map };
+  }
+
+  afterEach(() =>
+    document.body.querySelectorAll("[data-floor-map]").forEach((el) => {
+      el.remove();
+    }),
+  );
+
+  it("gives focus back to the opener on Esc", () => {
+    const { opener } = openedFrom();
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    expect(opener).toHaveFocus();
+  });
+
+  it("gives focus back on a backdrop press, and keeps the press from moving it", () => {
+    const { opener } = openedFrom();
+    expect(fireEvent.mouseDown(screen.getByRole("presentation"))).toBe(false);
+    expect(opener).toHaveFocus();
+  });
+
+  it("gives focus to the map when the opener is gone", () => {
+    const { opener, map } = openedFrom();
+    opener.remove();
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    expect(map).toHaveFocus();
+  });
+
+  it("wraps Shift+Tab from the card to the last control", () => {
+    render(<FloorBoardModal />);
+    open();
+    expect(screen.getByRole("dialog")).toHaveFocus();
+    fireEvent.keyDown(screen.getByRole("dialog"), {
+      key: "Tab",
+      shiftKey: true,
+    });
+    expect(screen.getByLabelText("Search board")).toHaveFocus();
   });
 });

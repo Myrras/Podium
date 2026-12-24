@@ -1,6 +1,12 @@
 /** Keeps the keyboard on a surface (popover, modal card) and hands it back to an opener. */
 
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 type Ref = (el: HTMLDivElement | null) => void | (() => void);
 
@@ -59,4 +65,23 @@ export function returnFocus(
   const at = document.activeElement;
   if (at === document.body || surface?.contains(at))
     (opener as HTMLElement | null)?.focus?.({ preventScroll: true });
+}
+
+/**
+ * While `open`, remembers what had the focus and gives it back on close, or to
+ * `fallback` (a selector) when that is gone. Declare it before an effect that
+ * moves focus in.
+ */
+export function useReturnFocus(open: boolean, fallback: string): void {
+  useEffect(() => {
+    if (!open) return;
+    const opener = document.activeElement;
+    return () => {
+      returnFocus(opener, null);
+      if (document.activeElement === document.body)
+        document
+          .querySelector<HTMLElement>(fallback)
+          ?.focus({ preventScroll: true });
+    };
+  }, [open, fallback]);
 }

@@ -14,7 +14,11 @@ export function trapTab(e: KeyboardEvent<HTMLDivElement>) {
   const first = items[0];
   const last = items[items.length - 1];
   const at = document.activeElement;
-  if (e.shiftKey && (at === first || !e.currentTarget.contains(at))) {
+  // The card itself counts as the first item: Shift+Tab from it would leave.
+  if (
+    e.shiftKey &&
+    (at === first || at === e.currentTarget || !e.currentTarget.contains(at))
+  ) {
     e.preventDefault();
     last.focus();
   } else if (!e.shiftKey && (at === last || !e.currentTarget.contains(at))) {

@@ -33,7 +33,7 @@ when it merges.
 ### Fixed
 
 - Agents whose Claude Code uses another config folder (`CLAUDE_CONFIG_DIR`, e.g. `~/.claude-personal`) are resumed after a restart again.
-- Closing a dialog gives the keyboard focus back to where it was.
+- A dialog takes the keyboard focus when it opens, and closing it gives the focus back to where it was.
 - The Floor's front desk stays compact: its items sit under the assistant and it no longer widens while the assistant works.
 - Unsent text in the assistant input now survives closing and reopening the assistant.
 - The assistant chat on the Floor opens instantly with the existing conversation instead of reloading.
