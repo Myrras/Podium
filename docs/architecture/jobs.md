@@ -491,7 +491,8 @@ stopped at work or with a question open:
 | agent not running, or changes allowed | `Go on` / `Ignore` | the agent gets it, and comes back for it | as it was |
 
 - The question quotes everything that is held, and says "… (more in the thread)"
-  where it was cut. New text means a new question, so a click on the old one is
+  where it was cut. The thread leaves the quote out when the entry right above
+  the question is exactly that text (`withoutQuote`). New text means a new question, so a click on the old one is
   refused. The answer is settled in `JobStore::answer`, in one write.
 - Only the text of a button, as the answer to that question, lets it through.
   Anything else the user writes goes to the agent without it, and the thread
