@@ -719,7 +719,7 @@ fn command_line(command: &str, config: &Path) -> CoreResult<String> {
     settings["autoMemoryEnabled"] = json!(false);
     settings["claudeMdExcludes"] = json!(crate::agent::LEAN_CLAUDE_MD_EXCLUDES);
     Ok(format!(
-        "exec {} -p --output-format stream-json --verbose --model {MODEL} --setting-sources user \
+        "{} -p --output-format stream-json --verbose --model {MODEL} --setting-sources user \
          --settings {} {} --disable-slash-commands --no-session-persistence --tools {} \
          --system-prompt {}",
         quote(command)?,

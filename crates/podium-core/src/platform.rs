@@ -305,6 +305,31 @@ pub fn login_shell_in(
     }
 }
 
+/// A command that runs `line`, one CLI with its arguments (each through
+/// [`quote_arg`], no shell syntax), on the workspace backend: through the
+/// login shell, so that a CLI installed by nvm or Homebrew is found, with
+/// `exec`, so that the child is the CLI itself. Natively on Windows without a
+/// shell: see [`windows_command`]. The caller sets the working directory, also
+/// when it gives `cwd`.
+pub fn cli_command(cwd: Option<&std::path::Path>, line: &str) -> CoreResult<std::process::Command> {
+    #[cfg(windows)]
+    if wsl().is_none() {
+        let (program, args) = windows_command(line)?;
+        let mut cmd = std::process::Command::new(program);
+        cmd.args(args);
+        hide_console_window(&mut cmd);
+        return Ok(cmd);
+    }
+    let (shell, prefix) = match cwd {
+        Some(cwd) => login_shell_in(wsl(), cwd)?,
+        None => login_shell(),
+    };
+    let mut cmd = std::process::Command::new(shell);
+    cmd.args(prefix).arg(format!("exec {line}"));
+    hide_console_window(&mut cmd);
+    Ok(cmd)
+}
+
 fn native_login_shell() -> (String, Vec<String>) {
     #[cfg(unix)]
     {
@@ -488,7 +513,7 @@ fn quote_native(arg: &str) -> CoreResult<String> {
 /// readable in the command string shown in the UI.
 #[cfg(windows)]
 fn quote_arg_windows(arg: &str) -> String {
-    let needs_quotes = arg.is_empty() || arg.contains([' ', '\t', '"']);
+    let needs_quotes = arg.is_empty() || arg.contains(|c: char| c.is_whitespace() || c == '"');
     if !needs_quotes {
         return arg.to_string();
     }
@@ -527,18 +552,62 @@ fn quote_arg_windows(arg: &str) -> String {
 /// (the process never even starts). Falls back to `program` unresolved (today's
 /// behaviour, buggy PATH order and all) when no file match is found, so a
 /// binary that truly isn't installed still fails the same way it always has.
+/// For an npm shim it is the program behind that ([`npm_shim_target`]).
 #[cfg(windows)]
 pub fn resolve_windows_executable(program: &str) -> String {
-    if program.contains(['\\', '/']) {
-        return program.to_string(); // already a path; nothing to search.
-    }
-    let Some(path_var) = std::env::var_os("PATH") else {
-        return program.to_string();
+    // Already a path: nothing to search.
+    let found = match program.contains(['\\', '/']) {
+        true => Some(std::path::PathBuf::from(program)),
+        false => std::env::var_os("PATH").and_then(|path_var| {
+            let pathext = std::env::var("PATHEXT");
+            let pathext = pathext.unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
+            resolve_in_path(program, &path_var, &pathext)
+        }),
     };
-    let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
-    resolve_in_path(program, &path_var, &pathext)
-        .map(|p| p.to_string_lossy().into_owned())
+    found
+        .map(|path| npm_shim_target(&path).unwrap_or(path))
+        .map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_else(|| program.to_string())
+}
+
+/// The `.exe` that an npm shim (`claude.cmd`) starts. Without the shim there is
+/// no `cmd.exe` in between: that takes 8,191 characters at most, ends the
+/// command at a newline, and reads a `&` in an argument as its own.
+#[cfg(windows)]
+fn npm_shim_target(shim: &std::path::Path) -> Option<std::path::PathBuf> {
+    if !is_batch_file(shim) {
+        return None;
+    }
+    let text = std::fs::read_to_string(shim).ok()?;
+    // `"%dp0%\node_modules\…\bin\claude.exe"   %*`, or with "%_prog%" for a
+    // script that needs node.
+    let program = text.lines().find(|line| line.contains("%*"))?;
+    let program = program.split('"').nth(1)?;
+    let program = ["%dp0%\\", "%~dp0\\"]
+        .iter()
+        .find_map(|dir| program.strip_prefix(dir))
+        .filter(|program| program.to_lowercase().ends_with(".exe"))?;
+    let target = shim.parent()?.join(program);
+    target.is_file().then_some(target)
+}
+
+/// Whether Windows runs this program through `cmd.exe`.
+#[cfg(windows)]
+fn is_batch_file(program: &std::path::Path) -> bool {
+    let extension = program.extension().unwrap_or_default();
+    extension.eq_ignore_ascii_case("cmd") || extension.eq_ignore_ascii_case("bat")
+}
+
+/// The program and the arguments of a CLI's command line, to start without
+/// `cmd.exe`: that has no `exec`, and splits arguments that were quoted by
+/// [`quote_arg`] anew.
+#[cfg(windows)]
+pub(crate) fn windows_command(line: &str) -> CoreResult<(String, Vec<String>)> {
+    let mut words = parse_windows_argv(line).into_iter();
+    let program = words
+        .next()
+        .ok_or_else(|| CoreError::InvalidInput("empty command".to_string()))?;
+    Ok((resolve_windows_executable(&program), words.collect()))
 }
 
 /// The testable core of [`resolve_windows_executable`]: `path_var`/`pathext`
@@ -551,15 +620,17 @@ fn resolve_in_path(
     pathext: &str,
 ) -> Option<std::path::PathBuf> {
     for dir in std::env::split_paths(path_var) {
-        let candidate = dir.join(program);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
+        // Before the bare name: npm puts a shell script `claude` beside
+        // `claude.cmd`, which Windows cannot start.
         for ext in pathext.split(';').filter(|e| !e.is_empty()) {
             let with_ext = dir.join(format!("{program}{ext}"));
             if with_ext.is_file() {
                 return Some(with_ext);
             }
+        }
+        let candidate = dir.join(program);
+        if candidate.is_file() {
+            return Some(candidate);
         }
     }
     None
@@ -756,6 +827,8 @@ pub(crate) fn parse_windows_argv(cmd: &str) -> Vec<String> {
     let mut args = Vec::new();
     let mut cur = String::new();
     let mut in_quotes = false;
+    // A pair of quotes with nothing in it is an argument too.
+    let mut quoted = false;
     let mut chars = cmd.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
@@ -775,16 +848,19 @@ pub(crate) fn parse_windows_argv(cmd: &str) -> Vec<String> {
                     cur.extend(std::iter::repeat_n('\\', backslashes));
                 }
             }
-            '"' => in_quotes = !in_quotes,
+            '"' => {
+                in_quotes = !in_quotes;
+                quoted = true;
+            }
             c if c.is_whitespace() && !in_quotes => {
-                if !cur.is_empty() {
+                if std::mem::take(&mut quoted) || !cur.is_empty() {
                     args.push(std::mem::take(&mut cur));
                 }
             }
             c => cur.push(c),
         }
     }
-    if !cur.is_empty() {
+    if quoted || !cur.is_empty() {
         args.push(cur);
     }
     args
@@ -1072,6 +1148,9 @@ mod tests {
             "fix the \"login\" bug",
             r"trailing backslash \",
             r"C:\path with spaces\",
+            "",
+            "two\nlines",
+            "",
         ];
         let quoted: Vec<String> = cases.iter().map(|a| quote_arg(a).unwrap()).collect();
         let line = quoted.join(" ");
@@ -1118,6 +1197,33 @@ mod tests {
         let resolved = resolve_in_path("myprog", &path_var, ".EXE").unwrap();
 
         assert_eq!(resolved, tmp.path().join("myprog"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_npm_shim_stands_for_the_program_behind_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        for name in ["claude", "auggie", "real.exe", "node.exe"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        std::fs::write(
+            dir.join("claude.CMD"),
+            "@ECHO off\r\nCALL :find_dp0\r\n\"%dp0%\\real.exe\"   %*\r\n",
+        )
+        .unwrap();
+        // For a script: that needs node before it, so the shim has to run.
+        let script = "IF EXIST \"%dp0%\\node.exe\" (\r\n)\r\n\
+                      endLocal & \"%_prog%\"  \"%dp0%\\cli.js\" %*\r\n";
+        std::fs::write(dir.join("auggie.CMD"), script).unwrap();
+
+        let path_var = std::env::join_paths([dir]).unwrap();
+        let find = |name| resolve_in_path(name, &path_var, ".EXE;.CMD").unwrap();
+        // Not npm's shell script of that name.
+        assert_eq!(find("claude"), dir.join("claude.CMD"));
+        assert_eq!(npm_shim_target(&find("claude")), Some(dir.join("real.exe")));
+        assert_eq!(npm_shim_target(&find("auggie")), None);
+        assert_eq!(npm_shim_target(&find("real")), None);
     }
 
     #[cfg(windows)]

@@ -30,7 +30,6 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -38,7 +37,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::Notify;
 
 use crate::agent::McpConnectInfo;
@@ -391,7 +390,7 @@ enum Turn {
     Errored,
 }
 
-/// The command line the sweep's login shell runs; `gate` is the MCP config of
+/// The command line of the sweep; `gate` is the MCP config of
 /// this run ([`gate::write_config`]).
 fn sweep_command(config: &SweepConfig, gate: &Path) -> CoreResult<String> {
     let quote = crate::platform::quote_arg;
@@ -407,7 +406,7 @@ fn sweep_command(config: &SweepConfig, gate: &Path) -> CoreResult<String> {
         settings["permissions"]["deny"] = serde_json::json!([rule]);
     }
     Ok(format!(
-        "exec {} -p --input-format stream-json --output-format stream-json --verbose \
+        "{} -p --input-format stream-json --output-format stream-json --verbose \
          --model {SWEEP_MODEL} --setting-sources user --settings {} {} --tools ToolSearch \
          --disable-slash-commands --disallowedTools {} --append-system-prompt {}",
         quote(&config.command)?,
@@ -786,31 +785,9 @@ fn publish_sweeping(events: &EventBus, active: bool) {
 }
 
 fn spawn(config: &SweepConfig, gate: &Path) -> CoreResult<SweepSession> {
-    // The launch path of every CLI Podium runs: the login shell (so an
-    // nvm/homebrew `claude` resolves), `exec` so the child we hold is the
-    // CLI, `--cd` in WSL-backend mode, the launch gate, no console window.
-    let (shell, prefix) = match &config.cwd {
-        Some(cwd) => crate::platform::login_shell_in(crate::platform::wsl(), cwd)?,
-        None => crate::platform::login_shell(),
-    };
-    // The sweep's own empty directory, so it never starts in one that holds
+    // In the sweep's own empty directory, so it never starts in one that holds
     // anything (the app data dir has the MCP token files).
-    if let Some(cwd) = &config.cwd {
-        std::fs::create_dir_all(cwd)?;
-    }
-    let mut cmd = Command::new(shell);
-    cmd.args(prefix)
-        .arg(sweep_command(config, gate)?)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        // Child output is never logged.
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    if let Some(cwd) = &config.cwd {
-        cmd.current_dir(cwd);
-    }
-    crate::platform::hide_console_window(cmd.as_std_mut());
-    let mut child = crate::platform::spawn_gated(|| cmd.spawn())?;
+    let mut child = crate::router::spawn(config.cwd.as_deref(), &sweep_command(config, gate)?)?;
     let stdin = child.stdin.take().expect("stdin piped");
     let stdout = child.stdout.take().expect("stdout piped");
     Ok(SweepSession {
@@ -848,7 +825,7 @@ mod tests {
         };
         let gate = Path::new("/data/podium/mcp/sweep.json");
         let line = sweep_command(&config, gate).expect("command");
-        assert!(line.starts_with("exec /opt/fake/claude -p "), "{line}");
+        assert!(line.starts_with("/opt/fake/claude -p "), "{line}");
         assert!(line.contains("--model haiku "), "{line}");
         assert!(line.contains("--input-format stream-json"), "{line}");
         assert!(line.contains("--setting-sources user "), "{line}");

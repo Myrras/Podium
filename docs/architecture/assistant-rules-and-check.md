@@ -83,7 +83,7 @@ orchestrator. It runs the **external sweep**, every
 says less than `MIN_POLL_INTERVAL_MINUTES`, 5, whatever the file holds), checking the enabled
 sources for anything needing the user. It runs **on Haiku in a session of
 its own** (`sweep.rs`, `SweepManager`), one
-headless child per check, `exec claude -p --input-format stream-json
+headless child per check, `claude -p --input-format stream-json
 --output-format stream-json --verbose --model haiku` (`SWEEP_MODEL`)
 `--setting-sources user --settings … --mcp-config … --permission-prompt-tool
 mcp__podium_gate__may_call --permission-mode default --tools ToolSearch
@@ -91,8 +91,9 @@ mcp__podium_gate__may_call --permission-mode default --tools ToolSearch
 mcp__podium__<tool>…`
 plus its own short read-only identity (`--append-system-prompt`; the whole
 answer goes in the final message, since only the turn's closing `result` text is
-read), spawned through the login shell ( `--cd` in WSL mode,
-`spawn_gated`, `hide_console_window`, stderr dropped). It runs in an empty directory of its own,
+read), started like the router and the outbox by `router::spawn`
+(`platform::cli_command`: the login shell with `exec`, `--cd` in WSL mode; on
+native Windows the CLI itself, without `cmd.exe`). It runs in an empty directory of its own,
 `{app_data_dir}/sweep-workspace` (created when missing; `set_launch` derives
 it from the assistant's cwd, the app data dir).
 The sweep runs in its own cwd (`sweep-workspace` under the app data dir), so

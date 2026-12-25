@@ -50,6 +50,7 @@ when it merges.
 - A dialog takes the keyboard focus when it opens, and closing it gives the focus back to where it was.
 - A comment being typed or edited on a to-do is kept when you close the to-do or switch to another.
 - Agents no longer see each other's prompts over MCP.
+- Windows: agents start with a Claude Code that was installed with npm.
 
 ### Removed
 
