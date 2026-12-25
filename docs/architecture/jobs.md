@@ -364,6 +364,7 @@ in `JobWatchConfig`.
 | `answers` | which question a late answer belongs to, for the wording |
 | `owes` | whether the agent still has to finish with a result or a question, and whether it was told so |
 | `go_on` | it was cut off in its work |
+| `stopped` | the user stopped it, took it off the list or typed `/exit`, at work or with a question open (`JobStore::user_stopped`, only from `user_stop_process`, `user_remove_process` and the watch). A stop of Podium's own (after a result, a restart, allowing changes, tidying up, closing a project, quitting) or of another agent does not count |
 | `asked` | what a question of Podium's own was about. `Resume`, `Prompt` and `Silent` are the ones here; the button of a `Resume` is for Podium and never reaches the agent |
 
 **Bringing it back** (`resume_job_agent`, also behind `job_send` and

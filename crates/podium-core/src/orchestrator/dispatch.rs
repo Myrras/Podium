@@ -597,7 +597,7 @@ impl Orchestrator {
             .and_then(|()| self.job_set_agent(id, agent));
         if linked.is_err() {
             // Nobody would know it, and trying again would start a second.
-            let _ = self.user_stop_process(process).await;
+            let _ = self.stop_process(process).await;
         }
         if let Some(path) = made {
             self.note_worktree(process, path);

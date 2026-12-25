@@ -1452,14 +1452,22 @@ impl JobStore {
         });
     }
 
-    /// The agent stopped because it was asked to.
+    /// The agent stopped because it was asked to, by the user or by Podium.
     pub fn agent_stopped(&self, id: JobId) {
         self.amend(|job| {
             if job.summary.id == id {
                 stopped(job);
-                // Also while it waited for the user. Not with a result: that
-                // is tidying up, which Podium does as well.
-                job.dispatch.stopped |= job.summary.state == JobState::NeedsYou;
+            }
+        });
+    }
+
+    /// The user stops the agent in `process`, or takes it away. Not when Podium
+    /// does that itself, and not with a result there: that is tidying up.
+    pub fn user_stopped(&self, process: ProcessId) {
+        self.amend(|job| {
+            if job.summary.agent.as_ref().and_then(|a| a.process_id) == Some(process) {
+                job.dispatch.stopped |=
+                    matches!(job.summary.state, JobState::Working | JobState::NeedsYou);
             }
         });
     }
@@ -1760,7 +1768,6 @@ fn stopped(job: &mut Job) {
         job.summary.status_line = STOPPED.to_string();
         job.dispatch.owes = Owes::Nothing;
         job.dispatch.go_on = false;
-        job.dispatch.stopped = true;
     }
 }
 
@@ -2747,12 +2754,16 @@ mod tests {
                 .create("the request", None, colleague("Alice"), vec![])
                 .unwrap();
             store.edit(id, |job| job.dispatch.held.clear()).unwrap();
-            store.set_agent(id, agent(Some(ProcessId::new()))).unwrap();
+            let process = ProcessId::new();
+            store.set_agent(id, agent(Some(process))).unwrap();
             if waits {
                 store.ask(id, "Which?", &[], None, QuestionTo::You).unwrap();
             }
             let reply = |runs| store.colleague_reply(id, "Go", vec![], true, runs, false);
+            // Podium does so too, and that says nothing.
             store.agent_stopped(id);
+            assert!(reply(false).unwrap().is_some());
+            store.user_stopped(process);
             assert!(reply(false).unwrap().is_none());
             let job = store.get(id).unwrap();
             assert_eq!(job.dispatch.held.len(), 1);

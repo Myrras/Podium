@@ -552,7 +552,11 @@ impl Watch {
                 } => {
                     if self.exits.insert(job.id, at) != Some(at) {
                         let left = look.typed.is_some_and(|t| t.elapsed() < LEFT_BY_USER);
-                        let on_request = stopped || (code == Some(0) && left);
+                        let left = !stopped && code == Some(0) && left;
+                        if left {
+                            orch.jobs.user_stopped(process);
+                        }
+                        let on_request = stopped || left;
                         self.on_exit(orch, &job, &notes, on_request);
                         // An office agent goes after its result, also when a
                         // message for it was still waiting.
@@ -987,6 +991,44 @@ mod tests {
         assert!(screen.find("PEARS") < screen.find("Go on"), "{screen}");
         assert!(!screen.contains("APPLES"), "{screen}");
         assert_eq!(rig.cli.prompts.lock().unwrap().len(), 1);
+        rig.orch.shutdown().await;
+    }
+
+    #[tokio::test]
+    #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
+    async fn only_a_stop_of_the_user_s_own_keeps_a_colleague_away() {
+        let rig = Rig::new().await;
+        let (id, process) = rig.working().await;
+        let trusted = async |text: &str| {
+            let said = rig.orch.job_colleague_reply(id, text, vec![], true);
+            said.await.unwrap();
+            rig.job(id).summary.question
+        };
+        // Podium's own, with the watch looking on.
+        rig.orch.restart_process(process).await.unwrap();
+        rig.running(id).await;
+        assert!(!rig.job(id).dispatch.stopped, "restarted");
+        rig.stop(id, process).await;
+        assert!(!rig.job(id).dispatch.stopped, "stopped by an agent");
+        assert_eq!(trusted("And APPLES").await, None);
+        rig.running(id).await;
+        rig.orch.close_project(rig.project).await.unwrap();
+        assert!(!rig.job(id).dispatch.stopped, "closed");
+        assert_eq!(trusted("And PEARS").await, None);
+
+        let (process, _) = rig.running(id).await;
+        rig.orch.user_stop_process(process).await.unwrap();
+        assert!(rig.job(id).dispatch.stopped);
+        rig.orch.wait_until_stopped(process).await.unwrap();
+        let question = trusted("And PLUMS").await.unwrap();
+        assert!(question.text.starts_with("You stopped the agent"));
+        rig.orch.shutdown().await;
+
+        // Taking it off the list is a stop as well.
+        let rig = Rig::new().await;
+        let (id, process) = rig.working().await;
+        rig.orch.user_remove_process(process).await.unwrap();
+        assert!(rig.job(id).dispatch.stopped);
         rig.orch.shutdown().await;
     }
 

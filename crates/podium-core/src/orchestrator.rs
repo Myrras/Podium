@@ -741,13 +741,25 @@ impl Orchestrator {
     }
 
     /// The user's own stop of any process — the terminal pane, `process_stop`.
-    /// A helper goes through [`Self::stop_subagent`].
+    /// A helper goes through [`Self::stop_subagent`]. Nothing else may come
+    /// here: a job keeps that the user stopped its agent.
     pub async fn user_stop_process(&self, id: ProcessId) -> CoreResult<()> {
         if self.is_subagent(id) {
-            self.stop_subagent(id).await
+            self.stop_subagent(id).await?;
         } else {
-            self.stop_process(id).await
+            self.stop_process(id).await?;
         }
+        self.jobs.user_stopped(id);
+        Ok(())
+    }
+
+    /// The user takes a process off the list, which stops it. See
+    /// [`Self::user_stop_process`].
+    pub async fn user_remove_process(&self, id: ProcessId) -> CoreResult<()> {
+        if !self.is_subagent(id) {
+            self.jobs.user_stopped(id);
+        }
+        self.remove_process(id).await
     }
 
     /// A sub-agent handed in its result: it is `done`, its slot goes to the
