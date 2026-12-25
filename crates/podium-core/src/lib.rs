@@ -17,6 +17,7 @@ pub mod error;
 pub mod events;
 mod gate;
 pub mod ids;
+pub mod inventory;
 pub mod issues;
 pub mod jobs;
 pub mod justfile;

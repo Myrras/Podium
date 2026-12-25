@@ -194,7 +194,13 @@ pub(crate) fn spawn(cwd: Option<&Path>, line: &str) -> CoreResult<tokio::process
     if let Some(cwd) = cwd {
         std::fs::create_dir_all(cwd)?;
     }
-    let mut cmd = Command::from(crate::platform::cli_command(cwd, line)?);
+    let mut cmd = prepare(cwd, crate::platform::cli_command(cwd, line)?);
+    Ok(crate::platform::spawn_gated(|| cmd.spawn())?)
+}
+
+/// `cli`, a [`crate::platform::cli_command`], set up as [`spawn`] starts it.
+pub(crate) fn prepare(cwd: Option<&Path>, cli: std::process::Command) -> Command {
+    let mut cmd = Command::from(cli);
     for key in PARENT_SESSION_ENV {
         cmd.env_remove(key);
     }
@@ -206,7 +212,7 @@ pub(crate) fn spawn(cwd: Option<&Path>, line: &str) -> CoreResult<tokio::process
     if let Some(cwd) = cwd {
         cmd.current_dir(cwd);
     }
-    Ok(crate::platform::spawn_gated(|| cmd.spawn())?)
+    cmd
 }
 
 /// One run of the CLI: `message` in, its closing text out.

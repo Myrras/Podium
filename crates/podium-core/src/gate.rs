@@ -247,14 +247,23 @@ const ELSEWHERE: [&str; 11] = [
     "meetings",
 ];
 
+/// Whether one of these `words` is one of `of`.
+pub(crate) fn any(words: &[String], of: &[&str]) -> bool {
+    words.iter().any(|word| of.contains(&word.as_str()))
+}
+
+/// Whether the [`words`] of a tool's name say that it reads and nothing else.
+pub(crate) fn name_reads(name: &[String]) -> bool {
+    any(name, &READS) && !any(name, &ACTS)
+}
+
 /// The source (`Slack` or `Teams`) this tool reads, by its full name
 /// `mcp__<server>__<tool>`. `None` when it is of another server, does anything
 /// else, or does not say what it does.
 pub(crate) fn reads(tool: &str) -> Option<&'static str> {
     let (server, name) = tool.strip_prefix("mcp__")?.rsplit_once("__")?;
     let (server, name) = (words(server), words(name));
-    let any = |words: &[String], of: &[&str]| words.iter().any(|w| of.contains(&w.as_str()));
-    if !any(&name, &READS) || any(&name, &ACTS) || any(&server, &ACTS) || any(&name, &ELSEWHERE) {
+    if !name_reads(&name) || any(&server, &ACTS) || any(&name, &ELSEWHERE) {
         return None;
     }
     // The name the user gave it, or the connector's: "Microsoft 365", "ms-teams".
@@ -275,7 +284,7 @@ pub(crate) fn uri_allowed(input: &Value) -> bool {
 }
 
 /// Lower-case, split where anything but a letter or digit is, and in camelCase.
-fn words(name: &str) -> Vec<String> {
+pub(crate) fn words(name: &str) -> Vec<String> {
     let name: Vec<char> = name.chars().collect();
     let mut words = vec![String::new()];
     for (at, c) in name.iter().enumerate() {
