@@ -79,6 +79,10 @@ uuid_newtype!(
     /// Identifies one message to a colleague, so a click cannot send a later one.
     OutgoingId
 );
+uuid_newtype!(
+    /// Identifies a routine.
+    RoutineId
+);
 
 #[cfg(test)]
 mod tests {
