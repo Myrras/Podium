@@ -451,6 +451,9 @@ pub(crate) struct DispatchNotes {
     /// Until they write in the thread or start it again themselves, they look
     /// at an answer before it goes out, and no colleague brings the agent back.
     pub stopped: bool,
+    /// The colleague was told that this waits for the user, or nearly: once per
+    /// job, also when that message is gone since.
+    pub said_it_waits: bool,
 }
 
 /// The git worktree the agent works in. It has to outlive the agent's process:
@@ -1644,19 +1647,19 @@ impl JobStore {
         })
     }
 
-    /// The colleagues' jobs with a question for the user since `then` or
-    /// earlier, about which the colleague was not told yet.
-    pub fn waiting_for_user(&self, then: DateTime<Utc>) -> Vec<JobId> {
+    /// The colleagues' jobs with a question for the user that was asked after
+    /// `then`, about which the colleague was not told yet.
+    pub fn waiting_for_user(&self, then: DateTime<Utc>) -> Vec<(QuestionId, Job)> {
         let inner = self.inner.lock().expect(LOCK_POISONED);
-        let waits = |job: &&Job| {
-            let job = &job.summary;
-            let question = job.question.as_ref();
-            job.origin != JobOrigin::You
-                && question.is_some_and(|q| q.to == QuestionTo::You && q.at <= then)
-                && job.outgoing.iter().all(|o| o.kind != OutgoingKind::Waits)
+        let waits = |job: &Job| {
+            let question = job.summary.question.as_ref()?;
+            let waits = job.summary.origin != JobOrigin::You
+                && question.to == QuestionTo::You
+                && question.at > then
+                && !job.dispatch.said_it_waits;
+            waits.then(|| (question.id, job.clone()))
         };
-        let waiting = inner.jobs.iter().filter(waits);
-        waiting.map(|job| job.summary.id).collect()
+        inner.jobs.iter().filter_map(waits).collect()
     }
 
     /// Change what Podium keeps about its agents: no news about a job, so no

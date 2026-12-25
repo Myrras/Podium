@@ -662,7 +662,7 @@ source, kind of conversation and both ids below a draft and a request.
 | `onIt` | an agent started; once per thread in 24 hours | trusted, here | nothing |
 | `question` | `job_ask` to `colleague` | trusted, here, one-to-one, at most 500 characters | a draft |
 | `answer` | `reply` of `job_done` | `may_answer`, one-to-one | a draft |
-| `waits` | a question has waited 15 minutes for the user; once per job | trusted, here | nothing |
+| `waits` | a question has waited 15 minutes for the user; once per job (`said_it_waits`) | trusted, here | nothing |
 
 "Here" is the conversation the trust was given in. One-to-one (`trust::Room`) is
 `D…` in Slack and `…@unq.gbl.spaces` in Teams: an agent wrote the text after
@@ -673,6 +673,16 @@ since. `trust::way` decides, when it
 is made and again when the post is let through. Nothing goes by itself while the
 assistant is off, or after 10 in the last hour over all jobs. A draft waits for
 the user, also when it could go by itself later.
+
+**No news that is old.** The 15 minutes of `waits` count while the trust is there
+and the assistant is on, without a break and in this run of Podium
+(`Outbox.waiting`). So trusting someone, switching the assistant on or a restart
+sends nothing about what was open already, only about what still is 15 minutes on.
+An hour after the question it is not said at all. `way` looks at that once more
+right before the post, and that the question is still open: a laptop can sleep in
+between. An "On it" that is an hour late is dropped too; it is only made at the
+moment an agent starts, and a draft is only looked at when it is handed in, so
+neither catches up.
 
 **Settings.** `assistant.onItText` in `agents.json` (0600; Settings → Assistant →
 Colleagues; empty = no "On it") and each colleague's `autoAnswer`.

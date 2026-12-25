@@ -356,7 +356,8 @@ place.
   out in your name through your own Slack or Teams server, in the same thread,
   and ends with "Written by my AI assistant". To someone you trust, "On it" (your
   own words, in Settings) and short questions go out by themselves, and answers
-  too with their switch on. An agent's own words only do so in a direct message,
+  too with their switch on. They also hear it, once per job, when something has
+  waited 15 minutes for your decision. An agent's own words only do so in a direct message,
   the one where you started to trust them; in a channel or a group you press
   Send. Podium checks every message before Claude may post it: the right place
   and exactly this text, or nothing. When it is not sure that one went out, it
