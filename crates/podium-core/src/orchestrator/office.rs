@@ -553,7 +553,13 @@ pub(super) mod tests {
         // Reads and its own job, nothing else, by the server's own say.
         assert_eq!(
             tools(&argv).await,
-            sorted(&["job_ask", "job_done", "job_update"])
+            sorted(&[
+                "job_ask",
+                "job_done",
+                "job_update",
+                "routine_options",
+                "routine_draft"
+            ])
         );
         for tool in ["add_todo", "spawn_agent", "stop_process", "rename_session"] {
             let refused = call(&argv, tool, json!({})).await.unwrap_err();
@@ -597,7 +603,7 @@ pub(super) mod tests {
         })
         .await;
         let listed = tools(&next_argv).await;
-        assert_eq!(listed.len(), 33, "{listed:?}");
+        assert_eq!(listed.len(), 35, "{listed:?}");
         assert!(listed.iter().any(|t| t == "job_done"));
 
         // Two at once bring back one agent, which waits for the slot.
@@ -641,7 +647,13 @@ pub(super) mod tests {
         assert_eq!((info.name, info.color), (agent.name, agent.color));
         assert_eq!(
             tools(&back_argv).await,
-            sorted(&["job_ask", "job_done", "job_update"])
+            sorted(&[
+                "job_ask",
+                "job_done",
+                "job_update",
+                "routine_options",
+                "routine_draft"
+            ])
         );
         // Still there: no second one.
         assert_eq!(rig.resume(id).await.unwrap(), back);

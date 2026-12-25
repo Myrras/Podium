@@ -3,6 +3,8 @@
 //! agent keeps what it was started with and sits there.
 #![cfg(unix)] // Such an agent does not start on Windows yet.
 
+#[path = "routines/drafts.rs"]
+mod drafts;
 #[path = "common/exe.rs"]
 mod exe;
 
@@ -73,7 +75,7 @@ case $1 in
   while read -r line; do
     id=${line#*'"request_id":"'}; id=${id%%'"'*}
     case $line in
-      *initialize*) body="{\"claude_code_version\":\"$(cat version)\",\"commands\":[]}" ;;
+      *initialize*) body="{\"claude_code_version\":\"$(cat version)\",\"commands\":$(cat skills)}" ;;
       *) body=$(cat servers) ;;
     esac
     printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":%s}}\n' "$id" "$body"
@@ -120,6 +122,7 @@ impl Rig {
         }
         exe::write_exe(&dir.path().join("claude"), SCRIPT);
         std::fs::write(dir.path().join("version"), "2.1.358").unwrap();
+        std::fs::write(dir.path().join("skills"), "[]").unwrap();
         servers(dir.path(), "connected");
         let cli = Arc::new(FakeCli(AtomicBool::new(true)));
         let now = Arc::new(Mutex::new("2026-06-10T12:00:00Z".parse().unwrap()));
@@ -273,46 +276,21 @@ impl Rig {
 
     /// The agent calls a tool of Podium's, as its CLI would.
     async fn call(&self, process: ProcessId, tool: &str, args: Value) -> Result<String, String> {
+        let server = self.its_server(process);
+        ask(
+            &server,
+            "tools/call",
+            json!({ "name": tool, "arguments": args }),
+        )
+        .await
+    }
+
+    /// Podium's server, as this agent has it in its MCP config.
+    fn its_server(&self, process: ProcessId) -> Value {
         let argv = self.argv(process);
         let config = std::fs::read_to_string(after(&argv, "--mcp-config")).unwrap();
         let config: Value = serde_json::from_str(&config).unwrap();
-        let server = &config["mcpServers"]["podium"];
-        let http = reqwest::Client::new();
-        let mut session = None::<String>;
-        let mut answer = String::new();
-        for body in [
-            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-                "protocolVersion": "2025-06-18", "capabilities": {},
-                "clientInfo": { "name": "podium-test", "version": "0.0.0" },
-            } }),
-            json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
-            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                "params": { "name": tool, "arguments": args } }),
-        ] {
-            let mut post = http
-                .post(server["url"].as_str().unwrap())
-                .header("content-type", "application/json")
-                .header("accept", "application/json, text/event-stream")
-                .body(body.to_string());
-            for (name, value) in server["headers"].as_object().unwrap() {
-                post = post.header(name, value.as_str().unwrap());
-            }
-            if let Some(session) = &session {
-                post = post.header("mcp-session-id", session);
-            }
-            let response = post.send().await.unwrap();
-            if let Some(id) = response.headers().get("mcp-session-id") {
-                session = Some(id.to_str().unwrap().to_string());
-            }
-            answer = response.text().await.unwrap();
-        }
-        let mut data = answer.lines().filter_map(|l| l.strip_prefix("data:"));
-        let answer = data.next_back().unwrap_or(&answer);
-        let answer: Value = serde_json::from_str(answer.trim()).unwrap();
-        match answer["result"]["isError"].as_bool() == Some(true) || !answer["error"].is_null() {
-            true => Err(answer.to_string()),
-            false => Ok(answer["result"].to_string()),
-        }
+        config["mcpServers"]["podium"].clone()
     }
 
     async fn done(&self, process: ProcessId, result: &str) {
@@ -394,6 +372,45 @@ async fn open(
         now: Arc::new(move || *now.lock().unwrap()),
     });
     (orch, server.unwrap(), events)
+}
+
+/// One request to `server`, with what that says about how to reach it.
+async fn ask(server: &Value, method: &str, params: Value) -> Result<String, String> {
+    let http = reqwest::Client::new();
+    let mut session = None::<String>;
+    let mut answer = String::new();
+    for body in [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": { "name": "podium-test", "version": "0.0.0" },
+        } }),
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": method, "params": params }),
+    ] {
+        let mut post = http
+            .post(server["url"].as_str().unwrap())
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .body(body.to_string());
+        for (name, value) in server["headers"].as_object().unwrap() {
+            post = post.header(name, value.as_str().unwrap());
+        }
+        if let Some(session) = &session {
+            post = post.header("mcp-session-id", session);
+        }
+        let response = post.send().await.unwrap();
+        if let Some(id) = response.headers().get("mcp-session-id") {
+            session = Some(id.to_str().unwrap().to_string());
+        }
+        answer = response.text().await.unwrap();
+    }
+    let mut data = answer.lines().filter_map(|l| l.strip_prefix("data:"));
+    let answer = data.next_back().unwrap_or(&answer);
+    let answer: Value = serde_json::from_str(answer.trim()).unwrap();
+    match answer["result"]["isError"].as_bool() == Some(true) || !answer["error"].is_null() {
+        true => Err(answer.to_string()),
+        false => Ok(answer["result"].to_string()),
+    }
 }
 
 /// The servers the CLI has from now on, with `notes` in this state.

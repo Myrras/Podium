@@ -551,6 +551,7 @@ mod tests {
                 suggest_worktree: false,
                 subagent: None,
                 on_job: true,
+                may_draft: false,
                 only_reads: false,
                 grant: Some(grant),
                 job_files: &[],

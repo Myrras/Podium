@@ -60,6 +60,7 @@ pub(crate) use overlap::COLLEAGUES_JOB;
 pub use delivery::Delivery;
 pub use lifecycle::JobWatchConfig;
 pub use office::OnJob;
+pub(crate) use routines::Proposal;
 pub use routines::RoutineConfig;
 
 /// Capacity (in chunks) of each process's raw-output broadcast channel.
@@ -2621,6 +2622,7 @@ impl Orchestrator {
                 suggest_worktree: global.suggest_worktree && suggest_worktree && !worktree,
                 subagent,
                 on_job: job.is_some(),
+                may_draft: job_now.as_ref().is_some_and(|job| job.may_draft()),
                 only_reads,
                 grant,
                 job_files,

@@ -74,8 +74,8 @@ pub use process::supervisor::SupervisorConfig;
 pub use process::{ProcessInfo, ProcessKind, ProcessSpec, ProcessStatus, RestartPolicy};
 pub use project::ProjectSections;
 pub use routines::{
-    JobRoutine, Routine, RoutineFields, RoutineModel, RoutineOutcome, RoutinePlace, RoutineRun,
-    RoutineSchedule, RoutineTools, Weekday,
+    DraftAction, JobRoutine, Routine, RoutineDraft, RoutineFields, RoutineModel, RoutineOutcome,
+    RoutinePlace, RoutineRun, RoutineSchedule, RoutineTools, Weekday,
 };
 pub use rules::{Rule, RuleStore, Rules};
 pub use scratchpad::ScratchpadInfo;

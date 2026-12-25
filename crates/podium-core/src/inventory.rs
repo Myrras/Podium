@@ -76,7 +76,7 @@ pub enum ServerStatus {
     Disabled,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InventoryTool {
     /// Exactly as the CLI calls it: `mcp__claude_ai_Slack__slack_read_thread`.

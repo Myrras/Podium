@@ -91,6 +91,9 @@ pub enum SubagentKind {
     Lookup,
     /// Shell, files and git, for work that belongs to no single project.
     Full,
+    /// Proposes a routine to the user. It has the rights of a lookup, and a
+    /// better model: it picks what an agent will be allowed.
+    Routine,
 }
 
 impl SubagentKind {
@@ -99,6 +102,7 @@ impl SubagentKind {
         match self {
             Self::Lookup => "lookup",
             Self::Full => "full",
+            Self::Routine => "routine",
         }
     }
 
@@ -108,8 +112,14 @@ impl SubagentKind {
     pub fn default_model(self) -> &'static str {
         match self {
             Self::Lookup => "haiku",
-            Self::Full => "sonnet",
+            Self::Full | Self::Routine => "sonnet",
         }
+    }
+
+    /// Whether it only reads and looks things up: no shell, no file edits, and
+    /// the lookup route of Podium's server.
+    pub fn looks_up(self) -> bool {
+        self != Self::Full
     }
 
     /// The built-in CLI tools a sub-agent of this kind gets (`--tools`):
@@ -120,7 +130,7 @@ impl SubagentKind {
     /// them (Claude Code 2.1.311: a full one's first request 19k → 10k).
     pub fn cli_tools(self) -> &'static str {
         match self {
-            Self::Lookup => "Read,Grep,Glob,WebFetch,WebSearch,ToolSearch",
+            Self::Lookup | Self::Routine => "Read,Grep,Glob,WebFetch,WebSearch,ToolSearch",
             Self::Full => "Bash,Read,Edit,Write,Grep,Glob,WebFetch,WebSearch,ToolSearch",
         }
     }
@@ -548,7 +558,7 @@ pub fn launch_args(
         .map(String::from),
     );
     match kind {
-        SubagentKind::Lookup => extra.extend([
+        SubagentKind::Lookup | SubagentKind::Routine => extra.extend([
             "--permission-mode".to_string(),
             "bypassPermissions".to_string(),
             "--disallowedTools".to_string(),
@@ -675,10 +685,12 @@ pub fn scrub_workspace(root: &std::path::Path) -> Vec<&'static str> {
 }
 
 /// The Podium tools a sub-agent may call without a permission prompt — and
-/// the only ones a lookup may call at all: the read-only ones and the job
-/// tools, to hand in its result and ask.
+/// the only ones a lookup may call at all: the read-only ones, the job tools, to
+/// hand in its result and ask, and the ones to propose a routine with, which
+/// only put a card on its own job.
 pub(crate) fn unprompted_podium_tools() -> Vec<&'static str> {
-    [READ_ONLY_TOOLS, &crate::mcp::JOB_TOOLS].concat()
+    use crate::mcp::{JOB_TOOLS, ROUTINE_TOOLS};
+    [READ_ONLY_TOOLS, &JOB_TOOLS, &ROUTINE_TOOLS].concat()
 }
 
 /// Everything a lookup sub-agent is refused, as `--disallowedTools` entries:
@@ -1013,11 +1025,20 @@ mod tests {
     #[test]
     fn a_lookup_is_denied_every_podium_tool_that_changes_something() {
         let args = launch_args(SubagentKind::Lookup, &[], &[]);
+        let routine = launch_args(SubagentKind::Routine, &[], &[]);
+        let but_the_model = |args: &[String]| args[2..].to_vec();
+        assert_eq!(but_the_model(&routine), but_the_model(&args));
         assert_eq!(after(&args, "--setting-sources"), Some("user"));
         assert_eq!(after(&args, "--permission-mode"), Some("bypassPermissions"));
         let denied = after(&args, "--disallowedTools").expect("denied tools");
         let denied: Vec<&str> = denied.split(',').collect();
-        let own = ["job_update", "job_ask", "job_done"];
+        let own = [
+            "job_update",
+            "job_ask",
+            "job_done",
+            "routine_options",
+            "routine_draft",
+        ];
         for tool in [
             "Bash",
             "Edit",
@@ -1095,6 +1116,7 @@ mod tests {
         for (kind, model) in [
             (SubagentKind::Lookup, "haiku"),
             (SubagentKind::Full, "sonnet"),
+            (SubagentKind::Routine, "sonnet"),
         ] {
             let args = launch_args(kind, &strings(&["--effort", "low"]), &[]);
             assert_eq!(after(&args, "--model"), Some(model), "{kind:?}");
@@ -1223,6 +1245,10 @@ mod tests {
             "lookup"
         );
         assert_eq!(serde_json::to_value(SubagentKind::Full).unwrap(), "full");
+        assert_eq!(
+            serde_json::to_value(SubagentKind::Routine).unwrap(),
+            "routine"
+        );
         for (phase, wire) in [
             (SubagentPhase::Queued, "queued"),
             (SubagentPhase::Running, "running"),

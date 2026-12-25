@@ -70,7 +70,12 @@ another one could have such a thing too. When it only names what any project has
 best. Never pick a project just because it is the only one, and never the nearest one for a \
 product that is not listed. `candidates`: only when unsure, at most 4 names \
 from `projects` that could be meant, most likely first. `kind`: \"lookup\" when it only asks for \
-information, else \"full\". `title`: what has to be done, at most 60 characters, in the language of \
+information, \"routine\" when it asks to set up, change, pause, switch on, stop or remove \
+something that an agent of this program itself does by itself, on a schedule or whenever the user \
+starts it: a loop, a standing agent, a routine, a cron, \"every morning ...\", \"keep an eye on \
+...\", else \"full\". Work on code that has something to do with a schedule, such as a cron job, a \
+queue or a loop in a project's own software, is \"full\" as any work on code. A question about the \
+routines there are, which run or what they did, is \"lookup\" and project \"office\". `title`: what has to be done, at most 60 characters, in the language of \
 the request. `rules`: the numbers of the `memory` lines that apply to this request.";
 
 /// How the router runs. The dispatcher fills it from the assistant's setup.
@@ -294,6 +299,7 @@ fn parse(answer: &str, request: &Request) -> Routed {
         choice,
         kind: match answer["kind"].as_str() {
             Some("lookup") => SubagentKind::Lookup,
+            Some("routine") => SubagentKind::Routine,
             _ => SubagentKind::Full,
         },
         title: answer["title"]
@@ -355,6 +361,10 @@ mod tests {
         );
         let office = parse(r#"{"project":"office","kind":"full"}"#, &request);
         assert_eq!(office.choice, Choice::Office);
+        assert_eq!(
+            parse(r#"{"project":"unsure","kind":"routine"}"#, &request).kind,
+            SubagentKind::Routine
+        );
         // At most four, no doubles, only known ones, in their order.
         assert_eq!(
             parse(

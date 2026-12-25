@@ -25,8 +25,8 @@ use uuid::Uuid;
 
 use crate::error::{CoreError, CoreResult};
 use crate::events::{EventBus, PodiumEvent};
-use crate::ids::{JobId, OutgoingId, ProcessId, ProjectId, QuestionId};
-use crate::routines::{JobRoutine, Run};
+use crate::ids::{JobId, OutgoingId, ProcessId, ProjectId, QuestionId, RoutineId};
+use crate::routines::{JobRoutine, RoutineDraft, Run};
 use crate::subagent::SubagentKind;
 use crate::tool_grant::ToolGrant;
 use crate::trust::{self, Colleague};
@@ -348,6 +348,9 @@ pub struct ThreadEntry {
     /// Podium's, with a colleague's words in it: shown as plain text.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quotes: bool,
+    /// Podium's, about what the user had done with this routine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine: Option<JobRoutine>,
 }
 
 impl ThreadEntry {
@@ -393,6 +396,10 @@ pub struct JobSummary {
     /// The routine this is a run of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routine: Option<JobRoutine>,
+    /// What its agent proposes to do with a routine. While it is there the job
+    /// needs the user, and has no question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine_draft: Option<RoutineDraft>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -481,6 +488,15 @@ impl Job {
     pub(crate) fn grant(&self) -> Option<&ToolGrant> {
         let grant = self.dispatch.grant.as_ref();
         grant.filter(|_| !self.summary.only_reads())
+    }
+
+    /// Whether its agent may propose a routine: on a job that the user asked
+    /// for in their own words, with an ordinary agent. A colleague's stays
+    /// theirs when the user allowed changes, and what runs with chosen tools
+    /// may not ask for others.
+    pub(crate) fn may_draft(&self) -> bool {
+        let notes = &self.dispatch;
+        self.summary.origin == JobOrigin::You && notes.grant.is_none() && notes.run.is_none()
     }
 }
 
@@ -878,6 +894,7 @@ impl JobStore {
                 asker_id: Some(notes.intake.asker.clone()).filter(|id| !id.is_empty()),
                 outgoing: Vec::new(),
                 routine: notes.run.as_ref().map(|run| run.routine.clone()),
+                routine_draft: None,
                 created_at: entry.at,
                 updated_at: entry.at,
             },
@@ -1423,6 +1440,47 @@ impl JobStore {
         Ok((question_id, updated))
     }
 
+    /// The agent proposes something with a routine, in the place of its open
+    /// question and of what it proposed before.
+    pub fn propose(&self, id: JobId, draft: RoutineDraft) -> CoreResult<Updated> {
+        self.update(id, |job| {
+            if !job.may_draft() {
+                return Err(CoreError::InvalidInput(
+                    "on this job no routine can be proposed".to_string(),
+                ));
+            }
+            transition(job, JobState::NeedsYou)?;
+            job.summary.question = None;
+            job.dispatch.asked = None;
+            job.dispatch.owes = Owes::Nothing;
+            job.dispatch.go_on = false;
+            job.summary.routine_draft = Some(draft);
+            Ok(None)
+        })
+    }
+
+    /// The user decided about this very draft: the job is finished, with
+    /// `line` and a link to the routine `about`, if there is one. `store` writes
+    /// down what they had done, and nothing changes here when it fails.
+    pub fn decide_draft(
+        &self,
+        id: JobId,
+        draft: RoutineId,
+        line: &str,
+        about: Option<JobRoutine>,
+        store: impl FnOnce() -> CoreResult<()>,
+    ) -> CoreResult<()> {
+        let mut entry = new_entry(ThreadFrom::Podium, line)?;
+        entry.routine = about;
+        self.update(id, |job| {
+            open_draft(&job.summary, draft)?;
+            store()?;
+            close(job)?;
+            Ok(Some(entry))
+        })
+        .map(|_| ())
+    }
+
     /// Have the job say that its agent waits in its terminal ([`Asked::Prompt`]
     /// or [`Asked::Silent`]). Never in the place of another question, and
     /// `Silent` only when the agent still stands nudged.
@@ -1440,7 +1498,8 @@ impl JobStore {
         self.update(id, |job| {
             let state = job.summary.state;
             let nudged = state == JobState::Working && job.dispatch.owes == Owes::Nudged;
-            if job.summary.question.is_some() || (silent && !nudged) {
+            let waits = job.summary.question.is_some() || job.summary.routine_draft.is_some();
+            if waits || (silent && !nudged) {
                 return Ok(None);
             }
             transition(job, JobState::NeedsYou)?;
@@ -1750,10 +1809,14 @@ impl JobStore {
                 out.retain(|o| o.kind != OutgoingKind::Answer || o.is_out());
                 out.push(Outgoing::new(OutgoingKind::Answer, text));
             }
-            transition(job, JobState::Ready)?;
-            job.summary.question = None;
             job.dispatch.owes = Owes::Nothing;
             job.dispatch.go_on = false;
+            // That still waits for the user, result or not.
+            if job.summary.routine_draft.is_some() {
+                return Ok([Some(entry), None].into_iter().flatten());
+            }
+            transition(job, JobState::Ready)?;
+            job.summary.question = None;
             // It carried on while a colleague's text waited for the user.
             let waits = job.summary.agent.is_some() && !job.dispatch.held.is_empty();
             let question = waits.then(|| ask_about_held(job, about)).transpose()?;
@@ -1926,6 +1989,8 @@ impl JobStore {
 /// and nothing goes back to `starting`; an agent that carries on after its
 /// result may ask or finish again. Keeps two things true: a question for the
 /// user is open only in `needsYou`, and a new question or result is unseen.
+/// A routine that was proposed is off the table with any change: an agent that
+/// goes on proposes it again.
 ///
 /// What a question was about goes with it, or it would count for what comes
 /// after. Not without an agent: the dispatcher still has to read the answer.
@@ -1948,6 +2013,7 @@ fn transition(job: &mut Job, to: JobState) -> CoreResult<()> {
             job.dispatch.asked = None;
         }
     }
+    job.summary.routine_draft = None;
     match to {
         NeedsYou | Ready => job.summary.seen = false,
         Done => job.summary.seen = true,
@@ -1955,6 +2021,13 @@ fn transition(job: &mut Job, to: JobState) -> CoreResult<()> {
     }
     job.summary.state = to;
     Ok(())
+}
+
+/// The draft on the job that the user pressed a button of. An old card, or the
+/// second click of two, finds another one or none.
+pub(crate) fn open_draft(job: &JobSummary, draft: RoutineId) -> CoreResult<&RoutineDraft> {
+    let open = job.routine_draft.as_ref().filter(|open| open.id == draft);
+    open.ok_or_else(|| CoreError::InvalidInput("this proposal is no longer open".to_string()))
 }
 
 /// Something Podium types into an agent's terminal for its job.
@@ -2485,6 +2558,7 @@ fn new_entry(from: ThreadFrom, text: &str) -> CoreResult<ThreadEntry> {
         text,
         picked: false,
         quotes: false,
+        routine: None,
     })
 }
 
@@ -2824,6 +2898,82 @@ mod tests {
         store.set_path(dir.path().join("jobs.json"));
         assert!(store.list().is_empty());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_proposal_waits_for_the_user_and_goes_with_any_other_change() {
+        let store = store();
+        let draft = || RoutineDraft {
+            id: RoutineId::new(),
+            action: crate::routines::DraftAction::On,
+            routine: None,
+            fields: None,
+            before: None,
+            tools: None,
+            why: None,
+        };
+        let id = create(&store, "Make this a loop");
+        let propose = || {
+            let draft = draft();
+            store.propose(id, draft.clone()).unwrap();
+            let job = store.get(id).unwrap();
+            assert_eq!(job.summary.state, JobState::NeedsYou);
+            assert_eq!(job.summary.routine_draft, Some(draft.clone()));
+            assert_eq!(job.dispatch.owes, Owes::Nothing);
+            draft.id
+        };
+        // In the place of a question, whose late answer counts for nothing.
+        let ask = |to| store.ask(id, "Which?", &[], None, to).unwrap().0;
+        let question = ask(QuestionTo::You);
+        propose();
+        assert_eq!(store.get(id).unwrap().summary.question, None);
+        store.answer(id, question, "A", false).unwrap_err();
+        // What the agent says next, a result too, leaves it there.
+        store.finish(id, "Proposed it", None).unwrap();
+        store.set_status_line(id, "Waiting").unwrap();
+        store
+            .ask_in_terminal(id, "Wants permission", false)
+            .unwrap();
+        store.seen(id).unwrap();
+        assert!(!store.nudge(id));
+        let open = |job: &Job| job.summary.routine_draft.is_some();
+        assert!(open(&store.get(id).unwrap()));
+        // Another question, or the user's own words, take its place.
+        ask(QuestionTo::You);
+        assert!(!open(&store.get(id).unwrap()));
+        propose();
+        store.send(id, "yes").unwrap();
+        assert!(!open(&store.get(id).unwrap()));
+
+        // The job is finished once what the user had done is written down.
+        let decided = propose();
+        let failed = || Err(CoreError::ShuttingDown);
+        store
+            .decide_draft(id, decided, "Done", None, failed)
+            .unwrap_err();
+        assert!(open(&store.get(id).unwrap()));
+        let not = || panic!("an old card");
+        let old = RoutineId::new();
+        store.decide_draft(id, old, "Done", None, not).unwrap_err();
+        store
+            .decide_draft(id, decided, "Done", None, || Ok(()))
+            .unwrap();
+        let job = store.get(id).unwrap();
+        assert_eq!((job.summary.state, open(&job)), (JobState::Done, false));
+        store
+            .decide_draft(id, decided, "Done", None, not)
+            .unwrap_err();
+
+        // Not on a colleague's, whatever the user allowed there.
+        let theirs = store.create("Hi", None, colleague("Alice"), vec![]);
+        let theirs = theirs.unwrap();
+        store
+            .edit(theirs, |job| job.summary.changes_allowed = true)
+            .unwrap();
+        store.propose(theirs, draft()).unwrap_err();
+        let grant = ToolGrant::default();
+        let run = store.create_with_grant("Look", None, grant, None).unwrap();
+        store.propose(run, draft()).unwrap_err();
     }
 
     #[test]
