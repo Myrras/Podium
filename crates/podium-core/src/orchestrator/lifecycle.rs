@@ -15,7 +15,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::OwnedMutexGuard;
 use tokio::time::MissedTickBehavior;
 
-use super::dispatch::TRY_AGAIN;
+use super::dispatch::{job_spawn, TRY_AGAIN};
 use super::office::WAITING_IN_LINE;
 use super::{request_stop, session_memory, AgentSpawn, Orchestrator, LOCK_POISONED};
 use crate::activity::ReportedState;
@@ -258,21 +258,9 @@ impl Orchestrator {
             if let Some(adapter) = self.adapter_with(&session, wsl).await {
                 let process = self
                     .spawn_agent_inner(AgentSpawn {
-                        project_id,
                         adapter_id: Some(adapter),
-                        name: Some(agent.name),
-                        prompt: None,
-                        todo_ids: Vec::new(),
-                        scratchpad_ids: Vec::new(),
-                        // Only when it was told and did not make it yet.
-                        worktree: job.dispatch.worktree == OwnWorktree::Due,
-                        worktree_name: None,
-                        args_override: None,
                         resume_session_id: Some(session),
-                        suggest_worktree: false,
-                        subagent: None,
-                        job: Some(id),
-                        color: agent.color,
+                        ..job_spawn(&job, project_id)
                     })
                     .await?;
                 self.link_agent(id, process, &[]);
@@ -317,7 +305,7 @@ impl Orchestrator {
         if let Some(back) = back.filter(|p| matches!(p.status, ProcessStatus::Running { .. })) {
             return Ok(back.id);
         }
-        self.spawn_job_agent(&self.jobs.get(id)?, place, &self.open_projects())
+        self.spawn_job_agent(&self.jobs.get(id)?, place, &self.open_projects(), None)
             .await?;
         if let Some(old) = old {
             let _ = self.remove_process_row(old.id);
@@ -905,6 +893,9 @@ mod tests {
     struct FakeCli {
         id: &'static str,
         prompts: Arc<Mutex<Vec<String>>>,
+        /// The rest of what each was started with, and whether it is told to
+        /// make a worktree.
+        launches: Arc<Mutex<Vec<(String, bool)>>>,
         stored: Arc<AtomicBool>,
         /// No start works.
         broken: Arc<AtomicBool>,
@@ -926,6 +917,17 @@ mod tests {
         fn build_launch(&self, ctx: &AgentLaunchCtx) -> CoreResult<LaunchPlan> {
             let mut prompts = self.prompts.lock().unwrap();
             prompts.push(ctx.prompt.unwrap_or_default().to_string());
+            let rest = format!(
+                "named {} on job {} only reads {} may offer a worktree {} {:?} {:?} {:?}",
+                ctx.named,
+                ctx.on_job,
+                ctx.only_reads,
+                ctx.suggest_worktree,
+                ctx.subagent,
+                ctx.job_files,
+                ctx.extra_args,
+            );
+            self.launches.lock().unwrap().push((rest, ctx.worktree));
             let restart = RestartCommands {
                 bin: "f() { stty raw -echo; printf '\\033[?2004h<%s>' \"$*\"; exec cat -v; }; f"
                     .to_string(),
@@ -1005,6 +1007,7 @@ mod tests {
             let cli = Arc::new(FakeCli {
                 id: crate::agent::CLAUDE_CODE.id,
                 prompts: Arc::default(),
+                launches: Arc::default(),
                 stored: Arc::new(AtomicBool::new(true)),
                 broken: Arc::default(),
             });
@@ -1318,7 +1321,7 @@ mod tests {
         let place = Place::Project(before.summary.project.clone().unwrap());
         let start = async |job: &Job| {
             let open = rig.orch.open_projects();
-            let started = rig.orch.spawn_job_agent(job, &place, &open).await;
+            let started = rig.orch.spawn_job_agent(job, &place, &open, None).await;
             started.unwrap();
             rig.job(id).dispatch.unheard
         };
@@ -1370,7 +1373,8 @@ mod tests {
         // At work while the text waits.
         rig.stop(id, process).await;
         rig.theirs(id, "And APPLES").await;
-        rig.orch.jobs.gave_work(id);
+        let owes = |job: &mut Job| job.dispatch.owes = Owes::Result;
+        rig.orch.jobs.edit(id, owes).unwrap();
         rig.restart().await;
         let (process, mut pid) = rig.running(id).await;
         let screen = rig.told(process, CUT_OFF).await;
@@ -1593,6 +1597,109 @@ mod tests {
         let prompt = rig.cli.prompts.lock().unwrap().last().unwrap().clone();
         assert!(!prompt.contains("the git worktree at"), "{prompt}");
         assert_eq!(rig.job(id).dispatch.worktree, OwnWorktree::Due);
+        rig.orch.shutdown().await;
+    }
+
+    #[tokio::test]
+    #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
+    async fn every_way_to_start_the_agent_of_a_job_gives_it_the_same() {
+        let mut rig = Rig::new().await;
+        let root = rig.dir.path().join("webshop");
+        let git = std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .arg(&root)
+            .status();
+        assert!(git.unwrap().success());
+        let args = vec!["--model".to_string(), "opus".to_string()];
+        // `Rig::pid` has them pass for the other one.
+        for adapter in [crate::agent::CLAUDE_CODE.id, "fake"] {
+            let args = args.clone();
+            rig.orch.set_agent_override(adapter, None, args).unwrap();
+        }
+        let sketch = rig.dir.path().join("sketch.txt");
+        std::fs::write(&sketch, "sample").unwrap();
+        let path = sketch.to_string_lossy().into_owned();
+        let file = crate::assistant::Attachment::Path { path };
+        let here = Some(rig.project);
+        let id = rig
+            .orch
+            .job_create("Fix the footer", here, JobOrigin::You, vec![file])
+            .await
+            .unwrap()
+            .id;
+        let (process, _) = rig.running(id).await;
+        rig.orch.rename_process(process, "Footer").unwrap();
+        let color = rig.orch.process_info(process).unwrap().color;
+        let first = rig.cli.launches.lock().unwrap()[0].clone();
+        assert!(first.0.contains("sketch.txt") && first.0.contains("opus"));
+        assert!(first.0.contains("may offer a worktree false"), "{first:?}");
+        assert!(first.1);
+        // One launch more, the same but for the worktree once that is there.
+        let same = async |rig: &Rig, count: usize, worktree: bool| {
+            let (process, _) = rig.running(id).await;
+            let launches = rig.cli.launches.lock().unwrap().clone();
+            assert_eq!(launches.len(), count);
+            assert_eq!(launches[count - 1], (first.0.clone(), worktree), "{count}");
+            let info = rig.orch.process_info(process).unwrap();
+            assert_eq!((info.name.as_str(), &info.color), ("Footer", &color));
+            assert_eq!(rig.orch.list_processes(None).len(), 1);
+            process
+        };
+
+        // In the place of a stuck one, before and after it made its worktree.
+        let todo = rig.orch.add_todo(rig.project, "Move the links", None);
+        let todo = todo.unwrap().id;
+        rig.orch.assign_todo(rig.project, todo, process).unwrap();
+        rig.orch.job_send(id, "And PEARS").await.unwrap();
+        let next = rig.orch.respawn_agent(process, "Use GREEN", None).await;
+        assert_eq!(same(&rig, 2, true).await, next.unwrap());
+        let made = root.join(".podium/worktrees/footer");
+        std::fs::create_dir_all(&made).unwrap();
+        let (process, _) = rig.running(id).await;
+        rig.orch.note_worktree(process, made.clone());
+        assert_eq!(rig.orch.agent_for_todo(todo), Some(process));
+        let next = rig.orch.respawn_agent(process, "Use BLUE", None).await;
+        assert_eq!(same(&rig, 3, false).await, next.unwrap());
+        let prompts = rig.cli.prompts.lock().unwrap().clone();
+        for prompt in &prompts[1..] {
+            for part in [
+                "Fix the footer",
+                "And PEARS",
+                "sketch.txt",
+                "Move the links",
+            ] {
+                assert!(prompt.contains(part), "{part}: {prompt}");
+            }
+            assert!(!prompt.contains("There is nothing to do now"), "{prompt}");
+        }
+        assert!(prompts[1].ends_with("Use GREEN\n"), "{}", prompts[1]);
+        assert!(!prompts[1].contains("the git worktree at"));
+        assert!(prompts[2].contains("the git worktree at"));
+
+        // On its session, in the place of one without, and in a new run.
+        let (process, _) = rig.running(id).await;
+        rig.orch.remove_process(process).await.unwrap();
+        rig.orch.job_send(id, "alpha").await.unwrap();
+        let process = same(&rig, 4, false).await;
+        rig.stop(id, process).await;
+        rig.cli.stored.store(false, Ordering::SeqCst);
+        rig.orch.job_send(id, "beta").await.unwrap();
+        same(&rig, 5, false).await;
+        rig.cli.stored.store(true, Ordering::SeqCst);
+        rig.restart().await;
+        let process = same(&rig, 6, false).await;
+
+        // The user stopped it: no other agent has the job go on.
+        rig.orch.user_stop_process(process).await.unwrap();
+        let refused = rig
+            .orch
+            .respawn_agent(process, "Go on", Some("Sample"))
+            .await;
+        assert!(refused
+            .unwrap_err()
+            .to_string()
+            .contains("the user stopped"));
+        assert_eq!(rig.cli.launches.lock().unwrap().len(), 6);
         rig.orch.shutdown().await;
     }
 

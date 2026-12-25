@@ -433,12 +433,20 @@ first that works:
 One that comes back on its session is told about a worktree again only when it was
 told to make one and did not yet (`worktree` is `Due`); else its launch line leaves
 that out (`RestartCommands::resume_on_job`, also for a restart by hand).
-`create_worktree` makes it `Made`. A new agent goes through `spawn_job_agent`, so by
+`create_worktree` makes it `Made`. Every start in a project is built by `job_spawn`:
+the name, colour and worktree of the job, and never an offer of a worktree in the
+terminal. Its rights, files, model and effort follow in `spawn_agent_core`. The one
+exception is a restart on the same row, which runs the line it had.
+A new agent goes through `spawn_job_agent`, so by
 the rules for any new one, with one exception: while the worktree of the one before
 it is still there, it is not told to make one but to look at what is in that folder
 and go on there (not on a colleague's job). When the rules never were picked and do
 not all fit, the router picks them first (`pick_rules`). The job stays locked during
 that call, so a message sent meanwhile, or opening its project, waits for it.
+
+`respawn_agent` on the agent of a job does the same (`respawn_on_job`): the new one
+gets the whole thread with the answer after it, the to-dos of the old one, and its
+row. It is refused while the user has the agent stopped.
 
 Then it gets what is `unheard`, in order. Entries that are `withheld`
 ([Intake](#intake)) are skipped on every one of these ways. A job without an agent

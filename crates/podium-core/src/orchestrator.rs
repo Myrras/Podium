@@ -24,7 +24,7 @@ use crate::error::{CoreError, CoreResult};
 use crate::events::{EventBus, PodiumEvent};
 use crate::ids::{CommentId, JobId, LinkId, TodoId};
 use crate::ids::{ProcessId, ProjectId, ScratchpadId};
-use crate::jobs::{defuse, JobAgent, JobOrigin, JobState, JobStore, OwnWorktree};
+use crate::jobs::{defuse, JobAgent, JobOrigin, JobState, JobStore, Owes, OwnWorktree, Place};
 use crate::platform::WslBackend;
 use crate::process::pty::{ExitCallback, PtyProcess, TermChunk};
 use crate::process::scrollback::{OutputActivity, ScrollbackBuffer};
@@ -39,6 +39,7 @@ use crate::subagent::{
 use crate::sweep::{SweepConfig, SweepManager, SweepRun};
 use crate::todo::{TodoInfo, TodoStore};
 use crate::worktree::WorktreeInfo;
+use dispatch::Handed;
 
 mod delivery;
 mod dispatch;
@@ -1299,8 +1300,7 @@ impl Orchestrator {
         // A worktree the agent already made under the requested name is not
         // asked for again — nor offered by the "suggest worktree" setting —
         // since that would make a `-2` copy. An unnamed request cannot be
-        // matched, so it is passed on as it was. An agent on a job is told
-        // again only when it did not make the one it was told to.
+        // matched, so it is passed on as it was.
         let made = entry.worktree
             && entry
                 .worktree_name
@@ -1309,28 +1309,30 @@ impl Orchestrator {
         // The to-dos/scratchpads are re-assigned, not handed over: a prompt
         // composed from them would land in the resumed conversation as a
         // fresh user message.
-        let process_id = self
-            .spawn_agent_inner(AgentSpawn {
+        let spawn = match &job {
+            Some(job) => dispatch::job_spawn(job, project_id),
+            None => AgentSpawn {
                 project_id,
-                adapter_id: Some(entry.adapter_id.clone()),
+                adapter_id: None,
                 name: Some(entry.name.clone()),
-                args_override: entry.args.clone(),
-                resume_session_id: Some(entry.session_id.clone()),
                 prompt: None,
                 todo_ids: Vec::new(),
                 scratchpad_ids: Vec::new(),
-                worktree: match &job {
-                    Some(job) => job.dispatch.worktree == OwnWorktree::Due,
-                    None => entry.worktree && !made,
-                },
+                worktree: entry.worktree && !made,
                 worktree_name: entry.worktree_name.clone(),
-                suggest_worktree: !made && job.is_none(),
+                args_override: entry.args.clone(),
+                resume_session_id: None,
+                suggest_worktree: !made,
                 subagent: None,
-                job: job.as_ref().map(|j| j.summary.id),
-                color: job
-                    .as_ref()
-                    .and_then(|j| j.summary.agent.as_ref())
-                    .and_then(|a| a.color.clone()),
+                job: None,
+                color: None,
+            },
+        };
+        let process_id = self
+            .spawn_agent_inner(AgentSpawn {
+                adapter_id: Some(entry.adapter_id.clone()),
+                resume_session_id: Some(entry.session_id.clone()),
+                ..spawn
             })
             .await?;
         if let Some(job) = &job {
@@ -3298,7 +3300,9 @@ impl Orchestrator {
     /// refused rather than spawned.
     ///
     /// The replacement is deliberately not given the old name: both sessions
-    /// stay in the list, and a distinct name is what tells them apart.
+    /// stay in the list, and a distinct name is what tells them apart. On a job
+    /// it takes the place of the old one instead, with all that comes with the
+    /// job: [`Self::respawn_on_job`].
     pub async fn respawn_agent(
         &self,
         process_id: ProcessId,
@@ -3339,11 +3343,31 @@ impl Orchestrator {
                 .collect()
         };
         let task = task.map(str::trim).filter(|t| !t.is_empty());
-        if todo_ids.is_empty() && task.is_none() {
+        let job = self.job_by_process(process_id);
+        if todo_ids.is_empty() && task.is_none() && job.is_none() {
             return Err(CoreError::InvalidInput(
                 "the agent owns no to-do, so the fresh one needs a task as well as an answer"
                     .to_string(),
             ));
+        }
+        let mut prompt = String::new();
+        if let Some(task) = task {
+            prompt.push_str(task);
+            prompt.push_str("\n\n");
+        }
+        prompt.push_str(
+            "The previous session on this work was stopped while it sat waiting on a \
+             question. Here is the answer, so you can carry straight on without asking \
+             it again:\n\n",
+        );
+        prompt.push_str(answer);
+        if let Some(job) = job {
+            let handed = Handed {
+                adapter_id,
+                todo_ids,
+                prompt,
+            };
+            return self.respawn_on_job(job, process_id, handed).await;
         }
         // Stop first so the old session cannot keep working (or answer its
         // own question) while its replacement starts. A stop that fails
@@ -3357,42 +3381,68 @@ impl Orchestrator {
             Ok(()) | Err(CoreError::ProcessNotRunning) => {}
             Err(e) => return Err(e),
         }
-        let mut prompt = String::new();
-        if let Some(task) = task {
-            prompt.push_str(task);
-            prompt.push_str("\n\n");
+        self.spawn_agent_inner(AgentSpawn {
+            project_id,
+            adapter_id: Some(adapter_id),
+            name: None,
+            prompt: Some(prompt),
+            todo_ids,
+            scratchpad_ids: Vec::new(),
+            worktree: false,
+            worktree_name: None,
+            args_override: None,
+            resume_session_id: None,
+            suggest_worktree: true,
+            subagent: None,
+            job: None,
+            color: None,
+        })
+        .await
+    }
+
+    /// [`Self::respawn_agent`] for the agent of a job: a new one takes over, as
+    /// when the old one cannot come back, and is handed the answer as well.
+    async fn respawn_on_job(
+        &self,
+        id: JobId,
+        old: ProcessId,
+        handed: Handed,
+    ) -> CoreResult<ProcessId> {
+        let _reviving = self.reviving(id).await;
+        // Another took over meanwhile.
+        if self.job_by_process(old) != Some(id) {
+            return Err(CoreError::ProcessNotFound);
         }
-        prompt.push_str(
-            "The previous session on this work was stopped while it sat waiting on a \
-             question. Here is the answer, so you can carry straight on without asking \
-             it again:\n\n",
-        );
-        prompt.push_str(answer);
-        let job = self.job_by_process(process_id);
-        let fresh = self
-            .spawn_agent_inner(AgentSpawn {
-                project_id,
-                adapter_id: Some(adapter_id),
-                name: None,
-                prompt: Some(prompt),
-                todo_ids,
-                scratchpad_ids: Vec::new(),
-                worktree: false,
-                worktree_name: None,
-                args_override: None,
-                resume_session_id: None,
-                suggest_worktree: true,
-                subagent: None,
-                job,
-                color: None,
-            })
+        if self.jobs.get(id)?.dispatch.stopped {
+            return Err(CoreError::InvalidInput(
+                "the user stopped the agent on this job, so only they have it go on".to_string(),
+            ));
+        }
+        match self.stop_process(old).await {
+            Ok(()) | Err(CoreError::ProcessNotRunning) => {}
+            Err(e) => return Err(e),
+        }
+        self.wait_until_stopped(old).await?;
+        // What it asked in its terminal goes with it.
+        self.jobs.agent_stopped(id);
+        let project = self.jobs.get(id)?.summary.project;
+        let project = project.ok_or(CoreError::ProjectNotFound)?;
+        let open = self.open_projects();
+        if !self.pick_rules(id, Some(&project.root), &open).await? {
+            return Err(CoreError::ShuttingDown);
+        }
+        let mut job = self.jobs.get(id)?;
+        // Its prompt has to say that there is work.
+        job.dispatch.owes = Owes::Result;
+        let place = Place::Project(project);
+        self.spawn_job_agent(&job, &place, &open, Some(handed))
             .await?;
-        // The job goes along, or its next message would wake the old one.
-        if let Some(job) = job {
-            self.link_agent(job, fresh, &[]);
-            self.jobs.gave_work(job);
-            self.post_to_agent(job, fresh);
-        }
+        // One agent, one row, as in `replace_agent`.
+        let _ = self.remove_process_row(old);
+        let agent = self.jobs.get(id)?.summary.agent;
+        let fresh = agent.and_then(|agent| agent.process_id);
+        let fresh = fresh.ok_or(CoreError::ProcessNotFound)?;
+        self.post_to_agent(id, fresh);
         Ok(fresh)
     }
 

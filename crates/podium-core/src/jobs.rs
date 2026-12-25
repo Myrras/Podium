@@ -1478,15 +1478,6 @@ impl JobStore {
         });
     }
 
-    /// The agent was started with work that is not in the thread.
-    pub fn gave_work(&self, id: JobId) {
-        self.amend(|job| {
-            if job.summary.id == id {
-                job.dispatch.owes = Owes::Result;
-            }
-        });
-    }
-
     /// Follow the agents in `running`, by process: their name, colour and
     /// session. One that is not there was removed: its job keeps the rest.
     pub fn follow_agents(&self, running: &HashMap<ProcessId, JobAgent>) {
