@@ -1,6 +1,7 @@
 //! The rule for what a colleague writes on a job: it is always in exactly one
 //! of these: held with an open question about it, unheard and on its way to the
-//! agent, with the agent, or refused by the user. Checked after every step of
+//! agent, with the agent, or refused by the user. And one about Podium's own
+//! questions: what one was about goes with it. Checked after every step of
 //! random walks over what can happen to a job.
 
 use std::collections::HashMap;
@@ -16,6 +17,37 @@ enum Fate {
 }
 
 const NEW: Fate = Fate::Open { held: false };
+
+/// The questions, told apart by their text and not by what the job says they
+/// are about.
+const AGENTS: &str = "Which?";
+const DISPATCHERS: &str = "Try again?";
+const RESUME: &str = "Go on?";
+
+/// Whether `asked` is what `question` is about.
+fn belongs(asked: Option<&Asked>, question: Option<&JobQuestion>, agent: bool) -> bool {
+    let is = |text: &str| question.is_some_and(|q| q.text == text);
+    match asked {
+        None => question.is_none() || is(AGENTS),
+        Some(Asked::Resume) => is(RESUME),
+        Some(Asked::Prompt(_) | Asked::Silent) => question.is_some_and(|q| q.terminal),
+        Some(Asked::Colleague {
+            question: about,
+            before,
+            ..
+        }) => {
+            question.is_some_and(|q| q.id == *about)
+                && before.as_ref().is_none_or(|before| {
+                    let (aside, asked) = &**before;
+                    !aside.terminal && belongs(asked.as_ref(), Some(aside), agent)
+                })
+        }
+        // The dispatcher reads the answer once the question is gone.
+        Some(Asked::Project(_) | Asked::Start(_) | Asked::Failed(_)) => {
+            !agent && (question.is_none() || is(DISPATCHERS))
+        }
+    }
+}
 
 /// One job, with what Podium does around the store.
 struct Walk {
@@ -102,8 +134,10 @@ impl Walk {
 
     /// Someone wrote or answered: the agent comes back for it.
     fn revive(&mut self) {
-        if self.job().summary.agent.is_some() && self.process.is_none() {
-            self.runs();
+        if self.job().summary.agent.is_some() {
+            if self.process.is_none() {
+                self.runs();
+            }
             self.store.goes_on(self.process.unwrap());
         }
     }
@@ -153,15 +187,16 @@ impl Walk {
     }
 
     fn agent_asks(&mut self) {
-        if self.process.is_none() {
+        let Some(process) = self.process else {
             return;
-        }
+        };
+        self.store.goes_on(process);
         let to = match self.coin() {
             true => QuestionTo::You,
             false => QuestionTo::Colleague,
         };
         let options = ["Yes".to_string()];
-        let asked = self.store.ask(self.id, "Which?", &options, None, to);
+        let asked = self.store.ask(self.id, AGENTS, &options, None, to);
         asked.unwrap();
     }
 
@@ -216,8 +251,17 @@ impl Walk {
         }
     }
 
+    fn user_types_in_the_terminal(&mut self) {
+        if let Some(process) = self.process {
+            self.store.user_took_over(process);
+            self.store.goes_on(process);
+            self.store.user_started(process);
+        }
+    }
+
     fn agent_finishes(&mut self) {
-        if self.process.is_some() {
+        if let Some(process) = self.process {
+            self.store.goes_on(process);
             let reply = self.coin().then_some("All done");
             self.store.finish(self.id, "The result", reply).unwrap();
         }
@@ -239,8 +283,16 @@ impl Walk {
         self.store = JobStore::new(EventBus::new());
         self.store.inner.lock().unwrap().jobs = load(&file).unwrap();
         self.process = None;
-        let job = self.job().summary;
+        let Job {
+            summary: job,
+            dispatch: notes,
+            ..
+        } = self.job();
         if job.agent.is_some() {
+            // Closed for too long to go on unasked.
+            if at_work(&job, &notes) && notes.go_on && job.question.is_none() && self.coin() {
+                self.dispatcher_asks(Asked::Resume);
+            }
             if self.coin() {
                 self.runs();
             }
@@ -294,9 +346,8 @@ impl Walk {
 
     fn terminal_asks(&mut self) {
         if self.process.is_some() {
-            let asked = self
-                .store
-                .ask_in_terminal(self.id, "Waits", self.written % 2 == 0);
+            let silent = self.coin() && self.store.nudge(self.id);
+            let asked = self.store.ask_in_terminal(self.id, "Waits", silent);
             asked.unwrap();
             if self.coin() {
                 self.store.close_terminal(self.id).unwrap();
@@ -319,9 +370,13 @@ impl Walk {
     }
 
     fn dispatcher_asks(&self, about: Asked) {
-        let (options, to) = (["Try again".to_string()], QuestionTo::You);
+        let (options, to) = (["Yes".to_string()], QuestionTo::You);
+        let text = match about {
+            Asked::Resume => RESUME,
+            _ => DISPATCHERS,
+        };
         self.store
-            .ask_about(self.id, "Go on?", &options, Some(0), to, Some(about))
+            .ask_about(self.id, text, &options, Some(0), to, Some(about))
             .unwrap();
     }
 
@@ -358,7 +413,13 @@ impl Walk {
                 }
                 let process = ProcessId::new();
                 self.process = Some(process);
-                let started = self.store.edit(self.id, |job| job.dispatch.unheard.clear());
+                let started = self.store.edit(self.id, |job| {
+                    job.dispatch.unheard.clear();
+                    job.dispatch.owes = Owes::Result;
+                    if job.summary.question.is_none() {
+                        job.dispatch.asked = None;
+                    }
+                });
                 started.unwrap();
                 let agent = JobAgent {
                     process_id: Some(process),
@@ -373,7 +434,7 @@ impl Walk {
 
     fn step(&mut self) {
         type Step = (&'static str, fn(&mut Walk));
-        const STEPS: [Step; 23] = [
+        const STEPS: [Step; 24] = [
             ("a colleague writes", Walk::colleague_writes),
             ("a colleague writes", Walk::colleague_writes),
             ("a colleague writes", Walk::colleague_writes),
@@ -386,6 +447,10 @@ impl Walk {
             ("the user writes", Walk::user_writes),
             ("the user stops the agent", Walk::user_stops),
             ("the user starts the agent", Walk::user_starts),
+            (
+                "the user types in the terminal",
+                Walk::user_types_in_the_terminal,
+            ),
             ("the agent finishes", Walk::agent_finishes),
             ("the agent dies", Walk::agent_dies),
             ("Podium restarts", Walk::podium_restarts),
@@ -423,6 +488,14 @@ impl Walk {
         let Job {
             summary, thread, ..
         } = &job;
+        let agent = summary.agent.is_some();
+        if !belongs(notes.asked.as_ref(), summary.question.as_ref(), agent) {
+            return Err("what was asked is not what is open".to_string());
+        }
+        let theirs = |q: &JobQuestion| q.to == QuestionTo::You;
+        if (summary.state == JobState::NeedsYou) != summary.question.as_ref().is_some_and(theirs) {
+            return Err("the state does not go with the question".to_string());
+        }
         for (entry, fate) in &mut self.messages {
             let text = thread.iter().find(|e| e.id == *entry).map(|e| &e.text);
             let place = [&notes.held, &notes.unheard, &notes.refused]
@@ -470,8 +543,9 @@ impl Walk {
 
 #[test]
 fn what_a_colleague_writes_is_always_in_one_place() {
-    // Of these walks, 7 in 10 find a bug like the two this was written for
-    // (4f580cc, 93ca279). Fewer steps never fill the thread.
+    // Of these walks, 6 in 10 find a bug like the two this was written for
+    // (4f580cc, 93ca279), 1 in 7 what was asked staying behind. Fewer steps never
+    // fill the thread.
     for seed in 0..50 {
         let mut walk = Walk::new(seed);
         for _ in 0..120 {

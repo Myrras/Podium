@@ -74,11 +74,14 @@ What Podium itself has to know again after a restart is in `Job.dispatch`
 `transition` in `jobs.rs` is the only place a job changes state; it also allows
 staying in the same state, except `starting`. `ready` and `done` can go to
 `needsYou` and `ready` because an agent may carry on after its result, for
-example when the user types in its terminal. It keeps two rules:
+example when the user types in its terminal. It keeps three rules:
 
 - a question for the user is open only in `needsYou`. Any other state drops it,
   so a message (`job_send`) also takes the place of an answer. A question for a
   colleague leaves the job `working` and stays open.
+- what a question of Podium's own was about (`asked`) goes with that question, so
+  it never counts for what comes after. Only without an agent it stays: the
+  dispatcher reads the [answer](#dispatch) by it.
 - entering `needsYou` or `ready` resets `seen`; `done` sets it.
 
 | Method | Effect |
@@ -605,8 +608,9 @@ that is running on an unfinished job. From anyone it waits once the user
 - **The rule**: what a colleague wrote is always in exactly one place: `held` with
   the question about it open, `unheard`, with the agent, or refused by the user
   (also by cancelling or answering it there). `jobs/colleague_messages.rs` checks
-  that after every step of random walks over what can happen to a job: add a new
-  way to change one there too.
+  that after every step of random walks over what can happen to a job, and that
+  `asked` always goes with the question that is open or put aside. Add a new way to
+  change a job there too.
 - The question quotes everything that is held, and says "… (more in the thread)"
   where it was cut. The thread leaves the quote out when the entry right above
   the question is exactly that text (`withoutQuote`). New text means a new question, so a click on the old one is
