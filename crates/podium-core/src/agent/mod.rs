@@ -788,7 +788,7 @@ const JOB_ASK_RULES: &[&str] = &[
     r"Bash(gh api*/merges\\\\*)",
     "Bash(gh api*/merge-upstream*)",
     "Bash(gh api*mergePullRequest*)",
-    "Bash(gh api*enablePullRequestAutoMerge*)",
+    "Bash(gh api*enablePullRequest*Merge*)",
     "Bash(gh api*mergeBranch*)",
     "Bash(gh api*enqueuePullRequest*)",
     "Bash(gh api*query=@*merge*)",
@@ -808,6 +808,8 @@ const JOB_ASK_RULES: &[&str] = &[
     "Bash(glab api*--input*merge*)",
     "Bash(git tag *)",
     "Bash(gh release create*)",
+    // Publishes a draft.
+    "Bash(gh release edit*)",
     "Bash(glab release create*)",
     // Tags and releases through the API.
     "Bash(gh api*tag_name=*)",
@@ -2739,6 +2741,7 @@ mod tests {
             "gh api repos/example/shop/merge-upstream -f branch=main",
             "gh api graphql -f query='mutation { mergePullRequest(input: {}) { id } }'",
             "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { id } }'",
+            "gh api graphql -f query='mutation { enablePullRequestAgentMerge(input: {}) { id } }'",
             "gh api graphql -f query='mutation { mergeBranch(input: {}) { id } }'",
             "gh api graphql -f query='mutation { enqueuePullRequest(input: {}) { id } }'",
             "gh api graphql -F query=@merge.graphql",
@@ -2760,6 +2763,7 @@ mod tests {
             "git tag v1.0",
             "git tag -a v1.0 -m x",
             "gh release create v1.0",
+            "gh release edit v1.0 --draft=false",
             "glab release create v1.0",
             "gh api repos/example/shop/releases -f tag_name=v1",
             "gh api --raw-field=tag_name=v1 repos/example/shop/releases",
