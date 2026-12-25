@@ -103,7 +103,8 @@ last had its turn, or when it was set or switched on.
 
 - What was missed while the laptop slept or Podium was closed is one run, and
   only on a day and in the hours of the schedule. A set time counts as on time
-  until 10 minutes later.
+  until 10 minutes later, and is caught up until a day later: Friday's does not
+  come on Monday.
 - With hours past midnight the day is the one they begin on.
 - A set time that summer time skips is right after the gap; one that comes twice
   runs once.
