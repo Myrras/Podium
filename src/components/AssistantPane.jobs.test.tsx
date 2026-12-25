@@ -1,4 +1,4 @@
-/** The panel's default view: composer, job list and one opened thread. */
+/** The panel: header, composer, job list and one opened thread. */
 
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -16,14 +16,14 @@ vi.mock("./TerminalView", () => ({
 import { invoke } from "@tauri-apps/api/core";
 
 import type { JobSummary } from "../ipc/jobs";
-import type { ProcessInfo, ResponseItem } from "../ipc/types";
+import type { ProcessInfo } from "../ipc/types";
 import { useSelectionStore } from "../lib/selection";
 import { useAssistantStore } from "../state/assistantStore";
 import { useJobStore } from "../state/jobStore";
 import { useLayoutStore } from "../state/layoutStore";
 import { useProcessStore } from "../state/processStore";
 import { useProjectStore } from "../state/projectStore";
-import { AssistantPane, usePaneView } from "./AssistantPane";
+import { AssistantPane } from "./AssistantPane";
 import { asking, atPrompt, job } from "./jobs/testJobs";
 
 const jobs = useJobStore.getState();
@@ -40,28 +40,6 @@ const titles = (region: string) =>
   within(screen.getByRole("region", { name: region }))
     .getAllByRole("heading", { level: 3 })
     .map((h) => h.textContent);
-
-function response(key: string, text: string): ResponseItem {
-  return {
-    id: key,
-    kind: "needsYou",
-    text,
-    project: null,
-    agent: null,
-    agentColor: null,
-    todo: null,
-    source: "Slack",
-    processId: null,
-    todoId: null,
-    createdAt: new Date().toISOString(),
-    key,
-    fingerprint: "",
-    state: "open",
-    reason: "other",
-    sender: null,
-    label: "Slack",
-  };
-}
 
 const agent = {
   id: "proc-1",
@@ -85,9 +63,7 @@ describe("AssistantPane jobs", () => {
         ),
       );
     useJobStore.setState(jobs, true);
-    usePaneView.setState({ chat: false });
     useAssistantStore.setState({
-      responses: [],
       draft: null,
       focusRequest: 0,
       subagents: [],
@@ -107,11 +83,24 @@ describe("AssistantPane jobs", () => {
     });
   });
 
+  it("shows the house bot with its state line, and hides itself", async () => {
+    const user = userEvent.setup();
+    useLayoutStore.setState({ assistantOpen: true });
+    render(<AssistantPane />);
+    const header = within(screen.getByRole("banner"));
+    expect(header.getByText("Idle")).toBeInTheDocument();
+    act(() => useAssistantStore.setState({ sweeping: true }));
+    expect(header.getByText("Checking Slack & Teams")).toBeInTheDocument();
+    act(() => useAssistantStore.setState({ sweeping: false }));
+
+    await user.click(header.getByRole("button", { name: "Hide assistant" }));
+    expect(useLayoutStore.getState().assistantOpen).toBe(false);
+  });
+
   it("starts on the job list, with one line and examples when there is no job yet", async () => {
     const user = userEvent.setup();
     render(<AssistantPane />);
     expect(screen.getByText(/Say what needs doing/)).toBeInTheDocument();
-    expect(screen.queryByLabelText("Message the assistant")).toBeNull();
     expect(screen.queryByText(/The assistant is off/)).toBeNull();
 
     // A click fills the input, another one takes its place.
@@ -250,7 +239,7 @@ describe("AssistantPane jobs", () => {
     expect(screen.getByTestId("term")).toBeInTheDocument();
   });
 
-  it("does not mount a sub-agent's terminal that the work area shows", async () => {
+  it("does not mount a helper's terminal that the work area shows", async () => {
     const user = userEvent.setup();
     useAssistantStore.setState({
       subagents: [
@@ -267,8 +256,7 @@ describe("AssistantPane jobs", () => {
           expiresAt: null,
           result: null,
           error: null,
-          question: null,
-          job: null,
+          job: "job-1",
         },
       ],
     });
@@ -337,43 +325,6 @@ describe("AssistantPane jobs", () => {
     act(() => useAssistantStore.getState().setDraft("the export"));
     expect(composer()).toHaveValue("Start on \nthe export");
     expect(useAssistantStore.getState().draft).toBeNull();
-  });
-
-  it("switches to the chat and remembers it", async () => {
-    const user = userEvent.setup();
-    const first = render(<AssistantPane />);
-    await user.click(screen.getByRole("button", { name: "Chat" }));
-    expect(screen.getByRole("button", { name: "Chat" })).toHaveFocus();
-    expect(screen.getByRole("button", { name: "Chat" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
-    expect(screen.queryByRole("textbox", { name: "Give a job" })).toBeNull();
-
-    first.unmount();
-    render(<AssistantPane />);
-    expect(screen.getByLabelText("Message the assistant")).toBeInTheDocument();
-  });
-
-  it("shows Responses under For you, without the agents that have a job", () => {
-    seed(job({ agent: { name: "Ada", processId: "proc-1" } }));
-    useAssistantStore.setState({
-      responses: [
-        response("agent:proc-1", "Ada has a question"),
-        response("msg:slack:c:t", "Sanne asked something"),
-      ],
-    });
-    render(<AssistantPane />);
-    const forYou = screen.getByRole("region", { name: "For you" });
-    expect(forYou).toHaveTextContent("Sanne asked something");
-    expect(screen.queryByText("Ada has a question")).toBeNull();
-
-    act(() =>
-      useAssistantStore.setState({
-        responses: [response("agent:proc-1", "Ada has a question")],
-      }),
-    );
-    expect(screen.queryByRole("region", { name: "For you" })).toBeNull();
   });
 
   it("opens a job on its terminal, and the next one on its thread", async () => {

@@ -38,15 +38,6 @@ export function jobOfProcess(
   return id === undefined ? undefined : jobs[id];
 }
 
-/** The Responses keys about agents that have a job: the job stands for them. */
-export function jobAgentKeys(jobs: Jobs): Set<string> {
-  return new Set(
-    Object.values(jobs).flatMap((j) =>
-      j.agent?.processId ? [`agent:${j.agent.processId}`] : [],
-    ),
-  );
-}
-
 /** Jobs by what they ask of the user. `order` is newest update first. */
 export function groupJobs(jobs: Jobs, order: JobId[]) {
   const all = order.flatMap((id) => jobs[id] ?? []);

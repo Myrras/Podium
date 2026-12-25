@@ -5,7 +5,7 @@
 //!
 //! One JSON file (`rules.json`) in the app data dir, written atomically.
 //! Until [`RuleStore::load`] is called the list is in-memory only. See
-//! "Memory" in `docs/architecture/assistant-memory-and-proactivity.md`.
+//! "Rules" in `docs/architecture/assistant-rules-and-check.md`.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -33,27 +33,18 @@ pub struct Rule {
     /// Where it counts; `None` is everywhere. Matched by `root`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<JobProject>,
-    /// Added or changed by the user: the assistant cannot drop it.
-    #[serde(default)]
-    pub own: bool,
     pub created_at: DateTime<Utc>,
 }
 
 impl Rule {
-    fn new(text: String, project: Option<JobProject>, own: bool) -> Self {
+    fn new(text: String, project: Option<JobProject>) -> Self {
         Self {
             id: Uuid::new_v4(),
             text,
             on: true,
             project,
-            own,
             created_at: Utc::now(),
         }
-    }
-
-    /// Whether the assistant's memory holds it.
-    fn in_memory(&self) -> bool {
-        self.on && self.project.is_none()
     }
 }
 
@@ -128,7 +119,7 @@ impl RuleStore {
         match std::fs::read(dir.join(MEMORY_FILE)) {
             Ok(bytes) => {
                 let found = rules_of(&String::from_utf8_lossy(&bytes));
-                let rules = found.into_iter().map(|text| Rule::new(text, None, false));
+                let rules = found.into_iter().map(|text| Rule::new(text, None));
                 inner.stored.rules.extend(rules);
                 inner.stored.converted = true;
                 // Not saved means converted again at the next start.
@@ -167,7 +158,7 @@ impl RuleStore {
 
     /// A new rule of the user's.
     pub fn add(&self, text: &str, project: Option<JobProject>) -> CoreResult<Rules> {
-        let rule = Rule::new(clean(text)?, without_id(project), true);
+        let rule = Rule::new(clean(text)?, without_id(project));
         self.change(|rules| rules.push(rule))
     }
 
@@ -175,7 +166,6 @@ impl RuleStore {
     pub fn put(&self, mut rule: Rule, at: usize) -> CoreResult<Rules> {
         rule.text = clean(&rule.text)?;
         rule.project = without_id(rule.project);
-        rule.own = true;
         self.change(|rules| match rules.iter_mut().find(|r| r.id == rule.id) {
             Some(old) => *old = rule,
             None => rules.insert(at.min(rules.len()), rule),
@@ -184,33 +174,6 @@ impl RuleStore {
 
     pub fn remove(&self, id: Uuid) -> CoreResult<Rules> {
         self.change(|rules| rules.retain(|r| r.id != id))
-    }
-
-    /// The assistant's memory: the rules that are on everywhere, as a list.
-    pub(crate) fn memory(&self) -> String {
-        let inner = self.inner.lock().expect(LOCK_POISONED);
-        let lines = inner.stored.rules.iter().filter(|r| r.in_memory());
-        lines
-            .map(|r| format!("- {}", r.text))
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
-    /// Replace that memory with `content`, one rule per line. Rules that are
-    /// off or for one project are not part of it and stay; so does the user's
-    /// own rule the assistant (`by_user` false) leaves out.
-    pub(crate) fn replace_memory(&self, content: &str, by_user: bool) -> CoreResult<()> {
-        let lines = rules_of(content);
-        self.change(|rules| {
-            rules.retain(|r| !r.in_memory() || (r.own && !by_user) || lines.contains(&r.text));
-            for text in &lines {
-                // One that is off stays off.
-                if !rules.iter().any(|r| r.text == *text) {
-                    rules.push(Rule::new(text.clone(), None, by_user));
-                }
-            }
-        })
-        .map(|_| ())
     }
 
     /// Apply `edit`; a change that cannot be saved is no change.
@@ -419,7 +382,7 @@ mod tests {
             ]
         );
         let rules = store.list().rules;
-        assert!(rules.iter().all(|r| r.on && r.project.is_none() && !r.own));
+        assert!(rules.iter().all(|r| r.on && r.project.is_none()));
     }
 
     #[test]
@@ -514,7 +477,6 @@ mod tests {
             given(Some("/tmp/webshop")),
             ["Everywhere", "In the webshop"]
         );
-        assert_eq!(store.memory(), "- Everywhere");
     }
 
     #[test]
@@ -529,46 +491,5 @@ mod tests {
         store.put(before[1].clone(), 1).unwrap();
         assert_eq!(store.list().rules, before);
         assert!(store.add(" \n ", None).is_err());
-    }
-
-    #[test]
-    fn the_assistant_replaces_its_notes_but_not_the_users() {
-        let (_dir, store) = converted(b"# Work\n- Old note\n- Kept note\n- Switched off\n");
-        let mut off = store.list().rules[2].clone();
-        off.on = false;
-        store.put(off, 2).unwrap();
-        store.add("Never force push", None).unwrap();
-        store.add("In the webshop", webshop()).unwrap();
-        let kept = store.list().rules[1].clone();
-
-        // What it was shown reads back as itself.
-        let shown = store.memory();
-        let before = store.list().rules;
-        store.replace_memory(&shown, false).unwrap();
-        assert_eq!(store.list().rules, before);
-
-        store
-            .replace_memory("- Work: Kept note\n- Work: Switched off\n- New note", false)
-            .unwrap();
-        assert_eq!(
-            texts(&store),
-            [
-                "Work: Kept note",
-                "Work: Switched off",
-                "Never force push",
-                "In the webshop",
-                "New note"
-            ]
-        );
-        assert_eq!(store.list().rules[0], kept);
-        assert!(!store.list().rules[1].on);
-        store.replace_memory("", false).unwrap();
-        assert_eq!(
-            texts(&store),
-            ["Work: Switched off", "Never force push", "In the webshop"]
-        );
-        // The user's own clear takes theirs too.
-        store.replace_memory("", true).unwrap();
-        assert_eq!(texts(&store), ["Work: Switched off", "In the webshop"]);
     }
 }

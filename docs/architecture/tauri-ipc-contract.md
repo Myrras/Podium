@@ -146,13 +146,8 @@ desktop app); its `installCommand` is the config Podium adds.
 
 | Command                 | Args                                        | Returns           |
 | ----------------------- | ------------------------------------------- | ----------------- |
-| `assistant_send`        | `{ text, attachments }` (`Attachment[]`)    | `bool` — delivered, not queued (reply streams as `assistant:event`) |
-| `assistant_transcript`  | –                                           | `TranscriptEntry[]` |
-| `assistant_new_conversation` | `{ stopSubagents }` (false = sub-agents keep running into the new conversation) | – |
-| `assistant_subagents_list` | –                                         | `SubagentInfo[]` (oldest first; changes stream as `subagentsChanged`). `job`: the job it works on, or null |
-| `assistant_subagent_stop` | `{ id }` (process id; ungated user stop, queued = cancelled; the assistant is told) | –   |
-| `assistant_memory_get`  | –                                           | `string`          |
-| `assistant_memory_set`  | `{ content }` (blank clears)                | –                 |
+| `assistant_subagents_list` | –                                         | `SubagentInfo[]` (oldest first; changes stream as `subagentsChanged`). The [helpers](helpers.md) |
+| `assistant_subagent_stop` | `{ id }` (process id; queued = cancelled) | –   |
 | `rules_list`            | –                                           | `Rules` (`{ rules: Rule[], problem? }`) |
 | `rule_add`              | `{ text, project? }`                        | `Rules`           |
 | `rule_put`              | `{ rule, at }` (change, or bring a removed one back at `at`) | `Rules` |
@@ -160,19 +155,15 @@ desktop app); its `installCommand` is the config Podium adds.
 | `assistant_autonomy_get` | –                                          | `AutonomyMode`    |
 | `assistant_autonomy_set` | `{ mode }`                                 | `AutonomyMode`    |
 | `assistant_enabled_get` | –                                           | `boolean`         |
-| `assistant_enabled_set` | `{ enabled }` (off: session killed quietly, sub-agents stopped, input refused with `assistantDisabled`) | `boolean` |
+| `assistant_enabled_set` | `{ enabled }` (off: nothing comes in by itself; agents at work go on) | `boolean` |
 | `assistant_proactivity_get` | –                                       | `boolean`         |
 | `assistant_proactivity_set` | `{ enabled }`                           | `boolean`         |
 | `assistant_polling_get` | –                                           | `AssistantPolling` |
 | `assistant_polling_set` | `{ intervalMinutes, scope: { slackChannels, slackPeople, teams } }` (0 = off; list entries `{ id, label?, enabled? }`) | `AssistantPolling` |
-| `assistant_resolve_proposal` | `{ id, approved }`                     | – (outcome streams as `assistant:event`) |
-| `assistant_queue_edit`  | `{ id, text }`                              | –                 |
-| `assistant_queue_send_now` | `{ id }` (waiting user message)          | –                 |
-| `assistant_queue_remove` | `{ id }`                                   | –                 |
-| `assistant_interrupt`   | –                                           | – (queue drain streams as `assistant:event`) |
-| `assistant_responses_list` | –                                        | `ResponseItem[]` (newest first) |
-| `assistant_set_response_state` | `{ key, state }` (`open`/`parked`/`dismissed`; unknown key: `responseNotFound`) | – |
-| `assistant_response_reply` | `{ id, text }`                           | `bool` — as `assistant_send` |
+| `assistant_colleagues_get` | – | `Colleagues` (`trusted`: `{ source, id, name, conversation, autoAnswer }`; `known`: `{ job, source, name, title }`, who wrote and is not trusted) |
+| `assistant_colleague_trust` | `{ job }` (the colleague who asked for it) | `Colleagues` |
+| `assistant_colleague_auto_answer` | `{ source, id, enabled }` | `Colleagues` |
+| `assistant_colleague_remove` | `{ source, id }` | `Colleagues` |
 
 ## Jobs
 
@@ -185,6 +176,7 @@ See [Jobs](jobs.md).
 | `job_create`            | `{ text, projectId?, attachments }` (`Attachment[]`, absolute paths; the origin is always `you`) | `JobSummary` |
 | `job_send`              | `{ id, text }` (reopens a `ready` or `done` job) | –            |
 | `job_answer`            | `{ id, questionId, answer }` (refused unless that is the open question for the user) | – |
+| `job_allow_changes`     | `{ id }` (a colleague's job with an agent: it restarts with the rights of the user's own jobs) | – |
 | `job_seen`              | `{ id }` (`ready` becomes `done`)           | –                 |
 | `job_reopen`            | `{ id }` (only `ready` or `done`)           | –                 |
 
@@ -228,7 +220,7 @@ output never travels this path).
 | `project:opened` / `project:updated` / `project:closed` / `todo:changed` / `scratchpad:changed` / `worktree:changed` / `board:changed` | `{projectId}` |
 | `jobs:changed` | `{jobs: JobSummary[]}` (all of them, newest update first) |
 | `jobs:entry` | `{jobId, entry: ThreadEntry}` (follows its `jobs:changed`) |
-| `assistant:event` | the assistant's chat stream — a bare, `type`-tagged `AssistantEvent` |
+| `assistant:event` | a bare, `type`-tagged `AssistantEvent` ([the assistant](assistant-rules-and-check.md)) |
 
 ## Field casing
 

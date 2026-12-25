@@ -1,8 +1,7 @@
-import type { ProcessId, ProjectId } from "../../ipc/types";
+import type { ProjectId } from "../../ipc/types";
 import { useFloorStore } from "../../state/floorStore";
-import { useProcessStore } from "../../state/processStore";
 import { bounds, frame, zoomAt } from "./geometry";
-import { getRooms, roomOf } from "./rooms";
+import { getRooms } from "./rooms";
 
 export function jumpTo(target: "all" | ProjectId): void {
   const rooms = getRooms();
@@ -25,12 +24,4 @@ export function jumpTo(target: "all" | ProjectId): void {
 export function zoomBy(factor: number): void {
   const { camera, viewport, setCamera } = useFloorStore.getState();
   setCamera(zoomAt(camera, viewport.w / 2, viewport.h / 2, factor));
-}
-
-/** jumpTo the agent's room and make it the active process; nothing when it has no room (removed). */
-export function showAgent(processId: ProcessId): void {
-  const room = roomOf(processId, getRooms());
-  if (!room) return;
-  jumpTo(room.project.id);
-  useProcessStore.getState().setActiveProcess(processId);
 }

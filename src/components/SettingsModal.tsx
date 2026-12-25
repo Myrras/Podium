@@ -3,7 +3,7 @@
  * Windows the WSL backend), Agents
  * (per-adapter command override + default arguments, the argument merge
  * mode, and when exited agents are removed), Assistant (autonomy mode, rules,
- * desktop notifications, external polling), and
+ * desktop notifications, external polling, trusted colleagues), and
  * MCP (one-click registration of the stdio bridge with external clients like
  * Claude Code and Auggie).
  */
@@ -21,10 +21,12 @@ import {
 import { useAssistantStore } from "../state/assistantStore";
 import { useIssueStore } from "../state/issueStore";
 import { useLayoutStore } from "../state/layoutStore";
-import { AUTONOMY_LABELS } from "./AssistantPane";
 import { isWindows } from "../lib/platform";
-import { chatSubagents, isSubagentLive } from "../lib/subagents";
 import {
+  assistantColleagueAutoAnswer,
+  assistantColleagueRemove,
+  assistantColleaguesGet,
+  assistantColleagueTrust,
   agentSettingsGet,
   agentSettingsSetAdapter,
   agentSettingsSetDefaultAdapter,
@@ -46,8 +48,8 @@ import type {
   IssueProvider,
   AgentAdapterConfig,
   AgentSettingsDto,
-  AutonomyMode,
   BackendSettingsDto,
+  Colleagues,
   McpClientInfo,
   MergeMode,
   SweepScopeEntry,
@@ -192,7 +194,7 @@ function McpClientCard({
       <small className={styles.rowHelp}>
         {client.installed
           ? isApp
-            ? "Podium is registered. The app can use Podium's MCP tools and talk to the assistant."
+            ? "Podium is registered. The app can use Podium's MCP tools."
             : "Podium is registered — agents in this client can use Podium's MCP tools."
           : client.cliAvailable
             ? isApp
@@ -418,9 +420,9 @@ function ScopeList({
 const POLLING_INTERVALS = [0, 5, 10, 15, 30, 60];
 
 /**
- * Assistant tab: the same autonomy setting the chat panel's header exposes
- * (both mirror the one persisted value), desktop notifications, and the
- * external-source (Slack/Teams) check's interval and what it reads.
+ * Assistant tab: whether a new job starts at once, the user's rules, desktop
+ * notifications, the external-source (Slack/Teams) check's interval and what it reads, and the
+ * colleagues whose requests start by themselves.
  */
 function AssistantTab() {
   const autonomy = useAssistantStore((s) => s.autonomy);
@@ -436,24 +438,6 @@ function AssistantTab() {
   const intervals = [
     ...new Set([...POLLING_INTERVALS, polling.intervalMinutes]),
   ].sort((a, b) => a - b);
-  const newConversation = useAssistantStore((s) => s.newConversation);
-  // Queued or running sub-agents make a reset a question: their results
-  // would go to the new conversation, which may not be what the user wants.
-  const liveSubagents = useAssistantStore(
-    (s) => chatSubagents(s.subagents).filter(isSubagentLive).length,
-  );
-  const [askKeep, setAskKeep] = useState(false);
-  // The question only stands while there is something to keep: once the last
-  // one ends (or is stopped from the panel) it is withdrawn, and the next
-  // Reset simply resets. Adjusted during render, not in an effect, so the
-  // box never shows a count of zero.
-  if (askKeep && liveSubagents === 0) setAskKeep(false);
-
-  function reset(stopSubagents: boolean) {
-    setAskKeep(false);
-    void newConversation(stopSubagents);
-  }
-
   useEffect(() => {
     void loadAutonomy();
     void loadProactivity();
@@ -463,21 +447,23 @@ function AssistantTab() {
   return (
     <>
       <section className={styles.section}>
-        <h3 className={styles.sectionLabel}>Autonomy</h3>
+        <h3 className={styles.sectionLabel}>New jobs</h3>
         <small className={styles.rowHelp}>
-          How much the assistant may do without asking. Anything it may not do
-          on its own shows up as a card to confirm in the chat.
+          Whether an agent starts on your job at once. One that only looks
+          something up always does.
         </small>
         <select
-          aria-label="Assistant autonomy"
-          value={autonomy}
-          onChange={(e) => void setAutonomy(e.target.value as AutonomyMode)}
+          aria-label="New jobs"
+          // "Ask before risky actions" of an older Podium also starts at once.
+          value={autonomy === "propose-all" ? "propose-all" : "full"}
+          onChange={(e) =>
+            void setAutonomy(
+              e.target.value === "propose-all" ? "propose-all" : "full",
+            )
+          }
         >
-          {Object.entries(AUTONOMY_LABELS).map(([mode, label]) => (
-            <option key={mode} value={mode}>
-              {label}
-            </option>
-          ))}
+          <option value="full">Start at once</option>
+          <option value="propose-all">Ask me first</option>
         </select>
       </section>
 
@@ -487,7 +473,7 @@ function AssistantTab() {
         <h3 className={styles.sectionLabel}>Notifications</h3>
         <SettingToggle
           label="Desktop notifications"
-          help="Desktop notifications when an agent asks a question, crashes or is ready to review. Does not affect the Slack/Teams check."
+          help="When a job or an agent asks you something, has a result or crashes. Does not affect the Slack/Teams check."
           value={proactive}
           onChange={(enabled) => void setProactivity(enabled)}
         />
@@ -556,53 +542,109 @@ function AssistantTab() {
         />
       </section>
 
-      <section className={styles.section}>
-        <h3 className={styles.sectionLabel}>Conversation</h3>
-        <small className={styles.rowHelp}>
-          Day to day you stay in the one ongoing session. Resetting starts a
-          fresh conversation; your rules are kept.
-        </small>
-        <button
-          type="button"
-          onClick={() => (liveSubagents > 0 ? setAskKeep(true) : reset(false))}
-        >
-          Reset conversation
-        </button>
-        {askKeep && (
-          <div
-            className={styles.confirmBox}
-            role="group"
-            aria-label="Helpers still running"
-          >
-            <p className={styles.confirmText}>
-              {liveSubagents === 1
-                ? "A helper is still running or queued."
-                : `${liveSubagents} helpers are still running or queued.`}{" "}
-              Kept, they report into the new conversation.
-            </p>
-            <div className={styles.editActions}>
-              <button type="button" onClick={() => setAskKeep(false)}>
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="danger"
-                onClick={() => reset(true)}
-              >
-                Stop them
-              </button>
-              <button
-                type="button"
-                className="primary"
-                onClick={() => reset(false)}
-              >
-                Keep running
-              </button>
-            </div>
-          </div>
-        )}
-      </section>
+      <ColleaguesSection />
     </>
+  );
+}
+
+const SOURCE_LABELS: Record<string, string> = {
+  slack: "Slack",
+  teams: "Teams",
+};
+
+/**
+ * The colleagues the user trusts. Only someone who wrote before can be added,
+ * by the job they asked for: an id is never typed.
+ */
+function ColleaguesSection() {
+  const [list, setList] = useState<Colleagues | null>(null);
+  const [adding, setAdding] = useState("");
+
+  const run = (change: Promise<Colleagues>) =>
+    void change
+      .then((next) => {
+        setList(next);
+        setAdding("");
+      })
+      .catch((e) => toastError(toIpcError(e).message));
+
+  useEffect(() => run(assistantColleaguesGet()), []);
+
+  const { trusted, known } = list ?? { trusted: [], known: [] };
+  return (
+    <section className={styles.section}>
+      <h3 className={styles.sectionLabel}>Colleagues</h3>
+      <small className={styles.rowHelp}>
+        An agent starts at once on what these colleagues ask, and you are asked
+        first for everyone else. Either way it can only read until you allow
+        changes on the job.
+      </small>
+      {trusted.map((c) => {
+        const source = SOURCE_LABELS[c.source] ?? c.source;
+        return (
+          <div
+            key={`${c.source} ${c.id}`}
+            className={styles.clientCard}
+            role="group"
+            aria-label={`${c.name} (${source})`}
+          >
+            <div className={styles.clientHeader}>
+              <span className={styles.clientName}>{c.name}</span>
+              <span className={styles.clientBadge}>{source}</span>
+              <div className={`${styles.clientActions} ${styles.pushRight}`}>
+                <button
+                  type="button"
+                  aria-label={`Remove ${c.name}`}
+                  onClick={() => run(assistantColleagueRemove(c.source, c.id))}
+                >
+                  Remove
+                </button>
+              </div>
+            </div>
+            <SettingToggle
+              label="Answers go out by themselves"
+              help="Only in the conversation where you started trusting them."
+              value={c.autoAnswer}
+              onChange={(enabled) =>
+                run(assistantColleagueAutoAnswer(c.source, c.id, enabled))
+              }
+            />
+          </div>
+        );
+      })}
+      {known.length > 0 ? (
+        <form
+          className={styles.clientCommandRow}
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (adding) run(assistantColleagueTrust(adding));
+          }}
+        >
+          <select
+            aria-label="Colleague who wrote before"
+            value={adding}
+            onChange={(e) => setAdding(e.target.value)}
+          >
+            <option value="">Someone who wrote before…</option>
+            {known.map((k) => (
+              <option key={k.job} value={k.job}>
+                {`${k.name} (${k.source}): ${k.title}`}
+              </option>
+            ))}
+          </select>
+          <button type="submit" disabled={!adding}>
+            Add
+          </button>
+        </form>
+      ) : (
+        list &&
+        trusted.length === 0 && (
+          <small className={styles.rowHelp}>
+            Nobody has written yet. You can add someone once they have.
+          </small>
+        )
+      )}
+    </section>
   );
 }
 

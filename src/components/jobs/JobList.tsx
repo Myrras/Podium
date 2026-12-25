@@ -3,12 +3,11 @@
 import { useState } from "react";
 
 import type { JobSummary } from "../../ipc/jobs";
-import { EXAMPLE_REQUESTS, groupJobs, jobAgentKeys } from "../../lib/jobs";
+import { EXAMPLE_REQUESTS, groupJobs } from "../../lib/jobs";
 import { useAssistantStore } from "../../state/assistantStore";
 import { useJobStore } from "../../state/jobStore";
 import { useProjectStore } from "../../state/projectStore";
 import { CaretIcon } from "../icons";
-import { ResponsesSection } from "../ResponsesSection";
 import { JobCard } from "./JobCard";
 import type { JobTab } from "./JobThread";
 import styles from "./JobList.module.css";
@@ -22,7 +21,6 @@ export function JobList({
 }) {
   const jobs = useJobStore((s) => s.jobs);
   const order = useJobStore((s) => s.order);
-  const responses = useAssistantStore((s) => s.responses);
   const hasProject = useProjectStore((s) => s.projects.length > 0);
   const [doneOpen, setDoneOpen] = useState<boolean>();
   const [limit, setLimit] = useState(DONE_PAGE);
@@ -30,9 +28,6 @@ export function JobList({
   const [last, setLast] = useState<string>();
 
   const { forYou, underway, done } = groupJobs(jobs, order);
-  // An agent with a job is already a card here.
-  const agentKeys = jobAgentKeys(jobs);
-  const hasResponses = responses.some((r) => !agentKeys.has(r.key));
 
   const lastAt = done.findIndex((j) => j.id === last);
   const showDone = doneOpen ?? lastAt >= 0;
@@ -54,7 +49,7 @@ export function JobList({
     </ul>
   );
 
-  if (order.length === 0 && !hasResponses) {
+  if (order.length === 0) {
     // Without a project the welcome screen says where to start.
     if (!hasProject) return <p className={styles.empty}>Nothing on the go.</p>;
     return (
@@ -78,11 +73,10 @@ export function JobList({
 
   return (
     <div className={styles.list}>
-      {(forYou.length > 0 || hasResponses) && (
+      {forYou.length > 0 && (
         <section aria-label="For you">
           <h2 className={styles.heading}>For you</h2>
           {cards(forYou)}
-          {hasResponses && <ResponsesSection hideKeys={agentKeys} />}
         </section>
       )}
       {underway.length > 0 && (

@@ -4,11 +4,11 @@
 //! [`tools`].
 //!
 //! ## Secrets
-//! Two bearer tokens are generated per app run and live only in memory and in
-//! the 0600 config files under `config_dir` (wiped on every [`start`]): one in
-//! the per-agent client configs, one in `server.json`, the discovery file for
-//! the stdio bridge ([`bridge`]). They are never logged and never cross the
-//! Tauri IPC bridge.
+//! The bearer token is generated per app run and lives only in memory and in
+//! the 0600 config files under `config_dir` (wiped on every [`start`]): the
+//! per-agent client configs and `server.json`, the discovery file for the
+//! stdio bridge ([`bridge`]). It is never logged and never crosses the Tauri
+//! IPC bridge.
 
 pub mod bridge;
 pub mod cli;
@@ -36,12 +36,6 @@ use crate::orchestrator::Orchestrator;
 pub(crate) use job_tools::JOB_TOOLS;
 use tools::PodiumTools;
 
-/// Endpoint the personal assistant connects to. Same tools and same bearer
-/// token as the agents' `/mcp`, but calls arriving here go through the
-/// autonomy gate (see [`crate::assistant`]) — the route is the assistant's
-/// identity on this server.
-pub const ASSISTANT_PATH: &str = "/mcp-assistant";
-
 /// Endpoint a *lookup* sub-agent connects to: same bearer token, but it only
 /// serves the read-only tools and the ones to report and ask with, and refuses
 /// every other call outright (see [`tools::PodiumTools::new_lookup`]). A lookup runs
@@ -49,19 +43,9 @@ pub const ASSISTANT_PATH: &str = "/mcp-assistant";
 /// server, not by the tool names the CLI hides from it.
 pub const LOOKUP_PATH: &str = "/mcp-lookup";
 
-/// Endpoint project agents, full sub-agents and the CLI subcommands use.
+/// Endpoint project agents, full sub-agents, the CLI subcommands and the
+/// stdio bridge use.
 pub const AGENT_PATH: &str = "/mcp";
-
-/// Endpoint of the stdio bridge, so of the external apps the user registered:
-/// the agents' tools plus the two that talk to the assistant as the user's
-/// messenger. It takes only the token in `server.json`, which no config
-/// Podium hands its own sessions carries.
-pub const EXTERNAL_PATH: &str = "/mcp-external";
-
-/// Set in the environment of the assistant's and the sweep's session, so a
-/// bridge they start (the user's own `podium` registration) knows it is not
-/// serving an external app. Agents have `PODIUM_PROCESS_ID` for that.
-pub(crate) const OWN_SESSION_ENV: &str = "PODIUM_OWN_SESSION";
 
 /// Request header carrying a session's caller key: a secret only that
 /// session's MCP config holds, by which the server tells which agent or
@@ -84,8 +68,7 @@ impl McpServer {
         &self.url
     }
 
-    /// The per-run bearer token Podium's own sessions use (the bridge has its
-    /// own, in `server.json`). Never log this and never send it to the
+    /// The per-run bearer token. Never log this and never send it to the
     /// frontend; it is exposed only so adapters/tests can authenticate.
     pub fn token(&self) -> &str {
         &self.token
@@ -138,15 +121,6 @@ pub async fn start_with_answer_wait(
         Arc::new(LocalSessionManager::default()),
         StreamableHttpServerConfig::default().with_cancellation_token(cancel.child_token()),
     );
-    let assistant_service = StreamableHttpService::new(
-        {
-            let orchestrator = Arc::clone(&orchestrator);
-            move || Ok(PodiumTools::new_assistant(Arc::clone(&orchestrator)))
-        },
-        Arc::new(LocalSessionManager::default()),
-        StreamableHttpServerConfig::default().with_cancellation_token(cancel.child_token()),
-    );
-
     let lookup_service = StreamableHttpService::new(
         {
             let orchestrator = Arc::clone(&orchestrator);
@@ -156,39 +130,13 @@ pub async fn start_with_answer_wait(
         StreamableHttpServerConfig::default().with_cancellation_token(cancel.child_token()),
     );
 
-    let external_service = StreamableHttpService::new(
-        {
-            let orchestrator = Arc::clone(&orchestrator);
-            move || Ok(PodiumTools::new_external(Arc::clone(&orchestrator)))
-        },
-        Arc::new(LocalSessionManager::default()),
-        StreamableHttpServerConfig::default().with_cancellation_token(cancel.child_token()),
-    );
-
-    // Two tokens, so a session Podium launched cannot reach the external
-    // route with the token in its own config. The bridge's token also opens
-    // the agents' route: a bridge inside an agent session falls back to it.
-    let external_token = generate_token();
-    let auth = |tokens: &[&str]| {
-        let state = AuthState {
-            tokens: tokens.iter().map(|t| Arc::from(*t)).collect(),
-        };
-        middleware::from_fn_with_state(state, require_bearer)
+    let auth = AuthState {
+        token: Arc::from(token.as_str()),
     };
     let router = Router::new()
-        .nest_service(ASSISTANT_PATH, assistant_service)
         .nest_service(LOOKUP_PATH, lookup_service)
-        .layer(auth(&[&token]))
-        .merge(
-            Router::new()
-                .nest_service(AGENT_PATH, service)
-                .layer(auth(&[&token, &external_token])),
-        )
-        .merge(
-            Router::new()
-                .nest_service(EXTERNAL_PATH, external_service)
-                .layer(auth(&[&external_token])),
-        );
+        .nest_service(AGENT_PATH, service)
+        .layer(middleware::from_fn_with_state(auth, require_bearer));
 
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let addr = listener.local_addr()?;
@@ -200,7 +148,7 @@ pub async fn start_with_answer_wait(
     // every (re)connect.
     crate::agent::write_private(
         &config_dir.join("server.json"),
-        &serde_json::json!({ "url": url, "token": external_token }).to_string(),
+        &serde_json::json!({ "url": url, "token": token }).to_string(),
     )?;
 
     let shutdown = cancel.clone();
@@ -225,11 +173,11 @@ pub async fn start_with_answer_wait(
 
 #[derive(Clone)]
 struct AuthState {
-    tokens: Arc<[Arc<str>]>,
+    token: Arc<str>,
 }
 
-/// Reject any request whose `Authorization: Bearer …` does not match one of
-/// the route's per-run tokens. Without this, any local process could drive Podium.
+/// Reject any request whose `Authorization: Bearer …` does not match the
+/// per-run token. Without this, any local process could drive Podium.
 async fn require_bearer(
     State(auth): State<AuthState>,
     request: Request,
@@ -240,11 +188,7 @@ async fn require_bearer(
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|presented| {
-            auth.tokens
-                .iter()
-                .any(|token| constant_time_eq(presented.as_bytes(), token.as_bytes()))
-        });
+        .is_some_and(|presented| constant_time_eq(presented.as_bytes(), auth.token.as_bytes()));
     if authorized {
         Ok(next.run(request).await)
     } else {

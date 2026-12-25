@@ -1,7 +1,9 @@
 //! The Front office: agents on a job without a project. They are the
 //! sub-agent machinery's processes ([`crate::subagent`]), so they share its
 //! cap and its line, but they belong to their job: its thread hears from them,
-//! the assistant does not, and they come back on their CLI session.
+//! and they come back on their CLI session.
+
+use std::path::{Path, PathBuf};
 
 use super::{Hub, Orchestrator, LOCK_POISONED};
 use crate::agent::session_memory;
@@ -14,8 +16,18 @@ use crate::subagent::SubagentPhase;
 /// The status line of a job whose agent has no slot yet.
 pub(super) const WAITING_IN_LINE: &str = "Waiting in line: it starts when another agent is done";
 
-/// What a sub-agent on a job starts with, besides its task.
-pub(super) struct OnJob {
+/// Where an agent on a colleague's job runs, in the assistant's workspace: a
+/// folder per job, since the others leave their work in the workspace itself.
+/// It stays the same when the user allows changes, as the CLI finds a session
+/// back by its folder.
+// shortcut: nothing removes them, and they are as good as empty. Take one away
+// with its job once agents that were allowed changes leave much behind.
+pub(super) fn colleague_folder(workspace: &Path, job: JobId) -> PathBuf {
+    workspace.join("colleagues").join(job.to_string())
+}
+
+/// What a helper starts with, besides its task.
+pub struct OnJob {
     pub job: JobId,
     /// The CLI session to go on with; a new one when `None`.
     pub session: Option<String>,
@@ -24,10 +36,11 @@ pub(super) struct OnJob {
 }
 
 impl Orchestrator {
-    /// Whether sub-agent `id` works on a job.
-    pub(crate) fn subagent_on_job(&self, id: ProcessId) -> bool {
+    /// Whether the agent in this process was started so that it can only read:
+    /// it is on a colleague's job, also before the job names the process.
+    pub(crate) fn only_reads(&self, id: ProcessId) -> bool {
         let inner = self.inner.lock().expect(LOCK_POISONED);
-        inner.subagents.get(&id).is_some_and(|r| r.job.is_some())
+        inner.processes.get(&id).is_some_and(|p| p.only_reads)
     }
 
     /// Bring back the agent of a job without a project, on its CLI session and
@@ -79,7 +92,7 @@ impl Orchestrator {
         };
         let name = Some(agent.name.clone());
         let spawned = match self
-            .start_subagent(kind, &job.summary.title, name, None, true, Some(on))
+            .start_subagent(kind, &job.summary.title, name, on)
             .await
         {
             // Another call was first.
@@ -120,7 +133,7 @@ impl Orchestrator {
     pub(super) fn office_agent_ended(&self, process: ProcessId) -> bool {
         let inner = self.inner.lock().expect(LOCK_POISONED);
         let status = inner.processes.get(&process).map(|p| &p.status);
-        let record = inner.subagents.get(&process).filter(|r| r.job.is_some());
+        let record = inner.subagents.get(&process);
         record.is_some_and(|r| {
             r.phase.is_ended()
                 || !matches!(
@@ -166,7 +179,7 @@ impl Hub {
             let record = inner.subagents.get(&id);
             record
                 .filter(|r| r.phase != SubagentPhase::Queued)
-                .and_then(|r| r.job)
+                .map(|r| r.job)
         };
         let Some(job) = job else { return };
         let cleared = self.jobs.edit(job, |job| {
@@ -181,27 +194,30 @@ impl Hub {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::path::{Path, PathBuf};
+pub(super) mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use serde_json::{json, Value};
 
     use super::*;
-    use crate::agent::{AdapterRegistry, AgentAdapter, AgentLaunchCtx, LaunchPlan, CLAUDE_CODE};
+    use crate::agent::{
+        AdapterRegistry, AgentAdapter, AgentLaunchCtx, LaunchPlan, AUGGIE, CLAUDE_CODE,
+    };
     use crate::assistant::{AssistantConfig, AutonomyMode};
     use crate::jobs::{JobOrigin, JobState, JobSummary};
     use crate::mcp::McpServer;
     use crate::platform::WslBackend;
-    use crate::subagent::{SubagentConfig, SubagentInfo, SubagentKind};
+    use crate::subagent::{SubagentConfig, SubagentInfo};
 
     /// Claude Code's own launch line, run by a script that notes what it got
     /// and then sits there, or crashes.
-    struct FakeCli {
+    pub(in crate::orchestrator) struct FakeCli {
         script: String,
         /// The sessions the CLI has a transcript of.
         stored: Mutex<Vec<String>>,
+        pub(in crate::orchestrator) missing: AtomicBool,
     }
 
     impl AgentAdapter for FakeCli {
@@ -229,19 +245,19 @@ mod tests {
         }
 
         fn is_available(&self, _: Option<&WslBackend>) -> bool {
-            true
+            !self.missing.load(Ordering::SeqCst)
         }
     }
 
-    struct Rig {
-        orch: Arc<Orchestrator>,
+    pub(in crate::orchestrator) struct Rig {
+        pub(in crate::orchestrator) orch: Arc<Orchestrator>,
         server: McpServer,
-        cli: Arc<FakeCli>,
-        dir: PathBuf,
+        pub(in crate::orchestrator) cli: Arc<FakeCli>,
+        pub(in crate::orchestrator) dir: PathBuf,
     }
 
     /// One run of Podium on the data in `dir`, with room for one sub-agent.
-    async fn open(dir: &Path) -> Rig {
+    pub(in crate::orchestrator) async fn open(dir: &Path) -> Rig {
         let cli = Arc::new(FakeCli {
             script: script(
                 dir,
@@ -254,6 +270,7 @@ mod tests {
                 ),
             ),
             stored: Mutex::default(),
+            missing: AtomicBool::default(),
         });
         let config = SubagentConfig {
             max_running: 1,
@@ -265,8 +282,20 @@ mod tests {
         open_with(dir, workspace, Arc::clone(&cli) as _, config, cli).await
     }
 
+    /// The same with the real Claude Code.
+    #[cfg(unix)]
+    pub(in crate::orchestrator) async fn open_real(dir: &Path, workspace: PathBuf) -> Rig {
+        let cli = Arc::new(FakeCli {
+            script: String::new(),
+            stored: Mutex::default(),
+            missing: AtomicBool::default(),
+        });
+        let config = SubagentConfig::default();
+        open_with(dir, workspace, Arc::new(CLAUDE_CODE), config, cli).await
+    }
+
     /// An executable shell script in `dir`; its path.
-    fn script(dir: &Path, name: &str, body: String) -> String {
+    pub(in crate::orchestrator) fn script(dir: &Path, name: &str, body: String) -> String {
         let path = dir.join(name);
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
         #[cfg(unix)]
@@ -277,7 +306,7 @@ mod tests {
         path.to_string_lossy().into_owned()
     }
 
-    async fn open_with(
+    pub(in crate::orchestrator) async fn open_with(
         dir: &Path,
         workspace: PathBuf,
         adapter: Arc<dyn AgentAdapter>,
@@ -285,12 +314,10 @@ mod tests {
         cli: Arc<FakeCli>,
     ) -> Rig {
         let orch = Orchestrator::new()
-            .with_adapters(AdapterRegistry::new(vec![adapter]))
+            .with_adapters(AdapterRegistry::new(vec![adapter, Arc::new(AUGGIE)]))
             .with_subagent_config(config);
         orch.set_agent_settings_path(dir.join("agents.json"));
-        orch.set_assistant_autonomy(AutonomyMode::Full)
-            .await
-            .unwrap();
+        orch.set_assistant_autonomy(AutonomyMode::Full).unwrap();
         orch.set_jobs_path(dir.join("jobs.json"));
         let router = script(
             dir,
@@ -317,7 +344,10 @@ mod tests {
         }
     }
 
-    async fn until<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
+    pub(in crate::orchestrator) async fn until<T>(
+        what: &str,
+        mut look: impl FnMut() -> Option<T>,
+    ) -> T {
         for _ in 0..1000 {
             if let Some(found) = look() {
                 return found;
@@ -328,7 +358,7 @@ mod tests {
     }
 
     /// The value after `flag`.
-    fn after<'a>(argv: &'a [String], flag: &str) -> &'a str {
+    pub(in crate::orchestrator) fn after<'a>(argv: &'a [String], flag: &str) -> &'a str {
         let at = argv.iter().position(|a| a == flag);
         &argv[at.unwrap_or_else(|| panic!("no {flag}")) + 1]
     }
@@ -340,11 +370,7 @@ mod tests {
         }
 
         async fn ask(&self, request: &str, kind: &str, title: &str) -> JobSummary {
-            let answer = json!({ "project": "office", "kind": kind, "title": title }).to_string();
-            let line = json!({
-                "type": "result", "subtype": "success", "is_error": false, "result": answer,
-            });
-            std::fs::write(self.dir.join("routed"), format!("{line}\n")).unwrap();
+            self.route(json!({ "project": "office", "kind": kind, "title": title }));
             let id = self
                 .orch
                 .job_create(request, None, JobOrigin::You, vec![])
@@ -358,11 +384,20 @@ mod tests {
             .await
         }
 
-        fn summary(&self, id: JobId) -> JobSummary {
+        /// What the router says from now on.
+        pub(in crate::orchestrator) fn route(&self, answer: Value) {
+            let line = json!({
+                "type": "result", "subtype": "success", "is_error": false,
+                "result": answer.to_string(),
+            });
+            std::fs::write(self.dir.join("routed"), format!("{line}\n")).unwrap();
+        }
+
+        pub(in crate::orchestrator) fn summary(&self, id: JobId) -> JobSummary {
             self.orch.job_get(id).unwrap().summary
         }
 
-        fn process(&self, id: JobId) -> ProcessId {
+        pub(in crate::orchestrator) fn process(&self, id: JobId) -> ProcessId {
             self.summary(id).agent.unwrap().process_id.unwrap()
         }
 
@@ -372,7 +407,7 @@ mod tests {
         }
 
         fn row(&self, process: ProcessId) -> Option<SubagentInfo> {
-            let rows = self.orch.list_subagents();
+            let rows = self.orch.helpers();
             rows.into_iter().find(|s| s.id == process)
         }
 
@@ -384,7 +419,7 @@ mod tests {
         }
 
         /// What the CLI of `process` was started with.
-        async fn argv(&self, process: ProcessId) -> Vec<String> {
+        pub(in crate::orchestrator) async fn argv(&self, process: ProcessId) -> Vec<String> {
             let file = self.dir.join(format!("argv-{process}"));
             until("a launch", || {
                 let argv = std::fs::read_to_string(&file).ok()?;
@@ -393,22 +428,22 @@ mod tests {
             .await
         }
 
-        fn stored(&self, session: &str) {
+        pub(in crate::orchestrator) fn stored(&self, session: &str) {
             self.cli.stored.lock().unwrap().push(session.to_string());
         }
 
-        fn chat(&self) -> usize {
-            self.orch.assistant_transcript().len()
-        }
-
-        async fn stop(self) {
+        pub(in crate::orchestrator) async fn stop(self) {
             self.server.stop();
             self.orch.shutdown().await;
         }
     }
 
     /// An MCP request as the CLI started with `argv` makes it.
-    async fn request(argv: &[String], method: &str, params: Value) -> Value {
+    pub(in crate::orchestrator) async fn request(
+        argv: &[String],
+        method: &str,
+        params: Value,
+    ) -> Value {
         let config = std::fs::read_to_string(after(argv, "--mcp-config")).unwrap();
         let config: Value = serde_json::from_str(&config).unwrap();
         let server = &config["mcpServers"]["podium"];
@@ -447,7 +482,11 @@ mod tests {
             .unwrap_or_else(|| panic!("no answer in {answer}"))
     }
 
-    async fn call(argv: &[String], tool: &str, args: Value) -> Result<String, String> {
+    pub(in crate::orchestrator) async fn call(
+        argv: &[String],
+        tool: &str,
+        args: Value,
+    ) -> Result<String, String> {
         let params = json!({ "name": tool, "arguments": args });
         let answer = request(argv, "tools/call", params).await;
         match answer["error"]["message"].as_str() {
@@ -459,7 +498,7 @@ mod tests {
         }
     }
 
-    async fn tools(argv: &[String]) -> Vec<String> {
+    pub(in crate::orchestrator) async fn tools(argv: &[String]) -> Vec<String> {
         let answer = request(argv, "tools/list", json!({})).await;
         let tools = answer["result"]["tools"].as_array().unwrap().iter();
         let mut names: Vec<String> = tools
@@ -469,7 +508,7 @@ mod tests {
         names
     }
 
-    const READS: [&str; 9] = [
+    const READS: [&str; 8] = [
         "get_board",
         "get_process_output",
         "get_process_status",
@@ -478,10 +517,9 @@ mod tests {
         "list_scratchpads",
         "list_todos",
         "list_worktrees",
-        "verify_sender",
     ];
 
-    fn sorted(tools: &[&str]) -> Vec<String> {
+    pub(in crate::orchestrator) fn sorted(tools: &[&str]) -> Vec<String> {
         let mut tools: Vec<String> = [&READS, tools]
             .concat()
             .iter()
@@ -509,11 +547,6 @@ mod tests {
             tools(&argv).await,
             sorted(&["job_ask", "job_done", "job_update"])
         );
-        let own = json!({ "process_id": process.to_string(), "summary": "x", "question": "x" });
-        for tool in ["report_to_assistant", "ask_assistant"] {
-            let refused = call(&argv, tool, own.clone()).await.unwrap_err();
-            assert!(refused.contains("job_done"), "{refused}");
-        }
         for tool in ["add_todo", "spawn_agent", "stop_process", "rename_session"] {
             let refused = call(&argv, tool, json!({})).await.unwrap_err();
             assert!(refused.contains("not available"), "{tool}: {refused}");
@@ -552,10 +585,8 @@ mod tests {
         })
         .await;
         let listed = tools(&next_argv).await;
-        assert_eq!(listed.len(), 36, "{listed:?}");
+        assert_eq!(listed.len(), 33, "{listed:?}");
         assert!(listed.iter().any(|t| t == "job_done"));
-        let refused = call(&next_argv, "ask_assistant", own).await.unwrap_err();
-        assert!(refused.contains("job_ask"), "{refused}");
 
         // Two at once bring back one agent, which waits for the slot.
         rig.stored(&session);
@@ -572,10 +603,6 @@ mod tests {
             ..agent.clone()
         };
         assert_eq!(job.agent, Some(expected));
-
-        // The chat's reset is not about them.
-        rig.orch.assistant_new_conversation(true).await;
-        assert_eq!(rig.row(next).unwrap().phase, SubagentPhase::Running);
 
         call(&next_argv, "job_done", json!({ "result": "Done." }))
             .await
@@ -617,31 +644,12 @@ mod tests {
         assert!(call(&argv, "job_done", json!({ "result": "Old" }))
             .await
             .is_err());
-        assert_eq!(rig.chat(), 0, "{:?}", rig.orch.assistant_transcript());
-
-        // One of the chat's own still reports there, and has no job tools.
-        let chats = rig
-            .orch
-            .spawn_subagent(SubagentKind::Lookup, "Count them", None, None)
-            .await
-            .unwrap()
-            .process_id;
-        let argv = rig.argv(chats).await;
-        assert_eq!(
-            tools(&argv).await,
-            sorted(&["ask_assistant", "report_to_assistant"])
-        );
-        let refused = call(&argv, "job_done", json!({ "result": "x" })).await;
-        assert!(refused.unwrap_err().contains("not available"));
-        let report = json!({ "process_id": chats.to_string(), "summary": "Three." });
-        call(&argv, "report_to_assistant", report).await.unwrap();
-        until("the chat to hear of it", || (rig.chat() > 0).then_some(())).await;
         rig.stop().await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
     #[cfg_attr(windows, ignore = "the fake CLIs are POSIX shell")]
-    async fn a_crash_or_a_stop_is_not_the_chats_business() {
+    async fn a_crash_or_a_stop_ends_it_and_a_lost_session_is_not_tried_again() {
         let dir = tempfile::tempdir().unwrap();
         let rig = open(dir.path()).await;
         let first = rig.job("full", "Sample script").await;
@@ -666,7 +674,6 @@ mod tests {
         // So that session is not tried again.
         let refused = rig.resume(first.id).await;
         assert!(matches!(refused, Err(CoreError::SessionNotFound)));
-        assert_eq!(rig.chat(), 0, "{:?}", rig.orch.assistant_transcript());
         rig.stop().await;
     }
 
@@ -692,7 +699,7 @@ mod tests {
         assert_eq!(after(&argv, "--resume"), session);
         assert_eq!(
             after(&argv, "--disallowedTools"),
-            crate::subagent::lookup_disallowed_tools(true).join(",")
+            crate::subagent::lookup_disallowed_tools().join(",")
         );
         let expected = JobAgent {
             process_id: Some(back),
@@ -734,17 +741,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let workspace = tempfile::tempdir_in(workspace).unwrap();
-        let rig = open_with(
-            dir.path(),
-            workspace.path().canonicalize().unwrap(),
-            Arc::new(CLAUDE_CODE),
-            SubagentConfig::default(),
-            Arc::new(FakeCli {
-                script: String::new(),
-                stored: Mutex::default(),
-            }),
-        )
-        .await;
+        let rig = open_real(dir.path(), workspace.path().canonicalize().unwrap()).await;
         let request = "This is a test. Ask me which colour I like best, red or blue, with the \
              job_ask tool. Then hand in only that colour as the result. Read no files.";
         let job = rig.ask(request, "lookup", "Favourite colour").await;
@@ -782,7 +779,6 @@ mod tests {
             assert!(result.contains("blue"), "it knows its session: {result}");
             let now = rig.summary(id).agent.unwrap();
             assert_eq!(now.session_id, agent.session_id);
-            assert_eq!(rig.chat(), 0);
             Ok::<_, String>(())
         }
         .await;
@@ -794,7 +790,7 @@ mod tests {
     impl Rig {
         /// [`until`], for as long as a real model may take. Shows the screen
         /// of `process` when it takes longer.
-        async fn see<T>(
+        pub(in crate::orchestrator) async fn see<T>(
             &self,
             process: ProcessId,
             what: &str,

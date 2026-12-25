@@ -34,8 +34,7 @@ function base64(file: File): Promise<string> {
   });
 }
 
-// ponytail: a second copy of AssistantChat's file rules, which it does not
-// export; the old chat is removed in the last wave.
+/** The attachment for a pasted or dropped file; `null` when an agent cannot read it. */
 async function toPending(file: File): Promise<Pending | null> {
   const id = crypto.randomUUID();
   if (file.type.startsWith("image/")) {
@@ -64,13 +63,10 @@ export function JobComposer({
   projectId,
   onCreated,
   autoFocus,
-  takesRequests,
 }: {
   projectId?: ProjectId;
   onCreated?: (id: string) => void;
   autoFocus?: boolean;
-  /** Takes the assistant's focus requests and handed-over text. One host only. */
-  takesRequests?: boolean;
 }) {
   const create = useJobStore((s) => s.create);
   const enabled = useAssistantStore((s) => s.enabled);
@@ -104,7 +100,7 @@ export function JobComposer({
   useEffect(() => {
     // Read fresh, so a repeated effect run cannot append it twice.
     const { draft, setDraft } = useAssistantStore.getState();
-    if (!takesRequests || draft === null) return;
+    if (draft === null) return;
     setDraft(null);
     // One example takes the place of another; anything typed stays.
     setText((current) =>
@@ -113,10 +109,10 @@ export function JobComposer({
         : draft,
     );
     setFocusTick((n) => n + 1);
-  }, [incoming, takesRequests]);
+  }, [incoming]);
   useEffect(() => {
-    if (takesRequests && focusRequest > 0) setFocusTick((n) => n + 1);
-  }, [focusRequest, takesRequests]);
+    if (focusRequest > 0) setFocusTick((n) => n + 1);
+  }, [focusRequest]);
   useEffect(() => {
     const el = ref.current;
     if (focusTick === 0 || !el) return;

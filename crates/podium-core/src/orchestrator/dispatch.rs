@@ -16,15 +16,13 @@ use uuid::Uuid;
 
 use super::office::{OnJob, WAITING_IN_LINE};
 use super::{AgentSpawn, Orchestrator, LOCK_POISONED};
-use crate::assistant::{
-    attachment_problem, requires_proposal_for, Attachment, AttachmentInfo, MAX_ATTACHMENTS,
-};
+use crate::assistant::{attachment_problem, Attachment, AutonomyMode, MAX_ATTACHMENTS};
 use crate::error::{CoreError, CoreResult};
 use crate::ids::{JobId, ProjectId};
 use crate::jobs::{
-    one_line, Asked, DispatchNotes, Job, JobAgent, JobOrigin, JobProject, JobState, JobSummary,
-    Owes, OwnWorktree, Place, QuestionTo, ThreadEntry, ThreadFrom, CANCEL, GO_ON, MAX_OPTIONS,
-    MAX_OPTION_CHARS, START,
+    always_for, one_line, Asked, DispatchNotes, Job, JobAgent, JobOrigin, JobProject, JobState,
+    JobSummary, Owes, OwnWorktree, Place, QuestionTo, ThreadEntry, ThreadFrom, CANCEL, GO_ON,
+    IGNORE, MAX_OPTIONS, MAX_OPTION_CHARS, START,
 };
 use crate::router::{self, Choice, Routed, RouterConfig, Said};
 use crate::subagent::{SubagentKind, SubagentPhase};
@@ -35,7 +33,7 @@ const NO_PROJECT: &str = "No project";
 /// That name comes from the repository's own `podium.yml`, so one of these
 /// never stands for the project: see [`Orchestrator::open_projects`].
 const RESERVED: [&str; 8] = [
-    START, CANCEL, TRY_AGAIN, NO_PROJECT, "Go on", "Ignore", "office", "unsure",
+    START, CANCEL, TRY_AGAIN, NO_PROJECT, GO_ON, IGNORE, "office", "unsure",
 ];
 
 /// Most rule text an agent gets: it travels on the agent's command line.
@@ -222,26 +220,26 @@ impl Orchestrator {
                     if self.jobs.get(id)?.thread.last() != job.thread.last() {
                         continue;
                     }
+                    // The router read a colleague's words, so what it makes of
+                    // them asks for no less confirmation. The agent only reads
+                    // either way.
+                    let kind = match summary.origin {
+                        JobOrigin::You => routed.kind,
+                        JobOrigin::Colleague { .. } => SubagentKind::Full,
+                    };
                     match routed.choice {
                         Choice::Project(at) => Place::Project(open[at].project.clone()),
-                        Choice::Office => Place::Office(routed.kind),
+                        Choice::Office => Place::Office(kind),
                         Choice::Unsure(found) => {
-                            self.ask_project(id, routed.kind, &found, &open)?;
+                            self.ask_project(id, kind, &found, &open)?;
                             return Ok(());
                         }
                     }
                 }
             };
-            let (tool, args) = match &place {
-                Place::Project(_) => ("spawn_agent", serde_json::Map::new()),
-                Place::Office(kind) => (
-                    "spawn_subagent",
-                    [("kind".to_string(), kind.as_str().into())]
-                        .into_iter()
-                        .collect(),
-                ),
-            };
-            if requires_proposal_for(self.assistant_autonomy(), tool, Some(&args)) {
+            // One that only looks something up changes nothing.
+            let reads = matches!(place, Place::Office(SubagentKind::Lookup));
+            if !reads && self.assistant_autonomy() == AutonomyMode::ProposeAll {
                 let question = format!("Start an agent {}?", describe(&place));
                 self.dispatch_ask(id, Asked::Start(place), &question, &[START, CANCEL])?;
                 return Ok(());
@@ -295,7 +293,7 @@ impl Orchestrator {
         memory: &[String],
     ) -> Option<Result<Routed, &'static str>> {
         let config = {
-            let assistant = self.assistant.config.lock().expect(LOCK_POISONED);
+            let assistant = self.assistant.lock().expect(LOCK_POISONED);
             RouterConfig::new(assistant.command.clone(), assistant.cwd.clone())
         };
         let request = router::Request {
@@ -347,6 +345,10 @@ impl Orchestrator {
         open: &[OpenProject],
     ) -> CoreResult<bool> {
         let job = self.jobs.get(id)?;
+        // A colleague's gets none: see `job_prompt`.
+        if job.summary.origin != JobOrigin::You {
+            return Ok(true);
+        }
         let size: usize = self.rules().on(root).iter().map(|r| r.text.len()).sum();
         let memory = self.rules_to_pick_from();
         if job.dispatch.rules.is_some() || size <= MAX_RULE_BYTES || memory.is_empty() {
@@ -521,8 +523,7 @@ impl Orchestrator {
                         // Decided here, so nobody is asked.
                         suggest_worktree: false,
                         subagent: None,
-                        subagent_lean: false,
-                        job: None,
+                        job: Some(id),
                         color,
                     })
                     .await?;
@@ -535,9 +536,7 @@ impl Orchestrator {
                     session: None,
                     color,
                 };
-                let spawned = self
-                    .start_subagent(*kind, &prompt, name, None, true, Some(on))
-                    .await?;
+                let spawned = self.start_subagent(*kind, &prompt, name, on).await?;
                 let status = match spawned.state {
                     SubagentPhase::Queued => WAITING_IN_LINE,
                     _ => "",
@@ -681,7 +680,7 @@ impl Orchestrator {
     fn keep_attachments(&self, id: JobId, attachments: Vec<Attachment>) {
         let mut files = Vec::new();
         for (at, attachment) in attachments.into_iter().enumerate() {
-            let name = AttachmentInfo::from(&attachment).name;
+            let name = attachment.name();
             let refused = match at < MAX_ATTACHMENTS {
                 true => attachment_problem(&attachment).map(str::to_string),
                 false => Some(format!("at most {MAX_ATTACHMENTS} files go with a job")),
@@ -762,14 +761,21 @@ impl Orchestrator {
                     .unwrap_or_else(|_| file.clone())
             })
             .collect();
-        // As they are now: one switched off since routing no longer counts.
-        let (rules, left_out) = self.job_rules(root, rules.as_deref());
-        let mut prompt = agent_prompt(job, &files, &rules, |text| {
-            [START, GO_ON, TRY_AGAIN, NO_PROJECT]
+        let is_button = |text: &str| {
+            [START, GO_ON, IGNORE, TRY_AGAIN, NO_PROJECT]
                 .iter()
                 .any(|button| text.trim().eq_ignore_ascii_case(button))
                 || find(open, text).is_some()
-        });
+        };
+        // The user's rules are not a colleague's to read, picked or not.
+        if let JobOrigin::Colleague { name, .. } = &job.summary.origin {
+            let always = always_for(name);
+            let prompt = agent_prompt(job, &files, &[], |text| text == always || is_button(text));
+            return (prompt, 0);
+        }
+        // As they are now: one switched off since routing no longer counts.
+        let (rules, left_out) = self.job_rules(root, rules.as_deref());
+        let mut prompt = agent_prompt(job, &files, &rules, is_button);
         if let Some(path) = made_worktree(job) {
             prompt.push_str(&worktree_note(wsl, path));
         }

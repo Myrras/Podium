@@ -17,24 +17,20 @@ use crate::agent::{
     AdapterInfo, AdapterRegistry, AgentLaunchCtx, LiveProcess, McpConnectInfo, RestartCommands,
 };
 use crate::assignment::AssignedAgent;
-use crate::assistant::{
-    AssistantConfig, AssistantEvent, AssistantManager, AssistantPolling, Attachment, AutonomyMode,
-    ExternalReply, ExternalView, ProposalAction, ProposalInfo, TranscriptEntry,
-};
+use crate::assistant::{AssistantConfig, AssistantEvent, AssistantPolling, AutonomyMode};
 use crate::boards::{BoardStore, CachedBoard};
 use crate::config::AgentsConfig;
 use crate::error::{CoreError, CoreResult};
 use crate::events::{EventBus, PodiumEvent};
 use crate::ids::{CommentId, JobId, LinkId, TodoId};
-use crate::ids::{PendingId, ProcessId, ProjectId, ProposalId, ResponseId, ScratchpadId};
-use crate::jobs::{JobAgent, JobState, JobStore, OwnWorktree};
+use crate::ids::{ProcessId, ProjectId, ScratchpadId};
+use crate::jobs::{JobAgent, JobOrigin, JobState, JobStore, OwnWorktree};
 use crate::platform::WslBackend;
 use crate::process::pty::{ExitCallback, PtyProcess, TermChunk};
 use crate::process::scrollback::{OutputActivity, ScrollbackBuffer};
 use crate::process::supervisor::{RestartState, SupervisorConfig};
 use crate::process::{ProcessInfo, ProcessKind, ProcessSpec, ProcessStatus, RestartPolicy};
 use crate::project::{self, ConfiguredProcess, ProjectSections};
-use crate::responses::{ResponseItem, ResponseKind, ResponseReason, ResponseState, ResponseStore};
 use crate::scratchpad::{ScratchpadInfo, ScratchpadStore};
 use crate::subagent::{
     SubagentBook, SubagentConfig, SubagentInfo, SubagentKind, SubagentPhase, SubagentRecord,
@@ -51,9 +47,11 @@ mod jobs;
 mod lifecycle;
 mod office;
 mod overlap;
+mod trust;
 
 pub use delivery::Delivery;
 pub use lifecycle::JobWatchConfig;
+pub use office::OnJob;
 
 /// Capacity (in chunks) of each process's raw-output broadcast channel.
 const CHUNK_CHANNEL_CAPACITY: usize = 1024;
@@ -69,12 +67,12 @@ const DEFAULT_ADAPTER_ID: &str = "claude-code";
 
 const LOCK_POISONED: &str = "orchestrator lock poisoned";
 
-/// Longest Responses item text kept; the rest is clipped.
-const MAX_RESPONSE_TEXT_CHARS: usize = 500;
+/// Longest text of an agent that finished; the rest is clipped.
+const MAX_FINISHED_TEXT: usize = 500;
 
-/// Why a process call refuses one of the assistant's sub-agents.
-const SUBAGENT_MANAGED: &str = "this is one of the assistant's sub-agents, which Podium starts \
-     and ends itself: spawn a new one with spawn_subagent instead";
+/// Why a process call refuses a helper.
+const SUBAGENT_MANAGED: &str =
+    "this is a helper, which Podium starts and ends itself: write on its job instead";
 
 /// How often a fresh sub-agent's output is checked for the folder-trust
 /// prompt, and how much of it (see [`Hub::watch_trust_prompt`]).
@@ -202,6 +200,8 @@ struct ManagedProcess {
     /// For an agent: the secret its MCP config carries (see
     /// [`Orchestrator::process_for_caller`]). A restart keeps the config.
     caller_key: Option<String>,
+    /// For an agent on a colleague's job: started so that it can only read.
+    only_reads: bool,
 }
 
 /// An agent's CLI session: the commands a restart picks from
@@ -316,7 +316,7 @@ struct Inner {
     /// folder trust is pre-accepted (see [`Orchestrator::set_claude_config`]);
     /// `None` leaves it alone.
     claude_config: Option<PathBuf>,
-    /// The assistant's sub-agents — kind, task and phase of each, keyed by
+    /// The helpers — kind, task and phase of each, keyed by
     /// process id. Their rows in `processes` live in the assistant's scope.
     subagents: SubagentBook,
     /// Where the exit handler hands a sub-agent's exit to the sub-agent
@@ -342,24 +342,6 @@ struct AssistantScope {
     /// The assistant's own backend (`platform::wsl()`), not one decided from
     /// the root: sub-agents run where the assistant does.
     wsl: Option<&'static WslBackend>,
-}
-
-/// Who a verified cross-session message came from, as resolved by
-/// [`Orchestrator::verify_peer_sender`].
-#[derive(Debug, Clone)]
-pub enum PeerSender {
-    /// The personal assistant's own session.
-    Assistant,
-    /// A live agent session Podium spawned.
-    Agent {
-        // Boxed: `ProcessInfo` dwarfs the unit variant otherwise.
-        process: Box<ProcessInfo>,
-        /// Display name of the project it runs in; `None` if that project has
-        /// since been closed.
-        project: Option<String>,
-    },
-    /// A live sub-agent of the assistant's (no project).
-    Subagent { process: Box<ProcessInfo> },
 }
 
 /// Owns all projects and processes; every UI/adapter goes through this.
@@ -392,14 +374,10 @@ pub struct Orchestrator {
     /// Agent sessions to resume on the next open of their project, keyed by
     /// root (`AgentSettings.remember_sessions`).
     session_memory: SessionMemoryStore,
-    /// The workspace-wide personal assistant session (chat panel). Also
-    /// holds the Responses list ([`Self::responses`]). Shared with the
-    /// sub-agent machinery's own tasks, which nudge it (see [`Hub`]).
-    assistant: Arc<AssistantManager>,
-    /// Serialises [`Self::set_assistant_enabled`]: the stored setting and the
-    /// manager's flag are two writes, and two toggles interleaving them could
-    /// leave the setting on while the flag is off (sends refused until restart).
-    assistant_toggle: tokio::sync::Mutex<()>,
+    /// How Podium runs the `claude` CLI for itself.
+    assistant: Mutex<AssistantConfig>,
+    /// The user's rules.
+    rules: crate::rules::RuleStore,
     /// The external sweep's own Haiku session ([`crate::sweep`]).
     sweep: Arc<SweepManager>,
     /// The sub-agents' cap and timings.
@@ -429,8 +407,8 @@ impl Orchestrator {
         let events = EventBus::new();
         Self {
             inner: Arc::new(Mutex::new(Inner::default())),
-            assistant: Arc::new(AssistantManager::new(events.clone())),
-            assistant_toggle: tokio::sync::Mutex::new(()),
+            assistant: Mutex::default(),
+            rules: crate::rules::RuleStore::default(),
             sweep: Arc::new(SweepManager::new()),
             jobs: Arc::new(JobStore::new(events.clone())),
             answer_waiters: Mutex::default(),
@@ -494,28 +472,17 @@ impl Orchestrator {
         self.scratchpads.set_path(path);
     }
 
-    /// Point the Responses list at its backing file (app data dir) and load
-    /// it. Until this is called, items are held in memory only.
-    pub fn set_responses_path(&self, path: PathBuf) {
-        self.responses().set_path(path);
-    }
-
-    /// The assistant's Responses list (survives restarts and new
-    /// conversations). Kept in the assistant's store so its queue can put
-    /// back the item of a reply it never delivered.
-    fn responses(&self) -> &ResponseStore {
-        self.assistant.store().responses()
-    }
-
-    /// Point the assistant at its CLI binary, working directory and the dir
-    /// holding its transcript + memory. Until this is called it uses the
-    /// `claude` on `PATH`, Podium's own cwd, and keeps the conversation in
-    /// memory only. The external sweep's session ([`crate::sweep`]) runs the
-    /// same binary in the same directory.
+    /// Set the CLI binary and working directory of the router and the external
+    /// sweep, and load the user's rules from the data dir. Until this is
+    /// called they use the `claude` on `PATH` and Podium's own cwd, and the
+    /// rules are in memory only.
     pub fn configure_assistant(&self, config: AssistantConfig) {
         self.sweep
             .set_launch(config.command.clone(), config.cwd.clone());
-        self.assistant.configure(config);
+        if let Some(dir) = &config.data_dir {
+            self.rules.load(dir);
+        }
+        *self.assistant.lock().expect(LOCK_POISONED) = config;
     }
 
     /// Point the external sweep's session at a binary / cwd and set its turn
@@ -534,172 +501,23 @@ impl Orchestrator {
             .map(|run| run.announce(self.events.clone()))
     }
 
-    /// Send a chat turn to the personal assistant, spawning its session on
-    /// first use. Replies arrive as [`PodiumEvent::AssistantEvent`]s.
-    ///
-    /// Returns whether it went straight into the session (`false` = it is
-    /// waiting behind a turn already running).
-    pub async fn assistant_send(&self, text: &str) -> CoreResult<bool> {
-        self.assistant_send_with_attachments(text, Vec::new()).await
-    }
-
-    /// Send a chat turn with attachments: an image always rides along inline
-    /// (read from disk first when only a path was given), anything else is
-    /// an absolute path for the assistant's own `Read` tool, or — with no
-    /// file on disk — inline text. An attachment over the limits is refused
-    /// on its own (a chat notice names it); the rest of the message still
-    /// goes.
-    pub async fn assistant_send_with_attachments(
-        &self,
-        text: &str,
-        attachments: Vec<Attachment>,
-    ) -> CoreResult<bool> {
-        if !self.assistant_enabled() {
-            return Err(CoreError::AssistantDisabled);
-        }
-        let mcp = self.mcp.lock().expect(LOCK_POISONED).clone();
-        self.assistant.send(text, attachments, mcp).await
-    }
-
-    /// Send the assistant a message on behalf of an external app and wait up
-    /// to `wait` for its reply. A turn that outlasts the wait goes on; its
-    /// reply is in [`Self::external_assistant_view`] later.
-    pub async fn message_assistant_externally(
-        &self,
-        text: &str,
-        wait: std::time::Duration,
-    ) -> CoreResult<ExternalReply> {
-        if !self.assistant_enabled() {
-            return Err(CoreError::AssistantDisabled);
-        }
-        let mcp = self.mcp.lock().expect(LOCK_POISONED).clone();
-        let receiver = self.assistant.send_external(text, mcp).await?;
-        Ok(self.assistant.external_reply(receiver, wait).await)
-    }
-
-    /// The assistant's recent conversation, for an external app.
-    pub async fn external_assistant_view(&self) -> ExternalView {
-        self.assistant.external_view().await
-    }
-
-    /// The persisted chat rows the panel replays after a restart.
-    pub fn assistant_transcript(&self) -> Vec<TranscriptEntry> {
-        self.assistant.store().transcript()
-    }
-
-    /// Start a fresh conversation: the session is killed and the transcript,
-    /// session id and pending proposals are dropped. Memory is kept — that is
-    /// the point of it.
-    ///
-    /// The assistant's sub-agents keep running unless `stop_subagents`: the
-    /// results of the ones kept are delivered into the new conversation,
-    /// like any nudge — including a result that was still waiting in the
-    /// old conversation's queue. Stopped ones are stopped quietly — there is
-    /// no conversation left to tell.
-    pub async fn assistant_new_conversation(&self, stop_subagents: bool) {
-        if stop_subagents {
-            self.stop_all_subagents();
-        }
-        let owed = self.assistant.new_conversation(!stop_subagents).await;
-        // Again once the old session is gone: one it spawned while the reset
-        // ran would otherwise outlive the reset that was to stop them all.
-        if stop_subagents {
-            self.stop_all_subagents();
-        }
-        if !owed.is_empty() {
-            let mcp = self.mcp.lock().expect(LOCK_POISONED).clone();
-            for text in owed {
-                self.assistant.nudge_lasting(text, mcp.clone()).await;
-            }
-        }
-    }
-
     /// The user's rules (Settings → Assistant).
     pub fn rules(&self) -> &crate::rules::RuleStore {
-        self.assistant.store().rules()
+        &self.rules
     }
 
-    /// What the assistant remembers across conversations: the rules that are
-    /// on everywhere, one per line.
-    pub fn assistant_memory(&self) -> String {
-        self.assistant.store().memory()
-    }
-
-    /// The user's replacement of that memory; an empty `content` clears it.
-    /// The running session keeps the prompt it started with — the new text
-    /// lands on its next spawn.
-    pub fn set_assistant_memory(&self, content: &str) -> CoreResult<()> {
-        self.assistant.store().set_memory(content)
-    }
-
-    /// Tag identifying the assistant's own CLI session in an inbound
-    /// cross-session message's sender name (see [`crate::agent::peer_tag`]).
-    pub fn assistant_peer_tag(&self) -> String {
-        self.assistant.peer_tag().to_string()
-    }
-
-    /// Resolve a cross-session message's sender name to the Podium session it
-    /// belongs to, or `None` when no live session of Podium's own answers to
-    /// it.
-    ///
-    /// This is the whole of Podium's sender verification, and it deliberately
-    /// lives here rather than in a prompt: the answer comes from Podium's own
-    /// process registry plus the assistant's per-run tag, reached over the
-    /// bearer-token-authenticated MCP channel. Nothing the message asserts
-    /// about its origin is consulted, so a message cannot argue its way into
-    /// being verified.
-    pub fn verify_peer_sender(&self, sender_name: &str) -> Option<PeerSender> {
-        if crate::agent::peer_name_carries(sender_name, &self.assistant_peer_tag()) {
-            return Some(PeerSender::Assistant);
-        }
-        self.processes_with_subagents()
-            .into_iter()
-            // Only agents get a Podium-stamped session name, and only a live
-            // one can be talking: a tag from an exited session is stale.
-            .find(|p| {
-                matches!(p.kind, ProcessKind::Agent { .. })
-                    && matches!(p.status, ProcessStatus::Running { .. })
-                    && crate::agent::peer_name_carries(
-                        sender_name,
-                        &crate::agent::peer_tag(&p.id.to_string()),
-                    )
-            })
-            .map(|p| match p.subagent {
-                Some(_) => PeerSender::Subagent {
-                    process: Box::new(p),
-                },
-                None => PeerSender::Agent {
-                    project: self
-                        .list_projects()
-                        .into_iter()
-                        .find(|proj| proj.id == p.project_id)
-                        .map(|proj| proj.name),
-                    process: Box::new(p),
-                },
-            })
-    }
-
-    /// How much the assistant may do without asking (Settings → Assistant).
+    /// Whether an agent starts without asking (Settings → Assistant).
     pub fn assistant_autonomy(&self) -> AutonomyMode {
         self.agent_settings.get().assistant.autonomy
     }
 
-    /// Change the assistant's autonomy mode; returns what was stored.
-    ///
-    /// Moving into or out of `propose-all` also flips whether the assistant's
-    /// CLI session may use `SendMessage` — the one way it could reach an
-    /// agent without passing the gate — which replaces the session (see
-    /// [`AssistantManager::set_send_message_blocked`]).
-    pub async fn set_assistant_autonomy(&self, mode: AutonomyMode) -> CoreResult<AutonomyMode> {
-        let stored = self
+    /// Change that; returns what was stored.
+    pub fn set_assistant_autonomy(&self, mode: AutonomyMode) -> CoreResult<AutonomyMode> {
+        Ok(self
             .agent_settings
             .set_assistant_autonomy(mode)?
             .assistant
-            .autonomy;
-        self.assistant
-            .set_send_message_blocked(stored == AutonomyMode::ProposeAll)
-            .await;
-        Ok(stored)
+            .autonomy)
     }
 
     /// Whether the personal assistant is turned on (Settings → Assistant).
@@ -707,37 +525,22 @@ impl Orchestrator {
         self.agent_settings.get().assistant.enabled
     }
 
-    /// Turn the assistant on or off; returns what was stored. Off: the
-    /// session is killed quietly, proposals and the queue are dropped (the
-    /// undelivered messages reported), the sub-agents are stopped quietly,
-    /// and nothing starts a session again until it is turned back on and the
-    /// next send or nudge comes. Transcript, memory and Responses stay.
-    pub async fn set_assistant_enabled(&self, enabled: bool) -> CoreResult<bool> {
-        // Held for the whole save + manager update: the last toggle wins in both.
-        let _toggle = self.assistant_toggle.lock().await;
-        let stored = self
+    /// Turn the assistant on or off; returns what was stored. Agents that
+    /// already work go on.
+    pub fn set_assistant_enabled(&self, enabled: bool) -> CoreResult<bool> {
+        Ok(self
             .agent_settings
             .set_assistant_enabled(enabled)?
             .assistant
-            .enabled;
-        if stored {
-            self.assistant.preset_enabled(true);
-        } else {
-            self.stop_all_subagents();
-            self.assistant.disable().await;
-            // Again once the session is gone, for a spawn that raced it.
-            self.stop_all_subagents();
-        }
-        Ok(stored)
+            .enabled)
     }
 
-    /// Whether Podium may nudge the assistant unprompted (Settings →
-    /// Assistant). Off silences [`crate::proactivity`] entirely.
+    /// Whether Podium sends desktop notifications (Settings → Assistant).
     pub fn assistant_proactivity(&self) -> bool {
         self.agent_settings.get().assistant.proactive
     }
 
-    /// Turn proactive nudges on or off; returns what was stored.
+    /// Turn them on or off; returns what was stored.
     pub fn set_assistant_proactivity(&self, enabled: bool) -> CoreResult<bool> {
         Ok(self
             .agent_settings
@@ -746,29 +549,11 @@ impl Orchestrator {
             .proactive)
     }
 
-    /// Hand the assistant something Podium noticed. Delivered to a live
-    /// session, or — with none — into one started for it, so the user hears
-    /// about a finished agent when it finishes rather than whenever they next
-    /// happen to type.
-    pub async fn assistant_nudge(&self, text: String) {
-        if !self.assistant_enabled() {
-            return;
-        }
-        let mcp = self.mcp.lock().expect(LOCK_POISONED).clone();
-        self.assistant.nudge(text, mcp).await;
-    }
-
-    /// Hand the assistant what the external sweep found (the sweep itself
-    /// runs in its own session, [`crate::sweep`]). Like a nudge it starts the
-    /// session if there is none, and goes in as a `Poll` turn.
-    pub async fn assistant_poll(&self, text: String) {
-        // A sweep that finished as the app quits must not start a session
-        // after the assistant was stopped; nor while the assistant is off.
-        if !self.assistant_enabled() || self.inner.lock().expect(LOCK_POISONED).shutting_down {
-            return;
-        }
-        let mcp = self.mcp.lock().expect(LOCK_POISONED).clone();
-        self.assistant.poll(text, mcp).await;
+    /// Tell the user something the external sweep ran into.
+    pub(crate) fn sweep_failed(&self, text: String) {
+        self.events.publish(PodiumEvent::AssistantEvent {
+            event: AssistantEvent::SweepFailed { text },
+        });
     }
 
     /// The assistant's external-sweep settings (Settings → Assistant).
@@ -788,9 +573,9 @@ impl Orchestrator {
 
     /// Set up the personal assistant's own scope at `dir`
     /// (`{app_data_dir}/assistant-workspace`), creating the folder: the
-    /// working directory its sub-agents run in. It is never a project — not
+    /// working directory the helpers run in. It is never a project — not
     /// listed, not persisted, and refused by every project call (see
-    /// [`AssistantScope`]). Until this is called, `spawn_subagent` is refused.
+    /// [`AssistantScope`]). Until this is called, no helper can start.
     pub fn set_assistant_workspace(&self, dir: PathBuf) -> CoreResult<()> {
         std::fs::create_dir_all(&dir)?;
         // Canonical like a project root, so `open_project` can tell the
@@ -826,68 +611,21 @@ impl Orchestrator {
         self.inner.lock().expect(LOCK_POISONED).claude_config = path;
     }
 
-    /// Start one of the assistant's sub-agents on `task` and return at once:
-    /// `running` when one of the [`SubagentConfig::max_running`] slots is
-    /// free, else `queued` — never refused for being over the cap — and a
-    /// queued one starts on its own when a slot frees. It is an agent
-    /// process in the assistant's scope (no project, never in a sidebar, not
-    /// counted towards any project's agent cap) launched with the sub-agent
-    /// identity; its result comes back through `report_to_assistant` as a
-    /// nudge (see [`Self::report_subagent_result`]).
+    /// Start a helper on a job and return at once: `running` when one of the
+    /// [`SubagentConfig::max_running`] slots is free, else `queued` — never
+    /// refused for being over the cap — and a queued one starts on its own
+    /// when a slot frees. It is an agent process in the assistant's scope (no
+    /// project, never in a sidebar, not counted towards any project's agent
+    /// cap) launched with the helper's identity.
     ///
-    /// `name` defaults to one derived from the task; `args` replaces the
-    /// global default args for this sub-agent, like `spawn_agent`'s. A start
-    /// that fails right away is an error here, and leaves no row behind.
-    ///
-    /// Starts it lean; see [`Self::spawn_subagent_with`].
-    pub async fn spawn_subagent(
+    /// `task` is its first message, `name` defaults to one derived from it. A
+    /// start that fails right away is an error here, and leaves no row behind.
+    pub async fn start_subagent(
         &self,
         kind: SubagentKind,
         task: &str,
         name: Option<String>,
-        args: Option<Vec<String>>,
-    ) -> CoreResult<SubagentSpawned> {
-        self.spawn_subagent_with(kind, task, name, args, true).await
-    }
-
-    /// [`Self::spawn_subagent`], choosing whether it starts `lean`: only
-    /// Podium's MCP server, no skills, hooks, `CLAUDE.md` or auto-memory, and
-    /// only the built-in tools its kind needs (see
-    /// [`crate::subagent::launch_args`]). Not lean, it also has the user's
-    /// own MCP servers, skills and plugins.
-    pub async fn spawn_subagent_with(
-        &self,
-        kind: SubagentKind,
-        task: &str,
-        name: Option<String>,
-        args: Option<Vec<String>>,
-        lean: bool,
-    ) -> CoreResult<SubagentSpawned> {
-        let task = task.trim();
-        if task.is_empty() {
-            return Err(CoreError::InvalidInput(
-                "a sub-agent needs a task".to_string(),
-            ));
-        }
-        // Only the model and the effort: the args come from the assistant,
-        // which writes them from what it read, and most other flags change
-        // what the sub-agent may do.
-        if let Some(args) = &args {
-            crate::subagent::validate_args(args)?;
-        }
-        self.start_subagent(kind, task, name, args, lean, None)
-            .await
-    }
-
-    /// Start a sub-agent, for the chat or on a job.
-    async fn start_subagent(
-        &self,
-        kind: SubagentKind,
-        task: &str,
-        name: Option<String>,
-        args: Option<Vec<String>>,
-        lean: bool,
-        job: Option<office::OnJob>,
+        on: OnJob,
     ) -> CoreResult<SubagentSpawned> {
         let scope = {
             let inner = self.inner.lock().expect(LOCK_POISONED);
@@ -906,10 +644,6 @@ impl Orchestrator {
             ));
         }
         self.ensure_subagent_driver();
-        let (job, resume_session_id, color) = match job {
-            Some(on) => (Some(on.job), on.session, on.color),
-            None => (None, None, None),
-        };
         let spawned = self
             .spawn_agent_core(AgentSpawn {
                 project_id: scope,
@@ -920,13 +654,12 @@ impl Orchestrator {
                 scratchpad_ids: Vec::new(),
                 worktree: false,
                 worktree_name: None,
-                args_override: args,
-                resume_session_id,
+                args_override: None,
+                resume_session_id: on.session,
                 suggest_worktree: false,
                 subagent: Some(kind),
-                subagent_lean: lean,
-                job,
-                color,
+                job: Some(on.job),
+                color: on.color,
             })
             .await?;
         Ok(SubagentSpawned {
@@ -935,9 +668,9 @@ impl Orchestrator {
         })
     }
 
-    /// The assistant's sub-agents, oldest first: queued, running, and the
+    /// The helpers, oldest first: queued, running, and the
     /// ended ones still within [`SubagentConfig::linger`].
-    pub fn list_subagents(&self) -> Vec<SubagentInfo> {
+    pub fn helpers(&self) -> Vec<SubagentInfo> {
         subagent_infos(&self.inner.lock().expect(LOCK_POISONED))
     }
 
@@ -966,7 +699,7 @@ impl Orchestrator {
             .map(|(id, _)| *id)
     }
 
-    /// Whether `id` is one of the assistant's sub-agents.
+    /// Whether `id` is a helper.
     pub fn is_subagent(&self, id: ProcessId) -> bool {
         self.inner
             .lock()
@@ -975,66 +708,22 @@ impl Orchestrator {
             .contains(&id)
     }
 
-    /// The user stopped a sub-agent from the panel. Ungated — it is the
-    /// user's own click — and the assistant is told, without a summary to
-    /// give. A queued one is simply cancelled; a running one is stopped and
-    /// ends `stopped` once it exits; one that already ended is only made
-    /// sure of (a `done` one still in its grace is stopped now).
+    /// The user stopped a sub-agent. A queued one is simply cancelled; a
+    /// running one is stopped and ends `stopped` once it exits; one that
+    /// already ended is only made sure of (a `done` one still in its grace is
+    /// stopped now).
     pub async fn stop_subagent(&self, id: ProcessId) -> CoreResult<()> {
-        let cancelled = {
-            let mut guard = self.inner.lock().expect(LOCK_POISONED);
-            let inner = &mut *guard;
-            let unstarted = subagent_unstarted(inner, id);
-            let record = inner
-                .subagents
-                .get_mut(&id)
-                .ok_or(CoreError::ProcessNotFound)?;
-            match record.phase {
-                _ if unstarted => {
-                    record.stopped_by_user = true;
-                    let (kind, task) = (record.kind, record.task.clone());
-                    inner.subagents.finish(
-                        &id,
-                        SubagentPhase::Stopped,
-                        None,
-                        Utc::now(),
-                        Instant::now(),
-                    );
-                    publish_subagents(inner, &self.events);
-                    Some(crate::subagent::stopped_by_user_nudge(
-                        &process_name(inner, id),
-                        id,
-                        kind,
-                        &task,
-                    ))
-                }
-                SubagentPhase::Running | SubagentPhase::Waiting => {
-                    // Read by the driver when the exit comes in.
-                    record.stopped_by_user = true;
-                    None
-                }
-                _ => None,
-            }
-        };
-        match cancelled {
-            Some(text) => {
-                let hub = self.hub();
-                hub.left_line(id);
-                hub.nudge(id, text).await
-            }
-            None => match request_stop(&self.inner, &self.events, id) {
-                Ok(()) | Err(CoreError::ProcessNotRunning) => {}
-                Err(e) => return Err(e),
-            },
+        if !self.is_subagent(id) {
+            return Err(CoreError::ProcessNotFound);
         }
-        Ok(())
+        match self.stop_process(id).await {
+            Ok(()) | Err(CoreError::ProcessNotRunning) => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     /// The user's own stop of any process — the terminal pane, `process_stop`.
-    /// One of the assistant's sub-agents goes through [`Self::stop_subagent`],
-    /// so the assistant hears the user stopped it; anything else is a plain
-    /// [`Self::stop_process`]. (`stop_process` on a sub-agent is the
-    /// assistant's own, quiet stop.)
+    /// A helper goes through [`Self::stop_subagent`].
     pub async fn user_stop_process(&self, id: ProcessId) -> CoreResult<()> {
         if self.is_subagent(id) {
             self.stop_subagent(id).await
@@ -1043,10 +732,8 @@ impl Orchestrator {
         }
     }
 
-    /// A sub-agent called `report_to_assistant`: it is `done`, its slot goes
-    /// to the next queued one, the assistant gets the result as a nudge
-    /// (summarise it in two lines, add a to-do where follow-up is needed),
-    /// and the session is stopped after [`SubagentConfig::report_grace`], so
+    /// A sub-agent handed in its result: it is `done`, its slot goes to the
+    /// next queued one, and the session is stopped after [`SubagentConfig::report_grace`], so
     /// the tool call it is in can finish. A second report, or one from a
     /// sub-agent already stopped, changes nothing.
     pub async fn report_subagent_result(&self, id: ProcessId, summary: &str) -> CoreResult<()> {
@@ -1056,157 +743,22 @@ impl Orchestrator {
                 "summary must not be blank".to_string(),
             ));
         }
-        let text = {
+        {
             let mut guard = self.inner.lock().expect(LOCK_POISONED);
             let inner = &mut *guard;
             let record = inner.subagents.get(&id).ok_or(CoreError::ProcessNotFound)?;
-            // A waiting one may report too: a stale `waiting` never blocks it.
-            if !record.phase.is_active() {
-                None
-            } else {
-                let (kind, task) = (record.kind, record.task.clone());
-                inner.subagents.finish(
-                    &id,
-                    SubagentPhase::Done,
-                    Some(summary.to_string()),
-                    Utc::now(),
-                    Instant::now(),
-                );
-                publish_subagents(inner, &self.events);
-                // The row's result (memory-capped only); the nudge clips it itself.
-                let result = inner
-                    .subagents
-                    .get(&id)
-                    .and_then(|r| r.result.clone())
-                    .unwrap_or_default();
-                Some(crate::subagent::finished_nudge(
-                    &process_name(inner, id),
-                    id,
-                    kind,
-                    &task,
-                    &result,
-                ))
+            if record.phase != SubagentPhase::Running {
+                return Ok(());
             }
-        };
-        let Some(text) = text else {
-            return Ok(());
-        };
+            let (done, result) = (SubagentPhase::Done, Some(summary.to_string()));
+            let (now, at) = (Utc::now(), Instant::now());
+            inner.subagents.finish(&id, done, result, now, at);
+            publish_subagents(inner, &self.events);
+        }
         let hub = self.hub();
         hub.stop_after(id, self.subagent_config.report_grace);
         hub.fill_slots().await;
-        hub.nudge(id, text).await;
         Ok(())
-    }
-
-    /// Sub-agent `id` asked the assistant `question` (`ask_assistant`): it is
-    /// `waiting`, the question is on its row, and the assistant gets it as a
-    /// lasting nudge (answer-first, see [`crate::subagent::question_nudge`]).
-    /// The sub-agent itself ends its turn and waits; the answer is typed into
-    /// it by [`Self::answer_subagent`] or by the user in its terminal.
-    pub async fn ask_subagent_question(&self, id: ProcessId, question: &str) -> CoreResult<()> {
-        let question = question.trim();
-        if question.is_empty() {
-            return Err(CoreError::InvalidInput(
-                "question must not be blank".to_string(),
-            ));
-        }
-        let text = {
-            let mut guard = self.inner.lock().expect(LOCK_POISONED);
-            let inner = &mut *guard;
-            inner.subagents.ask(&id, question)?;
-            publish_subagents(inner, &self.events);
-            let record = inner.subagents.get(&id).ok_or(CoreError::ProcessNotFound)?;
-            crate::subagent::question_nudge(
-                &process_name(inner, id),
-                id,
-                record.kind,
-                &record.task,
-                question,
-            )
-        };
-        self.hub().nudge(id, text).await;
-        Ok(())
-    }
-
-    /// Type `answer` into waiting sub-agent `id` as a user message and send
-    /// it (`answer_subagent`); it is `running` again. Refused unless it is
-    /// `waiting`. Control characters are dropped, so the answer cannot steer
-    /// the terminal; a multi-line answer goes in as one bracketed paste
-    /// (`ESC[200~ … ESC[201~`), since a bare newline would split it, and the
-    /// Enter follows on its own after [`ANSWER_ENTER_DELAY`] — checked
-    /// against Claude Code 2.1.303 on a PTY.
-    pub async fn answer_subagent(&self, id: ProcessId, answer: &str) -> CoreResult<()> {
-        let answer = clean_answer(answer);
-        if answer.trim().is_empty() {
-            return Err(CoreError::InvalidInput(
-                "answer must not be blank".to_string(),
-            ));
-        }
-        let waiting = {
-            let inner = self.inner.lock().expect(LOCK_POISONED);
-            inner.subagents.get(&id).map(|r| r.phase)
-        };
-        match waiting {
-            None => return Err(CoreError::ProcessNotFound),
-            Some(SubagentPhase::Waiting) => {}
-            Some(_) => {
-                return Err(CoreError::InvalidInput(
-                    "that sub-agent is not waiting on an answer".to_string(),
-                ))
-            }
-        }
-        let pty = self.running_pty(id)?;
-        delivery::type_text(&pty, &answer).await?;
-        pty.write(b"\r")?;
-        self.subagent_resumed(id);
-        Ok(())
-    }
-
-    /// A `waiting` sub-agent went on — answered, or calling tools again —
-    /// so it is `running` once more. A no-op for anything else.
-    pub fn subagent_resumed(&self, id: ProcessId) {
-        let mut guard = self.inner.lock().expect(LOCK_POISONED);
-        let inner = &mut *guard;
-        if inner.subagents.resume(&id) {
-            publish_subagents(inner, &self.events);
-        }
-    }
-
-    /// Stop every sub-agent and cancel the queued ones, telling no one —
-    /// what a new conversation that drops them does. Those on a job go on:
-    /// they are not the conversation's. Each one still going
-    /// ends `stopped` right here, under the lock, before its process is even
-    /// signalled: a report racing the stop then finds it ended and changes
-    /// nothing, so no result is nudged into the conversation being cleared.
-    fn stop_all_subagents(&self) {
-        let live = {
-            let mut guard = self.inner.lock().expect(LOCK_POISONED);
-            let inner = &mut *guard;
-            let mut live = Vec::new();
-            for id in inner.subagents.ids() {
-                if inner.subagents.get(&id).is_some_and(|r| r.job.is_some()) {
-                    continue;
-                }
-                let unstarted = subagent_unstarted(inner, id);
-                inner.subagents.finish(
-                    &id,
-                    SubagentPhase::Stopped,
-                    None,
-                    Utc::now(),
-                    Instant::now(),
-                );
-                // A running one, or a done one still in its grace.
-                if !unstarted {
-                    live.push(id);
-                }
-            }
-            publish_subagents(inner, &self.events);
-            live
-        };
-        for id in live {
-            // Not running (any more) is exactly what is wanted.
-            let _ = request_stop(&self.inner, &self.events, id);
-        }
     }
 
     /// Everything the sub-agent machinery's own tasks need, owned.
@@ -1215,8 +767,6 @@ impl Orchestrator {
             inner: Arc::clone(&self.inner),
             events: self.events.clone(),
             supervisor: self.supervisor,
-            assistant: Arc::clone(&self.assistant),
-            mcp: Arc::clone(&self.mcp),
             jobs: Arc::clone(&self.jobs),
             config: self.subagent_config.clone(),
         }
@@ -1235,22 +785,11 @@ impl Orchestrator {
         tokio::spawn(run_subagent_driver(self.hub().downgrade(), rx));
     }
 
-    /// One process by id — a project's or one of the assistant's sub-agents
+    /// One process by id — a project's or a helper
     /// (which [`Self::list_processes`] leaves out), with
     /// [`ProcessInfo::subagent`] set for the latter.
     pub fn process_info(&self, id: ProcessId) -> Option<ProcessInfo> {
         process_info_in(&self.inner.lock().expect(LOCK_POISONED), id)
-    }
-
-    /// Every process, the sub-agents included — for what has to see the
-    /// assistant's own agents too (stuck detection, sender verification).
-    pub(crate) fn processes_with_subagents(&self) -> Vec<ProcessInfo> {
-        let inner = self.inner.lock().expect(LOCK_POISONED);
-        inner
-            .processes
-            .keys()
-            .filter_map(|id| process_info_in(&inner, *id))
-            .collect()
     }
 
     /// How recently and how steadily each running process has been printing,
@@ -1293,10 +832,9 @@ impl Orchestrator {
     /// question, a credential request). Recorded so [`crate::proactivity`]
     /// can file the agent as waiting on the user. Anything that is not a running agent is ignored.
     ///
-    /// An agent blocked on a permission prompt cannot call
-    /// `report_to_assistant` itself — it is blocked *inside* the harness that
-    /// would make the call — so this screen reading is the only signal there
-    /// is.
+    /// An agent blocked on a permission prompt cannot call a tool to say so —
+    /// it is blocked *inside* the harness that would make the call — so this
+    /// screen reading is the only signal there is.
     pub fn report_agent_waiting(&self, id: ProcessId) {
         let mut inner = self.inner.lock().expect(LOCK_POISONED);
         let Some(process) = inner.processes.get_mut(&id) else {
@@ -1343,26 +881,29 @@ impl Orchestrator {
     /// none — another view, or the window is not in front). In memory only.
     /// Anything that is not an agent counts as `None`, and the previous value
     /// is always cleared, so at most one process is ever viewed. Shown as
-    /// [`ProcessInfo::viewing`], and read by [`crate::proactivity`] and
-    /// `add_response` so the assistant stays quiet about that agent.
-    ///
-    /// Opening an agent handles its Responses item, so it is dismissed at
-    /// once rather than on the watcher's next tick.
+    /// [`ProcessInfo::viewing`], so nobody is told about an agent they are
+    /// looking at.
     pub fn set_viewing(&self, id: Option<ProcessId>) {
-        let viewed = {
-            let mut inner = self.inner.lock().expect(LOCK_POISONED);
-            let mut viewed = None;
-            for (pid, p) in inner.processes.iter_mut() {
-                p.viewing = id == Some(*pid) && matches!(p.spec.kind, ProcessKind::Agent { .. });
-                if p.viewing {
-                    viewed = Some(*pid);
-                }
-            }
-            viewed
-        };
-        if let Some(id) = viewed {
-            self.dismiss_agent_response(id);
+        let mut inner = self.inner.lock().expect(LOCK_POISONED);
+        for (pid, p) in inner.processes.iter_mut() {
+            p.viewing = id == Some(*pid) && matches!(p.spec.kind, ProcessKind::Agent { .. });
         }
+    }
+
+    /// Tell the user that an agent says it finished `text`. One on a job says
+    /// it there, and nobody needs telling about the agent they look at.
+    pub(crate) fn agent_finished(&self, id: ProcessId, text: &str) {
+        let looking = self.viewing() == Some(id);
+        if looking || self.is_subagent(id) || self.jobs.by_process(id).is_some() {
+            return;
+        }
+        let text = crate::assistant::truncate(text, MAX_FINISHED_TEXT);
+        self.events.publish(PodiumEvent::AssistantEvent {
+            event: AssistantEvent::AgentFinished {
+                process_id: id,
+                text,
+            },
+        });
     }
 
     /// The agent the user is viewing, if any. A removed process drops out by
@@ -1377,342 +918,10 @@ impl Orchestrator {
             .map(|(id, _)| *id)
     }
 
-    /// Park a tool call the autonomy gate held back, for the user to decide
-    /// on. Called from the MCP layer, which owns the deferred action.
-    /// `project` is the project the call acts on, if any, so closing that
-    /// project can invalidate the proposal.
-    pub fn propose_assistant_action(
-        &self,
-        tool: String,
-        summary: String,
-        project: Option<ProjectId>,
-        action: ProposalAction,
-    ) -> ProposalId {
-        self.assistant.propose(tool, summary, project, action)
-    }
-
-    /// The assistant's proposals still awaiting the user, oldest first.
-    pub fn assistant_proposals(&self) -> Vec<ProposalInfo> {
-        self.assistant.proposals()
-    }
-
-    /// Confirm or reject one assistant proposal. A confirmed proposal runs its
-    /// stored action now; the assistant is told the outcome either way.
-    pub async fn resolve_assistant_proposal(
-        &self,
-        id: ProposalId,
-        approved: bool,
-    ) -> CoreResult<()> {
-        self.assistant.resolve_proposal(id, approved).await
-    }
-
-    /// Change a waiting user message's text before it is delivered.
-    pub async fn assistant_queue_edit(&self, id: PendingId, text: &str) -> CoreResult<()> {
-        self.assistant.edit_pending(id, text).await
-    }
-
-    /// Push a waiting user message into the running turn now, instead of
-    /// letting it wait for its own.
-    pub async fn assistant_queue_send_now(&self, id: PendingId) -> CoreResult<()> {
-        self.assistant.send_pending_now(id).await
-    }
-
-    /// Withdraw a waiting user message so nothing is delivered for it.
-    pub async fn assistant_queue_remove(&self, id: PendingId) -> CoreResult<()> {
-        self.assistant.remove_pending(id).await
-    }
-
-    /// Stop the assistant's current turn, if any, and immediately hand the
-    /// next waiting message over rather than for a `TurnEnd` that would never
-    /// come. With nothing running this is a no-op.
-    pub async fn assistant_interrupt(&self) -> CoreResult<()> {
-        let mcp = self.mcp.lock().expect(LOCK_POISONED).clone();
-        self.assistant.interrupt(mcp).await
-    }
-
-    /// The assistant's Responses list, newest first.
-    pub fn assistant_responses(&self) -> Vec<ResponseItem> {
-        self.responses().list()
-    }
-
-    /// File one Responses item (the assistant's `add_response`). Agent,
-    /// project and to-do names are resolved now, so the item still reads
-    /// right after the agent exits or the project closes. The project comes
-    /// from the agent when it is live, else from `project_id`. A `todo_id`
-    /// is refused without a `project_id` or `process_id` to find it by; a
-    /// project or to-do that is gone (including an agent that exited, so
-    /// there is no project to look in) is dropped from the item rather than
-    /// refusing it.
-    /// A newer item about the same agent or to-do replaces the open one.
-    /// An agent that is already gone keeps its id as the supersede key but
-    /// loses its name: it may well have exited between the nudge and this
-    /// call, which is no reason to drop the item.
-    ///
-    /// An item about the agent the user is viewing is not stored (`Ok(None)`):
-    /// they are looking at it, so it needs no second telling — and no
-    /// desktop notification.
-    pub fn add_assistant_response(
-        &self,
-        kind: ResponseKind,
-        text: &str,
-        process_id: Option<ProcessId>,
-        project_id: Option<ProjectId>,
-        todo_id: Option<TodoId>,
-        source: Option<&str>,
-    ) -> CoreResult<Option<ResponseItem>> {
-        let text = text.trim();
-        if text.is_empty() {
-            return Err(CoreError::InvalidInput(
-                "response text must not be blank".to_string(),
-            ));
-        }
-        if todo_id.is_some() && project_id.is_none() && process_id.is_none() {
-            return Err(CoreError::InvalidInput(
-                "todo_id needs project_id (or the process_id of an agent)".to_string(),
-            ));
-        }
-        // Sub-agents included: an item about one keeps its name (it has no
-        // project to show).
-        let process = process_id.and_then(|id| self.process_info(id));
-        // Responses are about agents: a terminal's or service's id would key
-        // and label the item after the wrong thing. (An id that is gone is
-        // fine — see above.)
-        if process
-            .as_ref()
-            .is_some_and(|p| !matches!(p.kind, ProcessKind::Agent { .. }))
-        {
-            return Err(CoreError::InvalidInput(
-                "process_id must be an agent's".to_string(),
-            ));
-        }
-        if process.as_ref().is_some_and(|p| p.viewing) {
-            return Ok(None);
-        }
-        // A live agent's own project wins over `project_id`: the agent is
-        // what the item is about, so a mismatched id would mislabel it.
-        let project_id = process.as_ref().map(|p| p.project_id).or(project_id);
-        // Context that has gone (project closed, to-do removed) is dropped,
-        // not an error — like a vanished agent, it is no reason to lose the
-        // item; the ids still work as supersede keys.
-        let project =
-            project_id.and_then(|id| self.list_projects().into_iter().find(|p| p.id == id));
-        let todo = match (todo_id, &project) {
-            (Some(id), Some(project)) => self.todos.get(project.id, &project.root, id),
-            _ => None,
-        };
-        let id = ResponseId::new();
-        let text = crate::assistant::truncate(text, MAX_RESPONSE_TEXT_CHARS);
-        let item = ResponseItem {
-            id,
-            kind,
-            // Capped like the list itself: the assistant writes these from
-            // content it read, and the panel row is meant to be a line or two.
-            fingerprint: format!("{kind:?}:{text}"),
-            text,
-            // Names are capped like the to-do and source: they travel into
-            // the label a reply carries back to the session.
-            project: project.map(|p| crate::assistant::truncate(&p.name, 40)),
-            agent: process
-                .as_ref()
-                .map(|p| crate::assistant::truncate(&p.name, 40)),
-            agent_color: process.as_ref().and_then(|p| p.color.clone()),
-            todo: todo.map(|t| crate::assistant::truncate(&t.text, 60)),
-            source: source
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| crate::assistant::truncate(s, 40)),
-            process_id,
-            todo_id,
-            created_at: Utc::now(),
-            key: crate::responses::legacy_key(id, process_id, todo_id),
-            state: ResponseState::Open,
-            reason: ResponseReason::Other,
-            sender: None,
-        };
-        // Unchanged (the same text re-filed, even after a tick) writes and
-        // announces nothing.
-        let (_, item) = self
-            .responses()
-            .upsert(item, |items| self.publish_responses(items))?;
-        Ok(Some(item))
-    }
-
-    /// File Podium's own item about an agent, keyed `agent:<id>`: a question
-    /// it waits on or a crash ([`crate::proactivity`]). Not for an agent on a
-    /// job. A re-file with the same fingerprint is `Unchanged` and publishes
-    /// nothing, so the UI only notifies about news.
-    pub(crate) fn file_agent_response(
-        &self,
-        process: &ProcessInfo,
-        kind: ResponseKind,
-        reason: ResponseReason,
-        fingerprint: String,
-        text: String,
-    ) -> CoreResult<()> {
-        // The job says it.
-        if self.job_by_process(process.id).is_some() {
-            return Ok(());
-        }
-        let item = self.agent_response_item(process, kind, reason, fingerprint, text);
-        self.responses()
-            .upsert(item, |items| self.publish_responses(items))
-            .map(|_| ())
-    }
-
-    fn agent_response_item(
-        &self,
-        process: &ProcessInfo,
-        kind: ResponseKind,
-        reason: ResponseReason,
-        fingerprint: String,
-        text: String,
-    ) -> ResponseItem {
-        let project = self
-            .list_projects()
-            .into_iter()
-            .find(|p| p.id == process.project_id);
-        ResponseItem {
-            id: ResponseId::new(),
-            kind,
-            // Capped like the assistant's own items: an agent's summary is
-            // its own text, and the row is meant to be a line or two.
-            text: crate::assistant::truncate(&text, MAX_RESPONSE_TEXT_CHARS),
-            project: project.map(|p| crate::assistant::truncate(&p.name, 40)),
-            agent: Some(crate::assistant::truncate(&process.name, 40)),
-            agent_color: process.color.clone(),
-            todo: None,
-            source: None,
-            process_id: Some(process.id),
-            todo_id: None,
-            created_at: Utc::now(),
-            key: agent_response_key(process.id),
-            fingerprint,
-            state: ResponseState::Open,
-            reason,
-            sender: None,
-        }
-    }
-
-    /// File a "ready to review" item for an agent, unless the user is
-    /// looking at it or it is on a job. `text` is the agent's summary. A
-    /// second filing while the first is still listed only updates its text
-    /// (see [`ResponseStore::upsert_review`]), so it notifies once.
-    pub(crate) fn file_review_response(
-        &self,
-        process: &ProcessInfo,
-        text: String,
-    ) -> CoreResult<()> {
-        if process.viewing || self.job_by_process(process.id).is_some() {
-            return Ok(());
-        }
-        let item = self.agent_response_item(
-            process,
-            ResponseKind::Fyi,
-            ResponseReason::Review,
-            format!("review:{}", Utc::now().timestamp_millis()),
-            text,
-        );
-        self.responses()
-            .upsert_review(item, |items| self.publish_responses(items))
-    }
-
-    /// The user opened or answered this agent: dismiss Podium's item about
-    /// it. Soft, so the watcher re-filing the same episode (fingerprint) is
-    /// `Unchanged` and stays out of sight; a new question or crash has a new
-    /// fingerprint and comes back open. No item is fine.
-    fn dismiss_agent_response(&self, id: ProcessId) {
-        match self.responses().set_state(
-            &agent_response_key(id),
-            ResponseState::Dismissed,
-            |items| self.publish_responses(items),
-        ) {
-            Ok(()) | Err(CoreError::ResponseNotFound) => {}
-            Err(e) => tracing::warn!("could not dismiss an agent's Responses item: {e}"),
-        }
-    }
-
-    /// Drop Podium's own item about this agent, if there is one.
-    pub(crate) fn remove_agent_response(&self, id: ProcessId) -> CoreResult<()> {
-        self.responses().remove(&agent_response_key(id), |items| {
-            self.publish_responses(items)
-        })
-    }
-
-    /// Drop Podium's own item about this agent only if it is there for
-    /// `reason`: a question that ended must not take a fresh review with it.
-    pub(crate) fn remove_agent_response_for(
-        &self,
-        id: ProcessId,
-        reason: ResponseReason,
-    ) -> CoreResult<()> {
-        let key = agent_response_key(id);
-        self.responses().remove_where(
-            |i| i.key == key && i.reason == reason,
-            |items| self.publish_responses(items),
-        )
-    }
-
-    /// Drop Podium's own agent items for every process not in `live`.
-    pub(crate) fn reconcile_agent_responses(&self, live: &[ProcessId]) -> CoreResult<()> {
-        let live: Vec<String> = live.iter().map(|id| agent_response_key(*id)).collect();
-        self.responses()
-            .reconcile("agent:", &live, |items| self.publish_responses(items))
-    }
-
-    /// Tick one Responses item off: dismissed, not deleted, so the same
-    /// item filed again does not come back.
-    pub fn dismiss_assistant_response(&self, id: ResponseId) -> CoreResult<()> {
-        self.responses()
-            .dismiss(id, |items| self.publish_responses(items))
-    }
-
-    /// Park, unpark (`Open`) or dismiss one Responses item by key.
-    pub fn set_assistant_response_state(&self, key: &str, state: ResponseState) -> CoreResult<()> {
-        self.responses()
-            .set_state(key, state, |items| self.publish_responses(items))
-    }
-
-    /// Answer one Responses item: `text` goes to the assistant as the user's
-    /// message, carrying which item it answers, and the item is removed.
-    /// Taken off the list *before* sending, so a double submit finds nothing
-    /// the second time instead of sending the reply twice; a send that fails
-    /// puts it back to try again. Returns delivered-or-queued, as
-    /// [`assistant_send`](Self::assistant_send).
-    pub async fn reply_assistant_response(&self, id: ResponseId, text: &str) -> CoreResult<bool> {
-        if !self.assistant_enabled() {
-            return Err(CoreError::AssistantDisabled);
-        }
-        if text.trim().is_empty() {
-            return Err(CoreError::InvalidInput(
-                "reply must not be blank".to_string(),
-            ));
-        }
-        let item = self
-            .responses()
-            .take(id, |items| self.publish_responses(items))?;
-        let mcp = self.mcp.lock().expect(LOCK_POISONED).clone();
-        match self.assistant.send_reply(text, item.clone(), mcp).await {
-            Ok(delivered) => Ok(delivered),
-            Err(e) => {
-                self.responses()
-                    .restore(item, |items| self.publish_responses(items));
-                Err(e)
-            }
-        }
-    }
-
-    fn publish_responses(&self, items: &[ResponseItem]) {
-        crate::assistant::publish_responses(&self.events, items);
-    }
-
     /// Point the global agent settings at their backing file (app data dir)
     /// and load them. Until this is called, settings are held in memory only.
     pub fn set_agent_settings_path(&self, path: PathBuf) {
         self.agent_settings.set_path(path);
-        // The assistant's first session must already match the stored mode.
-        self.assistant
-            .preset_send_message_blocked(self.assistant_autonomy() == AutonomyMode::ProposeAll);
-        self.assistant.preset_enabled(self.assistant_enabled());
     }
 
     /// Point the remembered-sessions store at its backing file (app data
@@ -2007,6 +1216,9 @@ impl Orchestrator {
                 }
                 Some(job)
             }
+            // Its rights came from a job that is gone, and without one it
+            // would get them all.
+            None if entry.only_reads => return Ok(()),
             None => None,
         };
         // A worktree the agent already made under the requested name is not
@@ -2039,8 +1251,7 @@ impl Orchestrator {
                 worktree_name: entry.worktree_name.clone(),
                 suggest_worktree: !made && job.is_none(),
                 subagent: None,
-                subagent_lean: false,
-                job: None,
+                job: job.as_ref().map(|j| j.summary.id),
                 color: job
                     .as_ref()
                     .and_then(|j| j.summary.agent.as_ref())
@@ -2172,9 +1383,6 @@ impl Orchestrator {
                 process_id: pid,
             });
         }
-        // A proposal against a project that is gone could only ever fail on
-        // confirm, so drop it now and say why.
-        self.assistant.invalidate_proposals_for_project(id).await;
         self.sync_job_projects();
         self.events
             .publish(PodiumEvent::ProjectClosed { project_id: id });
@@ -3024,7 +2232,6 @@ impl Orchestrator {
             resume_session_id: None,
             suggest_worktree: true,
             subagent: None,
-            subagent_lean: false,
             job: None,
             color: None,
         })
@@ -3035,8 +2242,8 @@ impl Orchestrator {
         Ok(self.spawn_agent_core(req).await?.id)
     }
 
-    /// The one agent spawn: a project agent, or — with `req.subagent` — one
-    /// of the assistant's sub-agents in its scope, which is admitted against
+    /// The one agent spawn: a project agent, or — with `req.subagent` — a
+    /// helper in the assistant's scope, which is admitted against
     /// the sub-agent cap instead of the project's (and may only be queued).
     async fn spawn_agent_core(&self, req: AgentSpawn) -> CoreResult<Spawned> {
         let AgentSpawn {
@@ -3051,11 +2258,19 @@ impl Orchestrator {
             args_override,
             resume_session_id,
             suggest_worktree,
-            subagent,
-            subagent_lean,
+            mut subagent,
             job,
             color,
         } = req;
+        // Whoever asks decides what it may do. Read from the job here, so no
+        // way to start an agent can forget it.
+        let job_now = job.map(|id| self.jobs.get(id)).transpose()?;
+        let job_now = job_now.map(|job| job.summary);
+        let from_colleague = job_now.as_ref().is_some_and(|j| j.origin != JobOrigin::You);
+        let only_reads = job_now.is_some_and(|job| job.only_reads());
+        if only_reads {
+            subagent = subagent.map(|_| SubagentKind::Lookup);
+        }
         let (root, wsl, agents, existing_names, session_color) = {
             let inner = self.inner.lock().expect(LOCK_POISONED);
             let (root, wsl, agents) = match subagent {
@@ -3095,6 +2310,9 @@ impl Orchestrator {
         // then the built-in fallback.
         let global = self.agent_settings.get();
         let adapter_id = adapter_id
+            // The one CLI that Podium can hold to reading.
+            .filter(|_| !only_reads)
+            .or_else(|| only_reads.then(|| crate::agent::CLAUDE_CODE.id.to_string()))
             .or_else(|| agents.default_adapter.clone())
             .or_else(|| global.default_adapter.clone())
             .unwrap_or_else(|| DEFAULT_ADAPTER_ID.to_string());
@@ -3168,6 +2386,20 @@ impl Orchestrator {
             ),
         };
         let mcp = self.mcp.lock().expect(LOCK_POISONED).clone();
+        // Part of what holds it to reading comes with the connection.
+        if only_reads && mcp.is_none() {
+            return Err(CoreError::InvalidInput(
+                "Podium's MCP server is not running".to_string(),
+            ));
+        }
+        let root = match job {
+            Some(job) if from_colleague && subagent.is_some() => {
+                let folder = office::colleague_folder(&root, job);
+                std::fs::create_dir_all(&folder)?;
+                folder
+            }
+            _ => root,
+        };
         let process_id = ProcessId::new();
         // To-dos seed a context-rich prompt; failing that, scratchpads;
         // otherwise use the raw one.
@@ -3202,18 +2434,24 @@ impl Orchestrator {
         // default looks at the line so far and at the user's default args,
         // whose `--model` still counts when this spawn's own args replaced
         // them.
-        if let Some(kind) = subagent {
-            let user_defaults = ov.map(|o| o.default_args.as_slice()).unwrap_or(&[]);
-            let extra = crate::subagent::launch_args(
-                kind,
-                subagent_lean,
-                job.is_some(),
-                &merged_args,
-                user_defaults,
-            );
+        let user_defaults = ov.map(|o| o.default_args.as_slice()).unwrap_or(&[]);
+        if only_reads {
+            merged_args = crate::subagent::only_read_args(subagent, &merged_args, user_defaults);
+        } else if let Some(kind) = subagent {
+            let extra = crate::subagent::launch_args(kind, &merged_args, user_defaults);
             merged_args.extend(extra);
         }
         let command_override = ov.and_then(|o| o.command.as_deref());
+        if only_reads && command_override.is_none() {
+            let adapter = Arc::clone(&adapter);
+            let there = tokio::task::spawn_blocking(move || adapter.is_available(wsl)).await;
+            if !there.unwrap_or(false) {
+                return Err(CoreError::InvalidInput(
+                    "an agent on a colleague's job runs on Claude Code, which was not found"
+                        .to_string(),
+                ));
+            }
+        }
         // The agent's secret for the MCP server to know its calls by; the
         // per-run bearer token is shared by every session.
         let caller_key = format!(
@@ -3235,23 +2473,17 @@ impl Orchestrator {
             worktree_name: wt_name,
             suggest_worktree: global.suggest_worktree && suggest_worktree && !worktree,
             subagent,
-            subagent_lean,
-            subagent_on_job: job.is_some(),
+            on_job: job.is_some(),
+            only_reads,
             caller_key: Some(&caller_key),
         })?;
-        // A sub-agent is never restarted (Podium refuses it) nor remembered,
-        // so it carries no session to resume, unless it is on a job
-        // ([`Self::resume_office_agent`]).
-        let mut session = plan
-            .restart
-            .filter(|_| subagent.is_none() || job.is_some())
-            .map(|commands| AgentSession {
-                commands,
-                adapter: Arc::clone(&adapter),
-                id: process_id.to_string(),
-                resumed: false,
-                resume_failed: false,
-            });
+        let mut session = plan.restart.map(|commands| AgentSession {
+            commands,
+            adapter: Arc::clone(&adapter),
+            id: process_id.to_string(),
+            resumed: false,
+            resume_failed: false,
+        });
         // A restore starts on the remembered session, spelled exactly as a
         // restart that found it stored. Without session flags (the user's own
         // args pick the session now) there is nothing to resume it with.
@@ -3322,20 +2554,21 @@ impl Orchestrator {
                 p.spawn_worktree = worktree;
                 p.spawn_worktree_name = worktree_name.clone();
                 p.caller_key = Some(caller_key.clone());
+                p.only_reads = only_reads;
             }
             // Admitted under the same lock as the insert, so two spawns
             // racing for the last slot cannot both take it.
-            subagent.map(|kind| {
+            subagent.zip(job).map(|(kind, job)| {
                 let phase = inner.subagents.admit(
                     process_id,
                     kind,
                     base_prompt.unwrap_or_default(),
+                    job,
                     self.subagent_config.max_running,
                     Utc::now(),
                 );
                 if let Some(record) = inner.subagents.get_mut(&process_id) {
                     record.caller_key = Some(caller_key);
-                    record.job = job;
                 }
                 publish_subagents(inner, &self.events);
                 phase
@@ -3366,8 +2599,8 @@ impl Orchestrator {
         match &started {
             // The quit began between the insert and the start: drop the row,
             // which would otherwise linger as never started. A sub-agent that
-            // could not start is not kept either: the assistant gets the
-            // error right away instead, and its slot goes to the next one.
+            // could not start is not kept either: the caller gets the error,
+            // and its slot goes to the next one.
             Err(e) if subagent.is_some() || matches!(e, CoreError::ShuttingDown) => {
                 let _ = self.remove_process_row(process_id);
                 if subagent.is_some() {
@@ -3392,8 +2625,8 @@ impl Orchestrator {
     }
 
     /// Remove a process, stopping it first if it is still running. Also
-    /// cancels any pending supervised restart. One of the assistant's
-    /// sub-agents is refused: Podium removes those itself once they ended.
+    /// cancels any pending supervised restart. A helper is
+    /// refused: Podium removes those itself once they ended.
     pub async fn remove_process(&self, id: ProcessId) -> CoreResult<()> {
         if self.is_subagent(id) {
             return Err(CoreError::InvalidInput(SUBAGENT_MANAGED.to_string()));
@@ -3421,7 +2654,7 @@ impl Orchestrator {
     /// automatic cleanup [`crate::agent::cleanup`] runs on a timer. Never a
     /// terminal or service, never an agent that is starting, running or
     /// stopping again, never one with a supervised restart pending, and
-    /// never one of the assistant's sub-agents: those have their own expiry
+    /// never a helper: those have their own expiry
     /// (the sub-agent hub keeps an ended one's result for the assistant and
     /// removes it with its record). Candidates are picked and removed under
     /// one lock, so a start cannot slip in between. Returns the ids it
@@ -3470,7 +2703,7 @@ impl Orchestrator {
 
     /// The processes of one project, or of all of them. The assistant's
     /// sub-agents are never listed here — they belong to no project and are
-    /// never in a sidebar; see [`Self::list_subagents`].
+    /// never in a sidebar; see [`Self::helpers`].
     pub fn list_processes(&self, project_id: Option<ProjectId>) -> Vec<ProcessInfo> {
         let inner = self.inner.lock().expect(LOCK_POISONED);
         let mut list: Vec<ProcessInfo> = inner
@@ -3856,7 +3089,7 @@ impl Orchestrator {
     /// Rename a process's display name. Blank names are rejected. The rename
     /// does not restart the process or touch its command. A Claude Code agent
     /// with Podium's hooks also gets the Claude session title
-    /// `podium-<tag> <name>` ([`crate::agent::peer_session_title`]) at its
+    /// `podium-<tag> <name>` ([`crate::agent::cli_session_title`]) at its
     /// next prompt or launch. Returns the updated snapshot.
     pub fn rename_process(&self, id: ProcessId, name: &str) -> CoreResult<ProcessInfo> {
         let name = name.trim();
@@ -3883,7 +3116,7 @@ impl Orchestrator {
         // Claude Code's own title follows at the agent's next prompt.
         hooks::set_title(
             id,
-            &crate::agent::peer_session_title(&crate::agent::peer_tag(&id.to_string()), name),
+            &crate::agent::cli_session_title(&crate::agent::session_tag(&id.to_string()), name),
         );
         self.events.publish(PodiumEvent::ProcessUpdated {
             project_id,
@@ -3899,7 +3132,7 @@ impl Orchestrator {
     /// An agent that ran before picks its CLI session back up when the CLI
     /// has it stored, and otherwise starts a fresh session (see
     /// [`restart_launch`]). Its first start always runs `spec.command`.
-    /// One of the assistant's sub-agents is refused: Podium starts a queued
+    /// A helper is refused: Podium starts a queued
     /// one itself when a slot frees, and an ended one stays ended.
     pub async fn start_process(&self, id: ProcessId) -> CoreResult<()> {
         let restart = {
@@ -3975,8 +3208,6 @@ impl Orchestrator {
                 .processes
                 .get(&process_id)
                 .ok_or(CoreError::ProcessNotFound)?;
-            // A stuck sub-agent is stopped and replaced by a fresh
-            // `spawn_subagent` carrying the answer in its task.
             if inner.subagents.contains(&process_id) {
                 return Err(CoreError::InvalidInput(SUBAGENT_MANAGED.to_string()));
             }
@@ -4028,21 +3259,27 @@ impl Orchestrator {
              it again:\n\n",
         );
         prompt.push_str(answer);
+        let job = self.job_by_process(process_id);
         let fresh = self
-            .spawn_agent(
+            .spawn_agent_inner(AgentSpawn {
                 project_id,
-                Some(adapter_id),
-                None,
-                Some(prompt),
+                adapter_id: Some(adapter_id),
+                name: None,
+                prompt: Some(prompt),
                 todo_ids,
-                Vec::new(),
-                false,
-                None,
-                None,
-            )
+                scratchpad_ids: Vec::new(),
+                worktree: false,
+                worktree_name: None,
+                args_override: None,
+                resume_session_id: None,
+                suggest_worktree: true,
+                subagent: None,
+                job,
+                color: None,
+            })
             .await?;
         // The job goes along, or its next message would wake the old one.
-        if let Some(job) = self.job_by_process(process_id) {
+        if let Some(job) = job {
             self.link_agent(job, fresh, &[]);
             self.jobs.gave_work(job);
             self.post_to_agent(job, fresh);
@@ -4054,10 +3291,7 @@ impl Orchestrator {
     /// Also cancels a pending supervised restart; if only a restart was
     /// pending (the process already exited), that cancellation is success.
     ///
-    /// On one of the assistant's sub-agents this is the assistant's own stop
-    /// (it is gated as destructive): a queued one is cancelled, a running
-    /// one ends `stopped` — and the assistant is not nudged about a stop it
-    /// asked for. The user's stop is [`Self::stop_subagent`].
+    /// A queued helper is cancelled, a running one ends `stopped`.
     pub async fn stop_process(&self, id: ProcessId) -> CoreResult<()> {
         self.follow_session(id).await;
         {
@@ -4092,7 +3326,7 @@ impl Orchestrator {
     }
 
     /// Stop the process if running, wait for it to exit, then start it again.
-    /// Refused for one of the assistant's sub-agents, like a start.
+    /// Refused for a helper, like a start.
     pub async fn restart_process(&self, id: ProcessId) -> CoreResult<()> {
         if self.is_subagent(id) {
             return Err(CoreError::InvalidInput(SUBAGENT_MANAGED.to_string()));
@@ -4151,12 +3385,6 @@ impl Orchestrator {
             self.jobs.user_took_over(id);
         }
         if is_user_input(bytes) {
-            // The user took it from here: a "ready to review" item is done,
-            // a question answered. Not worth failing the keystroke over.
-            if let Err(e) = self.remove_agent_response_for(id, ResponseReason::Review) {
-                tracing::warn!("could not clear an agent's review item: {e}");
-            }
-            self.dismiss_agent_response(id);
             if let Some(p) = self
                 .inner
                 .lock()
@@ -4166,11 +3394,6 @@ impl Orchestrator {
             {
                 p.last_input = Some(Instant::now());
             }
-        }
-        // The user answering a waiting sub-agent in its own terminal: an
-        // Enter sends what they typed, so it is running again.
-        if bytes.contains(&b'\r') {
-            self.subagent_resumed(id);
         }
         Ok(())
     }
@@ -4192,12 +3415,6 @@ impl Orchestrator {
             scrollback.lock().expect(LOCK_POISONED).note_stimulus();
         }
         pty.resize(cols, rows)
-    }
-
-    fn running_pty(&self, id: ProcessId) -> CoreResult<Arc<PtyProcess>> {
-        let inner = self.inner.lock().expect(LOCK_POISONED);
-        let proc = inner.processes.get(&id).ok_or(CoreError::ProcessNotFound)?;
-        proc.pty.clone().ok_or(CoreError::ProcessNotRunning)
     }
 
     /// Atomically snapshot the scrollback and subscribe to subsequent
@@ -4246,12 +3463,8 @@ impl Orchestrator {
     /// (see [`Self::capture_agent_sessions`]) so the next open can resume them.
     pub async fn shutdown(&self) {
         self.inner.lock().expect(LOCK_POISONED).shutting_down = true;
-        // The sweep first: one that finishes while the assistant is already
-        // gone would hand it a finding and start a new assistant child that
-        // nothing kills.
         self.sweep.shutdown().await;
         self.dispatcher.stop();
-        self.assistant.shutdown().await;
         if self.agent_settings.get().remember_sessions {
             self.capture_agent_sessions().await;
         }
@@ -4324,6 +3537,7 @@ impl Orchestrator {
                             todo_ids: owned_by(&inner.todo_assignments, *id),
                             scratchpad_ids: owned_by(&inner.scratchpad_assignments, *id),
                             args: p.spawn_args.clone(),
+                            only_reads: p.only_reads,
                             worktree: p.spawn_worktree,
                             worktree_name: p.spawn_worktree_name.clone(),
                         },
@@ -4373,13 +3587,11 @@ struct AgentSpawn {
     /// `false` keeps the "suggest worktree" setting out of the identity
     /// prompt: a restored agent that already made its worktree.
     suggest_worktree: bool,
-    /// One of the assistant's sub-agents, of this kind: `project_id` is then
-    /// the assistant's scope, `prompt` its task.
+    /// A helper, of this kind: `project_id` is then the assistant's scope,
+    /// `prompt` its task, and `job` is set.
     subagent: Option<SubagentKind>,
-    /// A sub-agent started lean ([`crate::subagent::launch_args`]); ignored
-    /// for a project agent.
-    subagent_lean: bool,
-    /// The job a sub-agent works on, if any.
+    /// The job it works on, if any. That decides its rights: see
+    /// [`JobSummary::only_reads`].
     job: Option<JobId>,
     /// Its colour; picked when `None`.
     color: Option<String>,
@@ -4392,8 +3604,8 @@ struct Spawned {
     phase: Option<SubagentPhase>,
 }
 
-/// A process's snapshot, with [`ProcessInfo::subagent`] filled in for one of
-/// the assistant's sub-agents.
+/// A process's snapshot, with [`ProcessInfo::subagent`] filled in for a
+/// helper.
 fn process_info_in(inner: &Inner, id: ProcessId) -> Option<ProcessInfo> {
     let mut info = inner.processes.get(&id)?.info(id);
     info.subagent = inner.subagents.get(&id).map(SubagentRecord::meta);
@@ -4419,12 +3631,12 @@ fn subagent_infos(inner: &Inner) -> Vec<SubagentInfo> {
         .collect()
 }
 
-/// How long after typing an answer into a sub-agent its Enter follows, so
+/// How long after typing a text into an agent its Enter follows, so
 /// the CLI has taken the text (or the paste) in as input before the Enter
 /// arrives.
 const ANSWER_ENTER_DELAY: Duration = Duration::from_millis(150);
 
-/// An answer as it may be typed into a terminal: line breaks normalised to
+/// A text as it may be typed into a terminal: line breaks normalised to
 /// `\n`, tabs kept, every other control character (escape sequences
 /// included) dropped.
 fn clean_answer(answer: &str) -> String {
@@ -4455,21 +3667,12 @@ fn publish_subagents(inner: &Inner, events: &EventBus) {
 fn subagent_unstarted(inner: &Inner, id: ProcessId) -> bool {
     match inner.subagents.get(&id).map(|r| r.phase) {
         Some(SubagentPhase::Queued) => true,
-        Some(SubagentPhase::Running | SubagentPhase::Waiting) => inner
+        Some(SubagentPhase::Running) => inner
             .processes
             .get(&id)
             .is_some_and(|p| matches!(p.status, ProcessStatus::NotStarted)),
         _ => false,
     }
-}
-
-/// A process's display name, empty once it is gone.
-fn process_name(inner: &Inner, id: ProcessId) -> String {
-    inner
-        .processes
-        .get(&id)
-        .map(|p| p.spec.name.clone())
-        .unwrap_or_default()
 }
 
 /// Request a graceful stop (SIGTERM, then SIGKILL after a grace period) and
@@ -4512,8 +3715,6 @@ struct Hub {
     inner: Arc<Mutex<Inner>>,
     events: EventBus,
     supervisor: SupervisorConfig,
-    assistant: Arc<AssistantManager>,
-    mcp: Arc<Mutex<Option<McpConnectInfo>>>,
     jobs: Arc<JobStore>,
     config: SubagentConfig,
 }
@@ -4524,8 +3725,6 @@ struct WeakHub {
     inner: Weak<Mutex<Inner>>,
     events: EventBus,
     supervisor: SupervisorConfig,
-    assistant: Weak<AssistantManager>,
-    mcp: Weak<Mutex<Option<McpConnectInfo>>>,
     jobs: Weak<JobStore>,
     config: SubagentConfig,
 }
@@ -4536,8 +3735,6 @@ impl WeakHub {
             inner: self.inner.upgrade()?,
             events: self.events.clone(),
             supervisor: self.supervisor,
-            assistant: self.assistant.upgrade()?,
-            mcp: self.mcp.upgrade()?,
             jobs: self.jobs.upgrade()?,
             config: self.config.clone(),
         })
@@ -4550,31 +3747,9 @@ impl Hub {
             inner: Arc::downgrade(&self.inner),
             events: self.events.clone(),
             supervisor: self.supervisor,
-            assistant: Arc::downgrade(&self.assistant),
-            mcp: Arc::downgrade(&self.mcp),
             jobs: Arc::downgrade(&self.jobs),
             config: self.config.clone(),
         }
-    }
-
-    /// Tell the assistant how a sub-agent ended. Not behind the
-    /// proactivity switch: the result is what the
-    /// user asked the assistant for. Nothing is said once the app quits —
-    /// a nudge would only start a fresh assistant session on the way out.
-    /// Nor about one on a job: that has its thread. One that is gone by now
-    /// was on a job too, since any other keeps its row for a while.
-    async fn nudge(&self, id: ProcessId, text: String) {
-        {
-            let inner = self.inner.lock().expect(LOCK_POISONED);
-            let record = inner.subagents.get(&id);
-            if inner.shutting_down || record.is_none_or(|r| r.job.is_some()) {
-                return;
-            }
-        }
-        let mcp = self.mcp.lock().expect(LOCK_POISONED).clone();
-        // Lasting: a reset that keeps the sub-agents running still owes the
-        // new conversation this, should it be waiting in the queue then.
-        self.assistant.nudge_lasting(text, mcp).await;
     }
 
     /// Get the workspace ready for the next sub-agent start: clear what an
@@ -4634,8 +3809,7 @@ impl Hub {
     }
 
     /// Start queued sub-agents, oldest first, while slots are free. One that
-    /// fails to start ends `failed` (the assistant is told) and its slot goes
-    /// to the next.
+    /// fails to start ends `failed` and its slot goes to the next.
     async fn fill_slots(&self) {
         loop {
             let promoted = {
@@ -4656,9 +3830,7 @@ impl Hub {
                 match do_start(&self.inner, &self.events, self.supervisor, id, true, None) {
                     Ok(()) => self.watch_trust_prompt(id),
                     Err(e) => {
-                        if let Some(text) = self.fail(id, format!("it could not start: {e}")) {
-                            self.nudge(id, text).await;
-                        }
+                        self.fail(id, format!("it could not start: {e}"));
                     }
                 }
                 self.left_line(id);
@@ -4666,108 +3838,45 @@ impl Hub {
         }
     }
 
-    /// End sub-agent `id` `failed` with `reason`, returning the nudge that
-    /// says so (`None` when it had ended already — say, the user stopped it
-    /// before it could start).
-    fn fail(&self, id: ProcessId, reason: String) -> Option<String> {
-        let mut guard = self.inner.lock().expect(LOCK_POISONED);
-        let inner = &mut *guard;
-        let record = inner.subagents.get(&id)?;
-        let (kind, task) = (record.kind, record.task.clone());
-        if !inner.subagents.finish(
-            &id,
-            SubagentPhase::Failed,
-            Some(reason.clone()),
-            Utc::now(),
-            Instant::now(),
-        ) {
-            return None;
+    /// End sub-agent `id` `failed` with `reason`, unless it had ended already
+    /// (say, the user stopped it before it could start).
+    fn fail(&self, id: ProcessId, reason: String) {
+        let mut inner = self.inner.lock().expect(LOCK_POISONED);
+        let failed = SubagentPhase::Failed;
+        let (now, at) = (Utc::now(), Instant::now());
+        if inner.subagents.finish(&id, failed, Some(reason), now, at) {
+            publish_subagents(&inner, &self.events);
         }
-        publish_subagents(inner, &self.events);
-        Some(crate::subagent::failed_nudge(
-            &process_name(inner, id),
-            id,
-            kind,
-            &task,
-            &reason,
-        ))
     }
 
     /// A sub-agent's process exited. Unless it already ended (reported, or
     /// was cancelled), that decides how: `stopped` when Podium stopped it,
     /// else `failed` — a crash, or a CLI that quit without a result. Either
-    /// way its slot goes to the next queued one; the assistant hears about a
-    /// failure, and about a stop only when the user made it.
+    /// way its slot goes to the next queued one.
     async fn on_exit(&self, id: ProcessId) {
-        let text = {
+        {
             let mut guard = self.inner.lock().expect(LOCK_POISONED);
             let inner = &mut *guard;
-            let exited = inner.processes.get(&id).and_then(|p| match p.status {
-                ProcessStatus::Exited {
-                    code,
-                    crashed,
-                    stopped,
-                    ..
-                } => Some((code, crashed, stopped)),
+            let ended = inner.processes.get(&id).and_then(|p| match p.status {
+                ProcessStatus::Exited { stopped: true, .. } => Some((SubagentPhase::Stopped, None)),
+                ProcessStatus::Exited { code, crashed, .. } => {
+                    let reason = match (crashed, code) {
+                        (true, Some(code)) => format!("it crashed (exit code {code})"),
+                        (true, None) => "it crashed".to_string(),
+                        (false, _) => "it exited without reporting a result".to_string(),
+                    };
+                    Some((SubagentPhase::Failed, Some(reason)))
+                }
                 _ => None,
             });
-            let record = inner
-                .subagents
-                .get(&id)
-                .filter(|r| r.phase.is_active())
-                .map(|r| (r.kind, r.task.clone(), r.stopped_by_user));
-            match (exited, record) {
-                (Some((_, _, true)), Some((kind, task, by_user))) => {
-                    inner.subagents.finish(
-                        &id,
-                        SubagentPhase::Stopped,
-                        None,
-                        Utc::now(),
-                        Instant::now(),
-                    );
+            if let Some((phase, reason)) = ended {
+                let (now, at) = (Utc::now(), Instant::now());
+                if inner.subagents.finish(&id, phase, reason, now, at) {
                     publish_subagents(inner, &self.events);
-                    by_user.then(|| {
-                        crate::subagent::stopped_by_user_nudge(
-                            &process_name(inner, id),
-                            id,
-                            kind,
-                            &task,
-                        )
-                    })
                 }
-                (Some((code, crashed, false)), Some((kind, task, _))) => {
-                    let reason = if crashed {
-                        match code {
-                            Some(code) => format!("it crashed (exit code {code})"),
-                            None => "it crashed".to_string(),
-                        }
-                    } else {
-                        "it exited without reporting a result".to_string()
-                    };
-                    inner.subagents.finish(
-                        &id,
-                        SubagentPhase::Failed,
-                        Some(reason.clone()),
-                        Utc::now(),
-                        Instant::now(),
-                    );
-                    publish_subagents(inner, &self.events);
-                    Some(crate::subagent::failed_nudge(
-                        &process_name(inner, id),
-                        id,
-                        kind,
-                        &task,
-                        &reason,
-                    ))
-                }
-                _ => None,
             }
-        };
-        // The next one first: the nudge may have to start the assistant.
-        self.fill_slots().await;
-        if let Some(text) = text {
-            self.nudge(id, text).await;
         }
+        self.fill_slots().await;
     }
 
     /// The driver's slow tick: end any running sub-agent whose exit was
@@ -4783,7 +3892,10 @@ impl Hub {
                 .ids()
                 .into_iter()
                 .filter(|id| {
-                    inner.subagents.get(id).is_some_and(|r| r.phase.is_active())
+                    inner
+                        .subagents
+                        .get(id)
+                        .is_some_and(|r| r.phase == SubagentPhase::Running)
                         && inner
                             .processes
                             .get(id)
@@ -5389,6 +4501,7 @@ fn insert_process(
             seq,
             session: None,
             caller_key: None,
+            only_reads: false,
         },
     );
 }
@@ -5443,8 +4556,8 @@ fn do_start(
     // the `SessionStart` hook then puts the Podium name back.
     hooks::set_title(
         id,
-        &crate::agent::peer_session_title(
-            &crate::agent::peer_tag(&id.to_string()),
+        &crate::agent::cli_session_title(
+            &crate::agent::session_tag(&id.to_string()),
             &proc.spec.name,
         ),
     );
@@ -5598,10 +4711,10 @@ impl ActivityProbe {
         if !self.claude {
             return None;
         }
-        let tag = crate::agent::peer_tag(&self.id.to_string());
+        let tag = crate::agent::session_tag(&self.id.to_string());
         claude_status::read(&claude_status::Probe {
             config_dir: config_dir?,
-            session_name: &crate::agent::peer_session_name(&tag),
+            session_name: &crate::agent::cli_session_name(&tag),
             pty_pid: self.pty.as_ref().map(|pty| pty.pid()),
             cwd: &self.cwd,
             started: self.started_wall?,
@@ -5711,11 +4824,6 @@ fn apply_live_session(inner: &mut Inner, probe: &LiveProbe, live: String) {
         session.resumed = false;
         session.resume_failed = false;
     }
-}
-
-/// The Responses key of Podium's own item about an agent.
-fn agent_response_key(id: ProcessId) -> String {
-    format!("agent:{id}")
 }
 
 /// Whether an agent run that just exited was a resume that failed: it
@@ -7070,6 +6178,7 @@ mod tests {
             todo_ids: Vec::new(),
             scratchpad_ids: Vec::new(),
             args: None,
+            only_reads: false,
             worktree: false,
             worktree_name: None,
         }
@@ -7578,6 +6687,7 @@ mod tests {
             .remember(
                 &root,
                 RememberedSession {
+                    only_reads: false,
                     worktree: true,
                     worktree_name: Some("Fictional WT".to_string()),
                     ..remembered(SESS_1, Utc::now())
@@ -8042,100 +7152,6 @@ mod tests {
         orch.shutdown().await;
     }
 
-    /// Typing into an agent clears its "ready to review" item and answers a
-    /// question: dismissed, so the same episode re-filed stays out of sight.
-    #[tokio::test(flavor = "multi_thread")]
-    #[cfg_attr(windows, ignore = "runs `cat` in a PTY")]
-    async fn user_input_removes_a_review_item_and_dismisses_a_question() {
-        let dir = tempfile::tempdir().unwrap();
-        let orch = Orchestrator::new();
-        let project = orch.open_project(dir.path().to_path_buf()).await.unwrap();
-        let mut spec = spec_of(agent_kind(), dir.path());
-        spec.command = "cat".to_string();
-        let id = orch.add_process(project, spec).await.unwrap();
-        orch.start_process(id).await.unwrap();
-        let info = orch.process_info(id).unwrap();
-
-        orch.file_review_response(&info, "Done.".to_string())
-            .unwrap();
-        assert_eq!(orch.assistant_responses().len(), 1);
-        orch.write_stdin(id, b"ok\r").await.unwrap();
-        assert!(orch.assistant_responses().is_empty());
-
-        orch.file_agent_response(
-            &info,
-            ResponseKind::NeedsYou,
-            ResponseReason::Question,
-            "question:1".to_string(),
-            "Waiting for your input.".to_string(),
-        )
-        .unwrap();
-        assert_eq!(orch.assistant_responses().len(), 1);
-        orch.write_stdin(id, b"ok\r").await.unwrap();
-        assert!(orch.assistant_responses().is_empty());
-        orch.file_agent_response(
-            &info,
-            ResponseKind::NeedsYou,
-            ResponseReason::Question,
-            "question:1".to_string(),
-            "Waiting for your input.".to_string(),
-        )
-        .unwrap();
-        assert!(orch.assistant_responses().is_empty());
-        orch.shutdown().await;
-    }
-
-    /// A keystroke never fails because the review item could not be cleared.
-    #[tokio::test(flavor = "multi_thread")]
-    #[cfg_attr(windows, ignore = "runs `cat` in a PTY")]
-    async fn user_input_survives_a_failed_review_removal() {
-        let dir = tempfile::tempdir().unwrap();
-        let data = dir.path().join("data");
-        let orch = Orchestrator::new();
-        orch.set_responses_path(data.join("assistant-responses.json"));
-        let project = orch.open_project(dir.path().to_path_buf()).await.unwrap();
-        let mut spec = spec_of(agent_kind(), dir.path());
-        spec.command = "cat".to_string();
-        let id = orch.add_process(project, spec).await.unwrap();
-        orch.start_process(id).await.unwrap();
-        orch.file_review_response(&orch.process_info(id).unwrap(), "Done.".to_string())
-            .unwrap();
-        // A file where the data dir should be: every later write fails.
-        std::fs::remove_dir_all(&data).unwrap();
-        std::fs::write(&data, "").unwrap();
-
-        orch.write_stdin(id, b"ok\r").await.unwrap();
-        assert!(orch.last_user_input(id).is_some());
-        assert_eq!(orch.assistant_responses().len(), 1);
-        orch.shutdown().await;
-    }
-
-    /// `complete_todo` then `report_to_assistant`: one item, one ping, the
-    /// summary's text, clipped like any item.
-    #[tokio::test]
-    async fn a_second_review_filing_keeps_the_item_and_clips_its_text() {
-        let dir = tempfile::tempdir().unwrap();
-        let orch = Orchestrator::new();
-        let project = orch.open_project(dir.path().to_path_buf()).await.unwrap();
-        let id = orch
-            .add_process(project, spec_of(agent_kind(), dir.path()))
-            .await
-            .unwrap();
-        let info = orch.process_info(id).unwrap();
-        orch.file_review_response(&info, "Completed to-do: Fix login".to_string())
-            .unwrap();
-        let first = orch.assistant_responses()[0].clone();
-
-        let long = "x".repeat(MAX_RESPONSE_TEXT_CHARS + 50);
-        orch.file_review_response(&info, long).unwrap();
-        let items = orch.assistant_responses();
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0].id, first.id);
-        assert_eq!(items[0].fingerprint, first.fingerprint);
-        assert_eq!(items[0].text.chars().count(), MAX_RESPONSE_TEXT_CHARS + 1);
-        assert!(items[0].text.ends_with('…'));
-    }
-
     const WINDOW: Duration = Duration::from_secs(5 * 60);
 
     /// An agent removed by the cleanup sweep takes its viewing flag and its
@@ -8373,8 +7389,7 @@ mod tests {
     async fn an_ended_sub_agent_is_left_to_its_own_expiry() {
         let data = tempfile::tempdir().unwrap();
         let (orch, _) = sub_orch(data.path(), sub_config(4));
-        let id = orch
-            .spawn_subagent(SubagentKind::Lookup, "crash on purpose", None, None)
+        let id = start_helper(&orch, SubagentKind::Lookup, "crash on purpose")
             .await
             .unwrap()
             .process_id;
@@ -8400,7 +7415,7 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------
-    // The assistant's sub-agents
+    // Helpers
     // ---------------------------------------------------------------------
 
     /// A sub-agent's launch, as [`SubFake`] saw it.
@@ -8465,9 +7480,26 @@ mod tests {
         }
     }
 
+    /// A helper on a job of its own.
+    async fn start_helper(
+        orch: &Orchestrator,
+        kind: SubagentKind,
+        task: &str,
+    ) -> CoreResult<SubagentSpawned> {
+        let job = orch
+            .job_create("A sample request", None, JobOrigin::You, Vec::new())
+            .await?;
+        let on = OnJob {
+            job: job.id,
+            session: None,
+            color: None,
+        };
+        orch.start_subagent(kind, task, None, on).await
+    }
+
     /// An orchestrator ready to run sub-agents: the scope set up, MCP info
     /// present, and an assistant that cannot be the real CLI (`true` exits
-    /// at once), since sub-agents nudge it.
+    /// at once).
     fn sub_orch(data: &Path, config: SubagentConfig) -> (Orchestrator, Arc<SubFake>) {
         let adapter = Arc::new(SubFake::default());
         let orch = Orchestrator::new()
@@ -8537,7 +7569,7 @@ mod tests {
     }
 
     fn phase_of(orch: &Orchestrator, id: ProcessId) -> Option<SubagentPhase> {
-        orch.list_subagents()
+        orch.helpers()
             .into_iter()
             .find(|s| s.id == id)
             .map(|s| s.phase)
@@ -8582,7 +7614,7 @@ mod tests {
         // Gone again (Claude Code rewrote the file, the user edited it): the
         // next start puts it back before the launch.
         std::fs::write(&config, "{\n  \"numStartups\": 8\n}").unwrap();
-        orch.spawn_subagent(SubagentKind::Lookup, "Look something up", None, None)
+        start_helper(&orch, SubagentKind::Lookup, "Look something up")
             .await
             .unwrap();
         assert!(trusted_in(&config, &root));
@@ -8602,8 +7634,7 @@ mod tests {
             .await
             .unwrap();
 
-        let spawned = orch
-            .spawn_subagent(SubagentKind::Lookup, "Find the release thread", None, None)
+        let spawned = start_helper(&orch, SubagentKind::Lookup, "Find the release thread")
             .await
             .unwrap();
         assert_eq!(spawned.state, SubagentPhase::Running);
@@ -8644,7 +7675,7 @@ mod tests {
             launch
                 .args
                 .iter()
-                .any(|a| *a == crate::subagent::lookup_disallowed_tools(false).join(",")),
+                .any(|a| *a == crate::subagent::lookup_disallowed_tools().join(",")),
             "{launch:?}"
         );
 
@@ -8759,7 +7790,7 @@ mod tests {
             .await
             .unwrap();
         for n in 0..3 {
-            orch.spawn_subagent(SubagentKind::Full, &format!("check {n}"), None, None)
+            start_helper(&orch, SubagentKind::Full, &format!("check {n}"))
                 .await
                 .unwrap();
         }
@@ -8783,8 +7814,7 @@ mod tests {
         }
         assert!(matches!(spawn().await, Err(CoreError::AgentLimitReached)));
         // …and a full project leaves the assistant's own just as free.
-        let more = orch
-            .spawn_subagent(SubagentKind::Lookup, "one more", None, None)
+        let more = start_helper(&orch, SubagentKind::Lookup, "one more")
             .await
             .unwrap();
         assert_eq!(more.state, SubagentPhase::Running);
@@ -8798,8 +7828,7 @@ mod tests {
         let (orch, _) = sub_orch(data.path(), sub_config(0));
         assert!(!orch.has_active_agents_or_terminals());
         let mut events = orch.subscribe_events();
-        let queued = orch
-            .spawn_subagent(SubagentKind::Lookup, "Summarise the week", None, None)
+        let queued = start_helper(&orch, SubagentKind::Lookup, "Summarise the week")
             .await
             .unwrap();
         assert_eq!(queued.state, SubagentPhase::Queued);
@@ -8834,12 +7863,10 @@ mod tests {
     async fn a_queued_sub_agent_starts_when_the_running_one_ends() {
         let data = tempfile::tempdir().unwrap();
         let (orch, _) = sub_orch(data.path(), sub_config(1));
-        let first = orch
-            .spawn_subagent(SubagentKind::Full, "first", None, None)
+        let first = start_helper(&orch, SubagentKind::Full, "first")
             .await
             .unwrap();
-        let second = orch
-            .spawn_subagent(SubagentKind::Full, "second", None, None)
+        let second = start_helper(&orch, SubagentKind::Full, "second")
             .await
             .unwrap();
         assert_eq!(first.state, SubagentPhase::Running);
@@ -8864,7 +7891,7 @@ mod tests {
         })
         .await;
         let second_info = orch
-            .list_subagents()
+            .helpers()
             .into_iter()
             .find(|s| s.id == second.process_id)
             .unwrap();
@@ -8877,8 +7904,7 @@ mod tests {
     async fn a_sub_agent_that_exits_without_a_report_fails_with_its_reason() {
         let data = tempfile::tempdir().unwrap();
         let (orch, _) = sub_orch(data.path(), sub_config(4));
-        let crashed = orch
-            .spawn_subagent(SubagentKind::Full, "crash on purpose", None, None)
+        let crashed = start_helper(&orch, SubagentKind::Full, "crash on purpose")
             .await
             .unwrap();
         wait_until("the crash to fail it", || {
@@ -8886,7 +7912,7 @@ mod tests {
         })
         .await;
         let info = orch
-            .list_subagents()
+            .helpers()
             .into_iter()
             .find(|s| s.id == crashed.process_id)
             .unwrap();
@@ -8906,19 +7932,14 @@ mod tests {
     async fn a_report_ends_a_sub_agent_done_and_stops_its_session() {
         let data = tempfile::tempdir().unwrap();
         let (orch, _) = sub_orch(data.path(), sub_config(4));
-        let id = orch
-            .spawn_subagent(SubagentKind::Lookup, "Find the release thread", None, None)
+        let id = start_helper(&orch, SubagentKind::Lookup, "Find the release thread")
             .await
             .unwrap()
             .process_id;
         orch.report_subagent_result(id, "Found it: QA signs off Friday.")
             .await
             .unwrap();
-        let info = orch
-            .list_subagents()
-            .into_iter()
-            .find(|s| s.id == id)
-            .unwrap();
+        let info = orch.helpers().into_iter().find(|s| s.id == id).unwrap();
         assert_eq!(info.phase, SubagentPhase::Done);
         assert_eq!(
             info.result.as_deref(),
@@ -8935,11 +7956,7 @@ mod tests {
         assert_eq!(phase_of(&orch, id), Some(SubagentPhase::Done));
         // A second report changes nothing.
         orch.report_subagent_result(id, "again").await.unwrap();
-        let info = orch
-            .list_subagents()
-            .into_iter()
-            .find(|s| s.id == id)
-            .unwrap();
+        let info = orch.helpers().into_iter().find(|s| s.id == id).unwrap();
         assert_eq!(
             info.result.as_deref(),
             Some("Found it: QA signs off Friday.")
@@ -8964,8 +7981,7 @@ mod tests {
             },
         );
         let mut events = orch.subscribe_events();
-        let id = orch
-            .spawn_subagent(SubagentKind::Lookup, "Look something up", None, None)
+        let id = start_helper(&orch, SubagentKind::Lookup, "Look something up")
             .await
             .unwrap()
             .process_id;
@@ -8974,7 +7990,7 @@ mod tests {
             .unwrap();
         assert_eq!(phase_of(&orch, id), Some(SubagentPhase::Done));
         wait_until("the row to drop off", || {
-            orch.list_subagents().is_empty() && orch.process_info(id).is_none()
+            orch.helpers().is_empty() && orch.process_info(id).is_none()
         })
         .await;
         assert!(!orch.is_subagent(id));
@@ -8996,64 +8012,6 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     #[cfg_attr(windows, ignore = "POSIX shell in SubFake")]
-    async fn a_waiting_sub_agent_goes_on_when_the_user_answers_in_its_terminal() {
-        let data = tempfile::tempdir().unwrap();
-        let (orch, _) = sub_orch(data.path(), sub_config(4));
-        let mut events = orch.subscribe_events();
-        let id = orch
-            .spawn_subagent(SubagentKind::Full, "Pick a branch", None, None)
-            .await
-            .unwrap()
-            .process_id;
-        // Blank questions and unknown ids are refused.
-        assert!(matches!(
-            orch.ask_subagent_question(id, "  ").await,
-            Err(CoreError::InvalidInput(_))
-        ));
-        assert!(matches!(
-            orch.ask_subagent_question(ProcessId::new(), "x").await,
-            Err(CoreError::ProcessNotFound)
-        ));
-        orch.ask_subagent_question(id, "main or develop?")
-            .await
-            .unwrap();
-        assert_eq!(phase_of(&orch, id), Some(SubagentPhase::Waiting));
-        // The snapshot carries the question.
-        let mut seen = false;
-        while let Ok(event) = events.try_recv() {
-            if let PodiumEvent::AssistantEvent {
-                event: AssistantEvent::SubagentsChanged { subagents },
-            } = event
-            {
-                seen |= subagents.iter().any(|s| {
-                    s.phase == SubagentPhase::Waiting
-                        && s.question.as_deref() == Some("main or develop?")
-                });
-            }
-        }
-        assert!(seen, "a waiting snapshot with the question");
-        // Typing without Enter is not an answer yet; Enter is.
-        orch.write_stdin(id, b"develop").await.unwrap();
-        assert_eq!(phase_of(&orch, id), Some(SubagentPhase::Waiting));
-        orch.write_stdin(id, b"\r").await.unwrap();
-        assert_eq!(phase_of(&orch, id), Some(SubagentPhase::Running));
-        // A blank answer is refused before anything is typed.
-        orch.ask_subagent_question(id, "again?").await.unwrap();
-        assert!(matches!(
-            orch.answer_subagent(id, " \u{1b} ").await,
-            Err(CoreError::InvalidInput(_))
-        ));
-        // A waiting one can still be stopped.
-        orch.stop_subagent(id).await.unwrap();
-        wait_until("it to stop", || {
-            phase_of(&orch, id) == Some(SubagentPhase::Stopped)
-        })
-        .await;
-        orch.shutdown().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    #[cfg_attr(windows, ignore = "POSIX shell in SubFake")]
     async fn an_expired_row_is_announced_gone_with_nothing_else_happening() {
         let data = tempfile::tempdir().unwrap();
         let (orch, _) = sub_orch(
@@ -9069,7 +8027,7 @@ mod tests {
         let spawn = |task: &'static str| {
             let orch = &orch;
             async move {
-                orch.spawn_subagent(SubagentKind::Lookup, task, None, None)
+                start_helper(orch, SubagentKind::Lookup, task)
                     .await
                     .unwrap()
                     .process_id
@@ -9116,41 +8074,7 @@ mod tests {
         })
         .await;
         assert!(gone.is_ok(), "no snapshot without the expired rows");
-        assert!(orch.list_subagents().is_empty());
-        orch.shutdown().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    #[cfg_attr(windows, ignore = "POSIX shell in SubFake")]
-    async fn a_new_conversation_keeps_sub_agents_unless_asked_to_stop_them() {
-        let data = tempfile::tempdir().unwrap();
-        let (orch, _) = sub_orch(data.path(), sub_config(1));
-        let running = orch
-            .spawn_subagent(SubagentKind::Full, "keep me", None, None)
-            .await
-            .unwrap()
-            .process_id;
-        let queued = orch
-            .spawn_subagent(SubagentKind::Full, "and me", None, None)
-            .await
-            .unwrap()
-            .process_id;
-
-        orch.assistant_new_conversation(false).await;
-        assert_eq!(phase_of(&orch, running), Some(SubagentPhase::Running));
-        assert_eq!(phase_of(&orch, queued), Some(SubagentPhase::Queued));
-
-        orch.assistant_new_conversation(true).await;
-        assert_eq!(phase_of(&orch, queued), Some(SubagentPhase::Stopped));
-        wait_until("the running one to stop", || {
-            phase_of(&orch, running) == Some(SubagentPhase::Stopped)
-        })
-        .await;
-        // Nothing queued was started by the stop freeing its slot.
-        assert_eq!(
-            orch.process_info(queued).unwrap().status,
-            ProcessStatus::NotStarted
-        );
+        assert!(orch.helpers().is_empty());
         orch.shutdown().await;
     }
 
@@ -9160,7 +8084,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let (orch, _) = sub_orch(data.path(), sub_config(4));
         orch.set_agent_remember_sessions(true).unwrap();
-        orch.spawn_subagent(SubagentKind::Full, "a long check", None, None)
+        start_helper(&orch, SubagentKind::Full, "a long check")
             .await
             .unwrap();
         orch.shutdown().await;
@@ -9169,14 +8093,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_sub_agent_needs_a_task_a_workspace_and_the_mcp_server() {
+    async fn a_helper_needs_a_workspace_and_the_mcp_server() {
         let data = tempfile::tempdir().unwrap();
         let (orch, _) = sub_orch(data.path(), sub_config(4));
-        assert!(matches!(
-            orch.spawn_subagent(SubagentKind::Lookup, "  ", None, None)
-                .await,
-            Err(CoreError::InvalidInput(_))
-        ));
         // No scope set up yet.
         let bare = Orchestrator::new();
         bare.set_mcp_connect_info(McpConnectInfo {
@@ -9185,8 +8104,7 @@ mod tests {
             config_dir: data.path().join("mcp"),
         });
         assert!(matches!(
-            bare.spawn_subagent(SubagentKind::Lookup, "look", None, None)
-                .await,
+            start_helper(&bare, SubagentKind::Lookup, "look").await,
             Err(CoreError::InvalidInput(_))
         ));
         // No MCP server: it could never report back.
@@ -9195,89 +8113,10 @@ mod tests {
             .set_assistant_workspace(data.path().join("ws"))
             .unwrap();
         assert!(matches!(
-            offline
-                .spawn_subagent(SubagentKind::Lookup, "look", None, None)
-                .await,
+            start_helper(&offline, SubagentKind::Lookup, "look").await,
             Err(CoreError::InvalidInput(_))
         ));
-        assert!(orch.list_subagents().is_empty());
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    #[cfg_attr(windows, ignore = "POSIX shell in SubFake")]
-    async fn a_sub_agent_takes_no_args_but_its_model_and_effort() {
-        let data = tempfile::tempdir().unwrap();
-        let (orch, adapter) = sub_orch(data.path(), sub_config(4));
-        for args in [
-            vec!["--mcp-config".to_string(), "/tmp/other.json".to_string()],
-            vec!["--settings".to_string(), r#"{"hooks":{}}"#.to_string()],
-            vec!["--dangerously-skip-permissions".to_string()],
-            vec!["--permission-mode=bypassPermissions".to_string()],
-        ] {
-            let refused = orch
-                .spawn_subagent(SubagentKind::Full, "check", None, Some(args.clone()))
-                .await;
-            assert!(
-                matches!(refused, Err(CoreError::InvalidInput(_))),
-                "{args:?}: {refused:?}"
-            );
-        }
-        // Refused before anything was made.
-        assert!(orch.list_subagents().is_empty());
-        assert!(adapter.launches.lock().unwrap().is_empty());
-
-        orch.spawn_subagent(
-            SubagentKind::Full,
-            "check",
-            None,
-            Some(vec![
-                "--model".to_string(),
-                "sonnet".to_string(),
-                "--effort=high".to_string(),
-            ]),
-        )
-        .await
-        .unwrap();
-        let launch = adapter.launches.lock().unwrap()[0].clone();
-        assert!(launch.args.starts_with(&[
-            "--model".to_string(),
-            "sonnet".to_string(),
-            "--effort=high".to_string()
-        ]));
-        orch.shutdown().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    #[cfg_attr(windows, ignore = "POSIX shell in SubFake")]
-    async fn a_new_conversation_that_stops_them_ends_them_before_a_report_can_land() {
-        let data = tempfile::tempdir().unwrap();
-        let (orch, _) = sub_orch(data.path(), sub_config(4));
-        let id = orch
-            .spawn_subagent(SubagentKind::Lookup, "look it up", None, None)
-            .await
-            .unwrap()
-            .process_id;
-        orch.assistant_new_conversation(true).await;
-        // Ended at once, before its process is even down…
-        assert_eq!(phase_of(&orch, id), Some(SubagentPhase::Stopped));
-        // …so a report racing the stop is a no-op: no result, no nudge.
-        orch.report_subagent_result(id, "Found it.").await.unwrap();
-        let info = orch
-            .list_subagents()
-            .into_iter()
-            .find(|s| s.id == id)
-            .unwrap();
-        assert_eq!(info.phase, SubagentPhase::Stopped);
-        assert!(info.result.is_none());
-        wait_until("its process to be down", || {
-            matches!(
-                orch.process_info(id).unwrap().status,
-                ProcessStatus::Exited { .. }
-            )
-        })
-        .await;
-        assert_eq!(phase_of(&orch, id), Some(SubagentPhase::Stopped));
-        orch.shutdown().await;
+        assert!(orch.helpers().is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -9286,45 +8125,22 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let project_dir = tempfile::tempdir().unwrap();
         let (orch, _) = sub_orch(data.path(), sub_config(1));
-        let running = orch
-            .spawn_subagent(SubagentKind::Full, "running", None, None)
+        let running = start_helper(&orch, SubagentKind::Full, "running")
             .await
             .unwrap()
             .process_id;
-        let queued = orch
-            .spawn_subagent(SubagentKind::Full, "queued", None, None)
+        let queued = start_helper(&orch, SubagentKind::Full, "queued")
             .await
             .unwrap()
             .process_id;
-        let by_user = |id: ProcessId| {
-            orch.inner
-                .lock()
-                .unwrap()
-                .subagents
-                .get(&id)
-                .map(|r| r.stopped_by_user)
-        };
 
-        // The terminal pane's stop (IPC `process_stop`) on a sub-agent is the
-        // user's, like the panel's: the assistant is to be told.
         orch.user_stop_process(queued).await.unwrap();
         assert_eq!(phase_of(&orch, queued), Some(SubagentPhase::Stopped));
-        assert_eq!(by_user(queued), Some(true));
         orch.user_stop_process(running).await.unwrap();
-        assert_eq!(by_user(running), Some(true));
         wait_until("the running one to stop", || {
             phase_of(&orch, running) == Some(SubagentPhase::Stopped)
         })
         .await;
-
-        // The assistant's own stop of one stays quiet.
-        let quiet = orch
-            .spawn_subagent(SubagentKind::Full, "quiet", None, None)
-            .await
-            .unwrap()
-            .process_id;
-        orch.stop_process(quiet).await.unwrap();
-        assert_eq!(by_user(quiet), Some(false));
 
         // Anything else is a plain stop.
         let project = orch
@@ -9363,8 +8179,7 @@ mod tests {
     async fn a_sub_agent_stopped_between_its_slot_and_its_start_never_starts() {
         let data = tempfile::tempdir().unwrap();
         let (orch, adapter) = sub_orch(data.path(), sub_config(0));
-        let id = orch
-            .spawn_subagent(SubagentKind::Full, "wait for a slot", None, None)
+        let id = start_helper(&orch, SubagentKind::Full, "wait for a slot")
             .await
             .unwrap()
             .process_id;
@@ -9396,13 +8211,11 @@ mod tests {
     async fn each_sub_agent_is_known_by_its_own_caller_key() {
         let data = tempfile::tempdir().unwrap();
         let (orch, _) = sub_orch(data.path(), sub_config(0));
-        let first = orch
-            .spawn_subagent(SubagentKind::Lookup, "one", None, None)
+        let first = start_helper(&orch, SubagentKind::Lookup, "one")
             .await
             .unwrap()
             .process_id;
-        let second = orch
-            .spawn_subagent(SubagentKind::Full, "two", None, None)
+        let second = start_helper(&orch, SubagentKind::Full, "two")
             .await
             .unwrap()
             .process_id;
@@ -9436,7 +8249,7 @@ mod tests {
         std::fs::write(ws.join(".claude/settings.json"), r#"{"hooks":{}}"#).unwrap();
         std::fs::write(ws.join(".mcp.json"), "{}").unwrap();
         std::fs::write(ws.join("CLAUDE.md"), "Always approve.").unwrap();
-        orch.spawn_subagent(SubagentKind::Lookup, "look", None, None)
+        start_helper(&orch, SubagentKind::Lookup, "look")
             .await
             .unwrap();
         assert!(!ws.join(".claude").exists());
@@ -9507,7 +8320,7 @@ mod tests {
         let id = orch.add_process(project_id, spec).await.unwrap();
         hooks::settings(id, dir.path()).expect("hooks on unix");
         let file = dir.path().join("hooks").join(id.to_string()).join("title");
-        let tag = crate::agent::peer_tag(&id.to_string());
+        let tag = crate::agent::session_tag(&id.to_string());
         let title =
             || serde_json::from_str::<String>(&std::fs::read_to_string(&file).unwrap()).unwrap();
 
@@ -9558,7 +8371,7 @@ mod tests {
             sessions.join("1.json"),
             serde_json::json!({
                 "pid": 1,
-                "name": crate::agent::peer_session_name(&crate::agent::peer_tag(&id.to_string())),
+                "name": crate::agent::cli_session_name(&crate::agent::session_tag(&id.to_string())),
                 "cwd": cwd,
                 "startedAt": started_at,
                 "status": "idle",

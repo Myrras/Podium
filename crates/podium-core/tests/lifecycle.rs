@@ -174,9 +174,7 @@ async fn run(
         });
     orch.set_agent_settings_path(dir.join("agents.json"));
     orch.set_session_memory_path(dir.join("sessions.json"));
-    orch.set_assistant_autonomy(AutonomyMode::Full)
-        .await
-        .unwrap();
+    orch.set_assistant_autonomy(AutonomyMode::Full).unwrap();
     orch.set_jobs_path(dir.join("jobs.json"));
     orch.configure_assistant(AssistantConfig {
         // Everything that names no project is work for the Front office.
@@ -609,8 +607,6 @@ async fn a_prompt_in_the_terminal_is_a_question_until_it_is_answered() {
     assert!(question.terminal);
     assert_eq!(question.text, "Wants permission to use Bash");
     assert_eq!(question.options, Vec::<String>::new());
-    // The job says it, not an item about the agent.
-    assert!(rig.orch.assistant_responses().is_empty());
 
     rig.says(process, "busy", None);
     rig.state(id, JobState::Working).await;
@@ -990,7 +986,7 @@ async fn an_office_agent_ends_with_its_result_and_comes_back_for_a_message() {
             assert_eq!(count(prompt, said), 1, "{said}: {prompt}");
         }
     }
-    assert_eq!(rig.orch.list_subagents().len(), 1);
+    assert_eq!(rig.orch.helpers().len(), 1);
     rig.stop().await;
 }
 
@@ -1049,9 +1045,6 @@ async fn an_office_agent_at_a_prompt_is_the_job_s_to_say() {
     let question = rig.question(id).await;
     assert!(question.terminal);
     assert_eq!(question.text, "Wants your permission to go on");
-    sleep(Duration::from_millis(100)).await;
-    assert!(rig.orch.assistant_responses().is_empty());
-    assert!(rig.orch.assistant_transcript().is_empty());
 
     // It ends its turn like any other.
     rig.says(process, "idle", None);
@@ -1084,9 +1077,7 @@ async fn a_real_agent_still_knows_the_code_word() {
     let orch = Orchestrator::new();
     orch.set_agent_settings_path(dir.path().join("agents.json"));
     orch.set_jobs_path(dir.path().join("jobs.json"));
-    orch.set_assistant_autonomy(AutonomyMode::Full)
-        .await
-        .unwrap();
+    orch.set_assistant_autonomy(AutonomyMode::Full).unwrap();
     let orch = Arc::new(orch);
     let server = mcp::start(Arc::clone(&orch), dir.path().join("mcp"))
         .await

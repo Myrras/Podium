@@ -3,7 +3,6 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import type { JobId, JobSummary } from "../../ipc/jobs";
 import type {
   ProcessId,
-  ResponseItem,
   ProcessInfo,
   ProjectId,
   ProjectInfo,
@@ -63,26 +62,6 @@ export const jobDeskState = (
 
 export const deskKey = (d: DeskModel): JobId | ProcessId =>
   d.job ? d.job.id : d.process!.id;
-
-/** What the assistant's `agent:<pid>` Responses item adds to a desk: parked (quiet) or ready to review. */
-export type DeskOverlay = "parked" | "review";
-
-export function overlayOf(
-  responses: ResponseItem[],
-  processId: ProcessId,
-): DeskOverlay | null {
-  const item = responses.find((r) => r.key === `agent:${processId}`);
-  if (item?.state === "parked") return "parked";
-  return item?.state === "open" && item.reason === "review" ? "review" : null;
-}
-
-/** Ids of the agents parked right now; they count for nobody. */
-const parkedIds = (responses: ResponseItem[], processes: ProcessInfo[]) =>
-  new Set(
-    processes
-      .filter((p) => overlayOf(responses, p.id) === "parked")
-      .map((p) => p.id),
-  );
 
 /** The desk states and their key, kept per processes and activity object: one pass per change, shared by every subscriber. */
 let states: {
@@ -178,11 +157,11 @@ const jobsById = once((jobs: Record<JobId, JobSummary>) =>
   Object.fromEntries(sameJobs(Object.values(jobs)).map((j) => [j.id, j])),
 );
 const sameHelpers = keepSame<ProcessInfo>();
-/** The assistant's sub-agents as processes: they work on the jobs without a project. */
+/** The helpers as processes: they work on the jobs without a project. */
 const helpersOf = once((subagents: SubagentInfo[]) =>
   sameHelpers(subagents.map(subagentProcess)),
 );
-/** The processes and the sub-agents; the same array while neither changed. */
+/** The processes and the helpers; the same array while neither changed. */
 let everyone: Record<"processes" | "helpers" | "all", ProcessInfo[]> | null =
   null;
 function withHelpers(processes: ProcessInfo[], helpers: ProcessInfo[]) {
@@ -210,7 +189,7 @@ function takeSeat({ process, job }: DeskModel, newest: number): void {
   if (!job) return;
   const seat = seats.get(job.id) ??
     (process && seats.get(process.id)) ?? {
-      // Between the agents of before and after it; a sub-agent has no order.
+      // Between the agents of before and after it; a helper has no order.
       seq: process && !process.subagent ? process.seq : newest + 0.5,
       look: process?.id ?? job.id,
       processId: null,
@@ -290,7 +269,6 @@ function buildRooms(
   saved: Record<string, [number, number]>,
   order: Record<string, ProcessId[]>,
   state: (p: ProcessInfo) => DeskState,
-  parked: Set<ProcessId>,
   groups: Map<ProjectId, DeskModel[]>,
   openJob: JobId | null,
 ): RoomModel[] {
@@ -308,14 +286,11 @@ function buildRooms(
     const desks = all.filter((d) => !clears(d.job, openJob));
     const lookOf = (d: DeskModel) => seats.get(deskKey(d))?.look ?? deskKey(d);
     const looks = botVariants(byAge.map(lookOf));
-    const isParked = (d: DeskModel) =>
-      !!d.process && parked.has(d.process.id) && d.job?.state !== "needsYou";
     const stateOf = (d: DeskModel) =>
       jobDeskState(d.job, d.process ? state(d.process) : "ended");
     const terminals = project.sections.terminals ? kind("terminal") : [];
     const services = kind("service");
-    // A parked agent is quiet: it adds to no count.
-    const states = desks.filter((d) => !isParked(d)).map(stateOf);
+    const states = desks.map(stateOf);
     // The fixtures RoomWall hangs, so the room is wide enough for them.
     const fixtures = (
       [
@@ -332,9 +307,7 @@ function buildRooms(
     return {
       project,
       desks,
-      marks: desks.flatMap((d, i) =>
-        isParked(d) || stateOf(d) === "needs" ? [i] : [],
-      ),
+      marks: desks.flatMap((d, i) => (stateOf(d) === "needs" ? [i] : [])),
       agents: all.flatMap((d) => d.process ?? []),
       terminals,
       services,
@@ -403,7 +376,6 @@ let cache: {
   saved: Record<string, [number, number]>;
   order: Record<string, ProcessId[]>;
   states: string;
-  parked: string;
   jobs: Record<JobId, JobSummary>;
   helpers: ProcessInfo[];
   openJob: JobId | null;
@@ -416,7 +388,7 @@ export function getRooms(): RoomModel[] {
   const processes = useProcessStore.getState().processes;
   const { floorPositions: saved, floorDeskOrder: order } =
     useLayoutStore.getState();
-  const { responses, subagents } = useAssistantStore.getState();
+  const { subagents } = useAssistantStore.getState();
   const { jobs, order: jobOrder } = useJobStore.getState();
   const { jobId: openJob } = useFloorStore.getState();
   const helpers = helpersOf(subagents);
@@ -426,10 +398,7 @@ export function getRooms(): RoomModel[] {
     agents,
     useAgentActivityStore.getState().details,
   );
-  const parked = parkedIds(responses, processes);
-  const parkedKey = [...parked].join();
   if (
-    cache?.parked === parkedKey &&
     cache?.projects === projects &&
     cache.processes === processes &&
     cache.saved === saved &&
@@ -449,7 +418,6 @@ export function getRooms(): RoomModel[] {
     saved,
     order,
     (p) => byId.get(p.id)!,
-    parked,
     deskGroups(processes, helpers, jobsById(jobs), jobOrder, openJob),
     openJob,
   ).map((r) => {
@@ -465,7 +433,6 @@ export function getRooms(): RoomModel[] {
     saved,
     order,
     states: key,
-    parked: parkedKey,
     jobs,
     helpers,
     openJob,
@@ -489,8 +456,7 @@ export const subscribeRooms = (onChange: () => void) => {
     }),
     useAgentActivityStore.subscribe(onChange),
     useAssistantStore.subscribe((s, prev) => {
-      if (s.responses !== prev.responses || s.subagents !== prev.subagents)
-        onChange();
+      if (s.subagents !== prev.subagents) onChange();
     }),
     useJobStore.subscribe((s, prev) => {
       if (s.jobs !== prev.jobs) onChange();

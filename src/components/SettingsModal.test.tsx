@@ -1,9 +1,9 @@
 import {
-  act,
   fireEvent,
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -108,6 +108,20 @@ const sampleClients: McpClientInfo[] = [
 
 let pollingInterval = 10;
 
+const ada = {
+  source: "slack",
+  id: "U01",
+  name: "Ada",
+  conversation: "D1",
+  autoAnswer: false,
+};
+const sampleColleagues = {
+  trusted: [ada],
+  known: [
+    { job: "job-7", source: "Teams", name: "Grace", title: "Sample export" },
+  ],
+};
+
 const invoke = vi.fn((cmd: string, args?: unknown) => {
   switch (cmd) {
     case "mcp_clients_status":
@@ -149,6 +163,16 @@ const invoke = vi.fn((cmd: string, args?: unknown) => {
           teams: [],
         },
       });
+    case "assistant_colleagues_get":
+      return Promise.resolve(sampleColleagues);
+    case "assistant_colleague_auto_answer":
+      return Promise.resolve({
+        ...sampleColleagues,
+        trusted: [{ ...ada, autoAnswer: true }],
+      });
+    case "assistant_colleague_trust":
+    case "assistant_colleague_remove":
+      return Promise.resolve({ trusted: [], known: [] });
     case "assistant_polling_set":
       return Promise.resolve(args);
     case "backend_settings_get":
@@ -387,14 +411,16 @@ const SCOPE = {
 describe("SettingsModal — Assistant tab", () => {
   beforeEach(() => {
     invoke.mockClear();
-    useAssistantStore.setState({ subagents: [] });
   });
 
-  it("saves the autonomy mode and the proactivity toggle", async () => {
+  it("saves whether new jobs start at once, and the notifications", async () => {
     render(<SettingsModal open onClose={() => undefined} />);
     fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
 
-    const autonomy = await screen.findByLabelText("Assistant autonomy");
+    const autonomy = await screen.findByLabelText("New jobs");
+    // "Ask before risky actions" of an older Podium starts at once too.
+    expect(useAssistantStore.getState().autonomy).toBe("confirm-destructive");
+    expect(autonomy).toHaveDisplayValue("Start at once");
     fireEvent.change(autonomy, { target: { value: "propose-all" } });
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("assistant_autonomy_set", {
@@ -484,176 +510,49 @@ describe("SettingsModal — Assistant tab", () => {
     await saved([]);
   });
 
-  it("resets the conversation from the settings tab", async () => {
+  it("shows the trusted colleagues and changes them", async () => {
     render(<SettingsModal open onClose={() => undefined} />);
     fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
+    const card = await screen.findByRole("group", { name: "Ada (Slack)" });
+    const toggle = within(card).getByRole("switch", {
+      name: "Answers go out by themselves",
+    });
+    expect(toggle).toHaveAttribute("aria-checked", "false"); // default off
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "true"));
+    expect(invoke).toHaveBeenCalledWith("assistant_colleague_auto_answer", {
+      source: "slack",
+      id: "U01",
+      enabled: true,
+    });
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Reset conversation" }),
-    );
-    // No sub-agents running: nothing to ask.
-    expect(
-      screen.queryByRole("group", { name: "Helpers still running" }),
-    ).toBeNull();
-    await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("assistant_new_conversation", {
-        stopSubagents: false,
-      }),
-    );
+    fireEvent.click(within(card).getByRole("button", { name: "Remove Ada" }));
+    await screen.findByText(/Nobody has written yet/);
+    expect(invoke).toHaveBeenCalledWith("assistant_colleague_remove", {
+      source: "slack",
+      id: "U01",
+    });
   });
 
-  it("resets at once when only a job has a sub-agent, which goes on", async () => {
-    useAssistantStore.setState({
-      subagents: [
-        {
-          id: "sub-1",
-          name: "Ticket check",
-          kind: "lookup",
-          task: "Ticket check",
-          phase: "running",
-          status: { state: "running", pid: 7, since: "2026-01-01T10:00:00Z" },
-          createdAt: "2026-01-01T10:00:00Z",
-          startedAt: "2026-01-01T10:00:00Z",
-          endedAt: null,
-          expiresAt: null,
-          result: null,
-          error: null,
-          question: null,
-          job: "job-1",
-        },
-      ],
-    });
+  it("offers only colleagues who wrote before, with nowhere to type an id", async () => {
     render(<SettingsModal open onClose={() => undefined} />);
     fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Reset conversation" }),
-    );
+    const pick = await screen.findByLabelText("Colleague who wrote before");
+    expect([...pick.querySelectorAll("option")].map((o) => o.value)).toEqual([
+      "",
+      "job-7",
+    ]);
+    const form = pick.closest("form")!;
+    expect(form.querySelector("input")).toBeNull();
+    const add = within(form).getByRole("button", { name: "Add" });
+    expect(add).toBeDisabled();
+    fireEvent.change(pick, { target: { value: "job-7" } });
+    fireEvent.click(add);
     await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("assistant_new_conversation", {
-        stopSubagents: false,
+      expect(invoke).toHaveBeenCalledWith("assistant_colleague_trust", {
+        job: "job-7",
       }),
     );
-  });
-
-  describe("with sub-agents still running", () => {
-    beforeEach(() => {
-      useAssistantStore.setState({
-        subagents: [
-          {
-            id: "sub-1",
-            name: "Ticket check",
-            kind: "lookup",
-            task: "Ticket check",
-            phase: "running",
-            status: { state: "running", pid: 7, since: "2026-01-01T10:00:00Z" },
-            createdAt: "2026-01-01T10:00:00Z",
-            startedAt: "2026-01-01T10:00:00Z",
-            endedAt: null,
-            expiresAt: null,
-            result: null,
-            error: null,
-            question: null,
-            job: null,
-          },
-          {
-            id: "sub-2",
-            name: "Repo sweep",
-            kind: "full",
-            task: "Repo sweep",
-            phase: "queued",
-            status: { state: "notStarted" },
-            createdAt: "2026-01-01T10:00:00Z",
-            startedAt: null,
-            endedAt: null,
-            expiresAt: null,
-            result: null,
-            error: null,
-            question: null,
-            job: null,
-          },
-        ],
-      });
-    });
-
-    async function askReset() {
-      render(<SettingsModal open onClose={() => undefined} />);
-      fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Reset conversation" }),
-      );
-      const question = screen.getByRole("group", {
-        name: "Helpers still running",
-      });
-      expect(question).toHaveTextContent(
-        "2 helpers are still running or queued.",
-      );
-      // Nothing is reset before the user picks.
-      expect(invoke).not.toHaveBeenCalledWith(
-        "assistant_new_conversation",
-        expect.anything(),
-      );
-    }
-
-    it("keeps them running", async () => {
-      await askReset();
-      fireEvent.click(screen.getByRole("button", { name: "Keep running" }));
-      await waitFor(() =>
-        expect(invoke).toHaveBeenCalledWith("assistant_new_conversation", {
-          stopSubagents: false,
-        }),
-      );
-      expect(
-        screen.queryByRole("group", { name: "Helpers still running" }),
-      ).toBeNull();
-    });
-
-    it("stops them", async () => {
-      await askReset();
-      fireEvent.click(screen.getByRole("button", { name: "Stop them" }));
-      await waitFor(() =>
-        expect(invoke).toHaveBeenCalledWith("assistant_new_conversation", {
-          stopSubagents: true,
-        }),
-      );
-    });
-
-    it("withdraws the question once no sub-agent is live any more", async () => {
-      await askReset();
-      act(() => {
-        const ended = useAssistantStore
-          .getState()
-          .subagents.map((s) => ({ ...s, phase: "done" as const }));
-        useAssistantStore.setState({ subagents: ended });
-      });
-      expect(
-        screen.queryByRole("group", { name: "Helpers still running" }),
-      ).toBeNull();
-      expect(invoke).not.toHaveBeenCalledWith(
-        "assistant_new_conversation",
-        expect.anything(),
-      );
-      // The next reset just resets.
-      fireEvent.click(
-        screen.getByRole("button", { name: "Reset conversation" }),
-      );
-      await waitFor(() =>
-        expect(invoke).toHaveBeenCalledWith("assistant_new_conversation", {
-          stopSubagents: false,
-        }),
-      );
-    });
-
-    it("cancels without resetting", async () => {
-      await askReset();
-      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-      expect(
-        screen.queryByRole("group", { name: "Helpers still running" }),
-      ).toBeNull();
-      expect(invoke).not.toHaveBeenCalledWith(
-        "assistant_new_conversation",
-        expect.anything(),
-      );
-    });
   });
 });
 

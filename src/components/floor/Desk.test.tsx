@@ -11,7 +11,6 @@ import {
   UNTRACKED_ACTIVITY,
   useAgentActivityStore,
 } from "../../state/agentActivityStore";
-import { useAssistantStore } from "../../state/assistantStore";
 import { useFloorStore } from "../../state/floorStore";
 import { useProcessStore } from "../../state/processStore";
 import { asking, colleague, job } from "../jobs/testJobs";
@@ -47,7 +46,6 @@ const seed = (patch: Partial<typeof UNTRACKED_ACTIVITY>) =>
 
 beforeEach(() => {
   useAgentActivityStore.setState({ details: {}, activity: {} } as never);
-  useAssistantStore.setState({ responses: [] });
   useFloorStore.getState().reset();
   useFloorStore.setState({ focused: [] });
   useProcessStore.setState({ activeProcessId: null } as never);
@@ -316,41 +314,6 @@ describe("Desk", () => {
     expect(screen.queryByRole("button", { name: /in view/ })).toBeNull();
   });
 
-  const file = (state: string, reason: string) =>
-    useAssistantStore.setState({
-      responses: [{ key: "agent:p1", state, reason }],
-    } as never);
-
-  it("shows a check and 'ready to review' for a review item", () => {
-    seed({ activity: "idle" });
-    file("open", "review");
-    const { container, getByText } = render(<Desk process={proc()} />);
-    expect(getByText("ready to review")).toBeTruthy();
-    expect(container.textContent).toContain("✓");
-    expect(container.querySelector("[data-overlay=review]")).toBeTruthy();
-  });
-
-  it("lets a live needs state win over a review item", () => {
-    seed({ activity: "waiting" });
-    file("open", "review");
-    const { container, getByText } = render(<Desk process={proc()} />);
-    expect(getByText("waiting")).toBeTruthy();
-    expect(container.textContent).toContain("?");
-    expect(container.textContent).not.toContain("✓");
-    expect(container.querySelector("[data-overlay]")).toBeNull();
-  });
-
-  it("makes a parked agent quiet: hollow ?, label, no Zs", () => {
-    seed({ activity: "waiting" });
-    file("parked", "question");
-    const { container, getByText } = render(<Desk process={proc()} />);
-    expect(getByText("parked")).toBeTruthy();
-    expect(container.textContent).toContain("?");
-    expect(container.querySelector("[class*=hollow]")).toBeTruthy();
-    expect(container.querySelector("[class*=zzz]")).toBeNull();
-    expect(container.querySelector("[data-overlay=parked]")).toBeTruthy();
-  });
-
   it("rings the desk while it is the hovered one", () => {
     const { getByRole } = render(<Desk process={proc()} />);
     expect(getByRole("button", { name: /^Fix login/ })).not.toHaveAttribute(
@@ -414,6 +377,13 @@ describe("Desk of a job", () => {
       "data-overlay",
       "review",
     );
+  });
+
+  it("lets a live question win over the review mark", () => {
+    seed({ activity: "waiting" });
+    const { container } = show({ state: "ready" });
+    expect(container).not.toHaveTextContent("✓");
+    expect(container.querySelector("[data-overlay]")).toBeNull();
   });
 
   it("says the agent is gone, not what it did last", () => {

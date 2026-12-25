@@ -15,9 +15,9 @@ interface LayoutPersisted {
    * section)` (default expanded).
    */
   collapsedSections: Record<string, boolean>;
-  /** Whether the assistant chat panel is expanded on the right. */
+  /** Whether the assistant panel is expanded on the right. */
   assistantOpen: boolean;
-  /** Width of the assistant chat panel in px. */
+  /** Width of the assistant panel in px. */
   assistantWidth: number;
   /** Project or Floor mode; `null` = not asked yet (shows the chooser, renders Project mode). */
   mode: FloorMode | null;
@@ -201,8 +201,8 @@ export interface LayoutState extends LayoutPersisted {
    */
   openBoard: OpenBoard | null;
   /**
-   * The assistant's sub-agent whose terminal fills the work area, or `null`.
-   * Kept apart from the process store's focus because a sub-agent is never
+   * The helper whose terminal fills the work area, or `null`.
+   * Kept apart from the process store's focus because a helper is never
    * in that store (`process_list` leaves it out). In-memory; mutually
    * exclusive with the focused process, to-do, scratchpad and board.
    */
@@ -232,9 +232,9 @@ export interface LayoutState extends LayoutPersisted {
   resetFloorPositions: () => void;
   /** Store a room's agent desk order (persisted). */
   setFloorDeskOrder: (root: string, ids: ProcessId[]) => void;
-  /** Show or hide the assistant chat panel (persisted). */
+  /** Show or hide the assistant panel (persisted). */
   setAssistantOpen: (open: boolean) => void;
-  /** Resize the assistant chat panel (persisted, clamped). */
+  /** Resize the assistant panel (persisted, clamped). */
   setAssistantWidth: (w: number) => void;
   /** Fill the work area with a to-do (clears the focused process/scratchpad). */
   openTodoInWorkArea: (projectId: ProjectId, todoId: TodoId) => void;
@@ -251,9 +251,9 @@ export interface LayoutState extends LayoutPersisted {
   openBoardInWorkArea: (projectId: ProjectId) => void;
   /** Clear the open board (e.g. when a process takes the work area). */
   clearOpenBoard: () => void;
-  /** Fill the work area with a sub-agent's terminal (clears everything else). */
+  /** Fill the work area with a helper's terminal (clears everything else). */
   openSubagentInWorkArea: (id: ProcessId) => void;
-  /** Clear the open sub-agent (e.g. when a process takes the work area). */
+  /** Clear the open helper (e.g. when a process takes the work area). */
   clearOpenSubagent: () => void;
 }
 

@@ -57,7 +57,7 @@ pub enum PodiumEvent {
     ScratchpadsChanged {
         project_id: ProjectId,
     },
-    /// One item from the personal assistant's output stream (chat panel).
+    /// Something of the assistant's changed or went wrong.
     AssistantEvent {
         event: AssistantEvent,
     },

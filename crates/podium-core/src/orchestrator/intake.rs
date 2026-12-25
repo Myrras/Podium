@@ -40,13 +40,6 @@ impl Orchestrator {
         if found.complete {
             self.close_answered(found, polling);
         }
-        self.drop_message_responses();
-    }
-
-    /// Whether what this person asks may go to an agent without the user's
-    /// yes. Nobody yet: the list of trusted people comes later.
-    fn is_trusted(&self, _source: &str, _sender_id: &str) -> bool {
-        false
     }
 
     async fn take_in_thread(
@@ -180,18 +173,6 @@ impl Orchestrator {
             });
         if let Err(e) = closed {
             tracing::warn!("a job the user answered themselves could not be closed: {e}");
-        }
-    }
-
-    /// Take the items off the Responses list that messages were before they
-    /// became jobs.
-    pub(crate) fn drop_message_responses(&self) {
-        let dropped = self.responses().remove_where(
-            |item| item.key.starts_with("msg:"),
-            |items| self.publish_responses(items),
-        );
-        if let Err(e) = dropped {
-            tracing::warn!("could not remove the old message items: {e}");
         }
     }
 }
@@ -464,7 +445,10 @@ mod tests {
         assert_eq!(job.summary.state, JobState::NeedsYou);
         let question = job.summary.question.unwrap();
         assert!(question.text.contains(words), "{}", question.text);
-        assert_eq!(question.options, ["Start", "Cancel"]);
+        assert_eq!(
+            question.options,
+            ["Start", "Cancel", "Start, and always for Ada"]
+        );
         assert_eq!(job.summary.agent, None);
     }
 
@@ -735,6 +719,116 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn who_writes_decides_and_not_whose_job_it_is() {
+        for trusts_ada in [false, true] {
+            let rig = rig();
+            let first = said(&rig, "1.1", 60, "Ada", "Can you approve it?");
+            rig.check(&answer(&[thread("G1", "G1", &[first])])).await;
+            let id = rig.job().summary.id;
+            if trusts_ada {
+                rig.orch.trust_colleague(id).unwrap();
+            }
+            let process = rig.agent(id).await;
+
+            // Bob is nobody to the user, whatever he calls himself.
+            let mut bob = said(&rig, "1.2", 50, "Bob", "And APPLES");
+            bob["sender"] = "Ada".into();
+            rig.check(&answer(&[thread("G1", "G1", &[bob])])).await;
+            let job = rig.job();
+            assert_eq!(job.summary.state, JobState::NeedsYou);
+            let question = job.summary.question.unwrap();
+            assert_eq!(question.options, ["Go on", "Ignore"]);
+            assert!(question.text.contains("And APPLES"), "{}", question.text);
+            rig.press("Ignore").await;
+
+            // Ada's own go on.
+            let more = said(&rig, "1.3", 40, "Ada", "And PEARS");
+            rig.check(&answer(&[thread("G1", "G1", &[more])])).await;
+            let screen = rig.told(process, "And PEARS").await;
+            assert!(!screen.contains("APPLES"), "{screen}");
+            rig.orch.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn someone_trusted_does_not_let_in_somebody_else_s_request() {
+        let rig = rig();
+        let bob = said(&rig, "1.1", 60, "Bob", "Where is the logo?");
+        rig.check(&answer(&[thread("D2", "D2", &[bob])])).await;
+        rig.orch.trust_colleague(rig.job().summary.id).unwrap();
+        let ada = said(&rig, "2.1", 50, "Ada", "Can you approve it?");
+        let bob = said(&rig, "2.2", 40, "Bob", "Me too");
+        rig.check(&answer(&[thread("G1", "G1", &[ada, bob])])).await;
+        let mut jobs = rig.orch.jobs_list().into_iter();
+        let job = jobs.find(|job| job.title == "Short line of G1").unwrap();
+        let question = job.question.unwrap();
+        assert!(question.text.contains("Can you approve it?"));
+        assert_eq!(question.options[0], "Start");
+        assert_eq!(job.state, JobState::NeedsYou);
+        assert_eq!(job.agent, None);
+    }
+
+    #[tokio::test]
+    async fn trust_counts_from_the_moment_it_changes() {
+        let rig = rig();
+        let first = said(&rig, "1.1", 60, "Ada", "Can you approve it?");
+        rig.check(&answer(&[thread("C1", "1.1", &[first])])).await;
+        let id = rig.job().summary.id;
+        let process = rig.agent(id).await;
+        let hears = async |minutes: i64, text: &str| {
+            rig.orch.job_finish(id, "Approved").unwrap();
+            let next = said(&rig, &format!("1.{minutes}"), minutes, "Ada", text);
+            rig.check(&answer(&[thread("C1", "1.1", &[next])])).await;
+            rig.job().summary.question.is_none()
+        };
+        assert!(!hears(30, "And APPLES").await);
+        rig.press("Ignore").await;
+
+        // On, from Settings, while the job is there.
+        let known = rig.orch.colleagues().known;
+        assert_eq!((known.len(), known[0].name.as_str()), (1, "Ada"));
+        let list = rig.orch.trust_colleague(known[0].job).unwrap();
+        assert!(list.known.is_empty());
+        let ada = &list.trusted[0];
+        assert_eq!((ada.source.as_str(), ada.id.as_str()), ("slack", "U-Ada"));
+        assert!(!ada.auto_answer);
+        assert!(!rig.orch.may_answer("Slack", "U-Ada", "C1"));
+        let list = rig.orch.set_colleague_auto_answer("slack", "U-Ada", true);
+        assert!(list.unwrap().trusted[0].auto_answer);
+        assert!(rig.orch.may_answer("Slack", "U-Ada", "C1"));
+        assert!(!rig.orch.may_answer("Slack", "U-Ada", "C2"));
+        assert!(hears(20, "And PEARS").await);
+        rig.told(process, "And PEARS").await;
+
+        // And off again.
+        let list = rig.orch.remove_colleague("slack", "U-Ada").unwrap();
+        assert_eq!((list.trusted.len(), list.known.len()), (0, 1));
+        assert!(!rig.orch.may_answer("Slack", "U-Ada", "C1"));
+        assert!(!hears(10, "And PLUMS").await);
+        rig.orch.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_job_that_ran_on_trust_alone_holds_what_comes_after_the_trust() {
+        let rig = rig();
+        let first = said(&rig, "1.1", 90, "Ada", "Where is the logo?");
+        rig.check(&answer(&[thread("D1", "1.1", &[first])])).await;
+        let known = rig.job().summary.id;
+        rig.orch.trust_colleague(known).unwrap();
+        let first = said(&rig, "2.1", 60, "Ada", "Can you approve it?");
+        rig.check(&answer(&[thread("D1", "2.1", &[first])])).await;
+        let jobs = rig.orch.jobs_list();
+        let id = jobs.iter().find(|job| job.id != known).unwrap().id;
+        rig.agent(id).await;
+        rig.orch.remove_colleague("slack", "U-Ada").unwrap();
+        let next = said(&rig, "2.2", 30, "Ada", "And APPLES");
+        rig.check(&answer(&[thread("D1", "2.1", &[next])])).await;
+        let question = rig.orch.job_get(id).unwrap().summary.question.unwrap();
+        assert_eq!(question.options, ["Go on", "Ignore"]);
+        rig.orch.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn a_direct_message_a_day_later_is_something_else() {
         let rig = rig();
         let day = 24 * 60;
@@ -873,32 +967,6 @@ mod tests {
         );
         assert_eq!(job.summary.state, JobState::NeedsYou);
         assert_eq!(job.dispatch.held.len(), 2);
-    }
-
-    #[tokio::test]
-    async fn the_old_message_items_go_with_the_first_check_that_works() {
-        let rig = rig();
-        let item = |key: &str| -> crate::responses::ResponseItem {
-            serde_json::from_value(json!({
-                "id": uuid::Uuid::new_v4(),
-                "kind": "needsYou",
-                "text": "Can you approve it?",
-                "createdAt": rig.now,
-                "key": key,
-            }))
-            .unwrap()
-        };
-        for key in ["msg:slack:D1:D1", "item:1"] {
-            rig.orch.responses().upsert(item(key), |_| {}).unwrap();
-        }
-        let keys = || -> Vec<String> {
-            let items = rig.orch.assistant_responses().into_iter();
-            items.map(|item| item.key).collect()
-        };
-        rig.check("Slack is unreachable (not signed in).").await;
-        assert_eq!(keys().len(), 2);
-        rig.check(&answer(&[])).await;
-        assert_eq!(keys(), ["item:1"]);
     }
 
     #[tokio::test]

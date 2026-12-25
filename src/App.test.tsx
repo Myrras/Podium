@@ -56,7 +56,7 @@ import { listen } from "@tauri-apps/api/event";
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: vi.fn(() => Promise.resolve(null)),
 }));
-// xterm needs a real canvas; an opened sub-agent's pane header is enough.
+// xterm needs a real canvas; an opened helper's pane header is enough.
 vi.mock("./components/TerminalView", () => ({
   TerminalView: () => <div data-testid="terminal-view" />,
 }));
@@ -78,7 +78,6 @@ import { useFloorStore } from "./state/floorStore";
 import { useLayoutStore } from "./state/layoutStore";
 import { useToastStore } from "./state/toastStore";
 import App from "./App";
-import { usePaneView } from "./components/AssistantPane";
 import { asking, job } from "./components/jobs/testJobs";
 
 beforeEach(() => {
@@ -181,7 +180,6 @@ describe("App", () => {
   });
 
   it("turns the assistant off and on from the title bar", async () => {
-    usePaneView.setState({ chat: true });
     useLayoutStore.setState({ assistantOpen: true });
     const user = userEvent.setup();
     render(<App />);
@@ -194,8 +192,7 @@ describe("App", () => {
     expect(invoke).toHaveBeenCalledWith("assistant_enabled_set", {
       enabled: false,
     });
-    expect(await screen.findByText("The assistant is off")).toBeInTheDocument();
-    expect(screen.queryByPlaceholderText("Ask the assistant")).toBeNull();
+    expect(await screen.findByText(/The assistant is off/)).toBeInTheDocument();
 
     assistant.setResult = true;
     expect(power).toHaveAttribute("aria-pressed", "false");
@@ -204,9 +201,9 @@ describe("App", () => {
     expect(invoke).toHaveBeenCalledWith("assistant_enabled_set", {
       enabled: true,
     });
-    expect(
-      await screen.findByPlaceholderText("Ask the assistant"),
-    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByText(/The assistant is off/)).toBeNull(),
+    );
   });
 
   it("closes the open Git board when its project closes", async () => {
@@ -252,7 +249,7 @@ describe("App", () => {
   });
 });
 
-describe("App — assistant sub-agents", () => {
+describe("App — helpers", () => {
   const subagent = {
     id: "sub-1",
     name: "Repo sweep",
@@ -278,7 +275,7 @@ describe("App — assistant sub-agents", () => {
     expect(invoke).toHaveBeenCalledWith("assistant_subagents_list");
   });
 
-  it("shows an opened sub-agent's terminal in the work area", async () => {
+  it("shows an opened helper's terminal in the work area", async () => {
     assistant.subagents = [subagent];
     useLayoutStore.setState({ openSubagent: "sub-1" });
     render(<App />);
@@ -289,7 +286,7 @@ describe("App — assistant sub-agents", () => {
     expect(screen.queryByText("Welcome to Podium")).toBeNull();
   });
 
-  it("applies process status events to a sub-agent", async () => {
+  it("applies process status events to a helper", async () => {
     assistant.subagents = [subagent];
     render(<App />);
     await waitFor(() =>
@@ -337,8 +334,8 @@ describe("App — Floor mode", () => {
         { name: "Assistant power" },
       ),
     );
-    await user.click(screen.getByRole("button", { name: "Open chat" }));
-    expect(useFloorStore.getState().deskPopover).toBe("chat");
+    await user.click(screen.getByRole("button", { name: /^Finished jobs/ }));
+    expect(useFloorStore.getState().deskPopover).toBe("tray");
     expect(useLayoutStore.getState().assistantOpen).toBe(true);
   });
 

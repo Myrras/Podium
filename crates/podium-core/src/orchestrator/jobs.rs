@@ -11,7 +11,7 @@ use tokio::sync::oneshot;
 
 use super::delivery::worded;
 use super::{Orchestrator, LOCK_POISONED};
-use crate::assistant::{Attachment, AttachmentInfo};
+use crate::assistant::Attachment;
 use crate::error::{CoreError, CoreResult};
 use crate::ids::{JobId, ProcessId, ProjectId, QuestionId};
 use crate::jobs::{
@@ -120,10 +120,7 @@ impl Orchestrator {
                     .to_string(),
             ));
         }
-        let names = attachments
-            .iter()
-            .map(|a| AttachmentInfo::from(a).name)
-            .collect();
+        let names = attachments.iter().map(Attachment::name).collect();
         let id = self.jobs.create(text, project, origin, names)?;
         // The project may have closed since it was looked up.
         self.sync_job_projects();
@@ -154,9 +151,23 @@ impl Orchestrator {
                 self.pass_answer_on(id, ThreadFrom::You, updated, waiting)
                     .await
             }
-            Some(Decision::Ignore) => self.back_to_work(id),
+            Some(Decision::Ignore) => self.back_to_work(id).await,
             Some(Decision::GoOn) => self.resume_job_agent(id).await,
+            Some(Decision::Always) => {
+                let trusted = self.trust_colleague(id);
+                self.resume_job_agent(id).await?;
+                trusted.map(|_| ())
+            }
         }
+    }
+
+    /// Let the agent on a colleague's job do what one on the user's own jobs
+    /// may do: it goes on, on the same session, with those rights. Only for
+    /// the user: nothing an agent can call leads here.
+    pub async fn job_allow_changes(&self, id: JobId) -> CoreResult<()> {
+        let updated = self.jobs.allow_changes(id)?;
+        self.end_wait(updated.closed);
+        self.resume_job_agent(id).await
     }
 
     /// The user looked at the job: a `ready` one is `done`.
@@ -296,7 +307,8 @@ impl Orchestrator {
     /// A colleague wrote back on the job, in the messages `heard`: closes a
     /// question that was theirs and passes the text on. A question for the
     /// user stays open. On a finished job, or one whose agent is not running,
-    /// only someone `trusted` gets that far; for others the user is asked.
+    /// only someone `trusted` gets that far, and nobody once the user allowed
+    /// changes; for others the user is asked.
     pub(crate) async fn job_colleague_reply(
         &self,
         id: JobId,

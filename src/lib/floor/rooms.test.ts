@@ -19,7 +19,6 @@ import { pillState } from "../processStatus";
 import {
   deskState,
   getRooms,
-  overlayOf,
   roomOf,
   subscribeRooms,
   useFloorData,
@@ -78,33 +77,9 @@ beforeEach(() => {
   useProcessStore.setState({ processes: [] });
   useAgentActivityStore.setState({ details: {} });
   useLayoutStore.setState({ floorPositions: {}, floorDeskOrder: {} });
-  useAssistantStore.setState({ responses: [], subagents: [] });
+  useAssistantStore.setState({ subagents: [] });
   useJobStore.setState({ jobs: {}, order: [] });
   useFloorStore.setState({ jobId: null });
-});
-
-const item = (pid: string, state: string, reason: string) =>
-  ({ key: `agent:${pid}`, state, reason }) as never;
-
-describe("parked and review", () => {
-  it("maps the item of an agent to an overlay", () => {
-    const r = [item("a1", "parked", "question"), item("a2", "open", "review")];
-    expect(overlayOf(r, "a1")).toBe("parked");
-    expect(overlayOf(r, "a2")).toBe("review");
-    expect(overlayOf([item("a3", "open", "question")], "a3")).toBeNull();
-    expect(overlayOf(r, "zz")).toBeNull();
-  });
-
-  it("does not count a parked agent, so no waypoint follows", () => {
-    useProjectStore.setState({ projects: [project("p1")] });
-    useProcessStore.setState({ processes: [proc("a1", "p1", "agent")] });
-    useAgentActivityStore.setState({ details: { a1: act1("waiting") } });
-    expect(getRooms()[0].needs).toBe(1);
-    useAssistantStore.setState({
-      responses: [item("a1", "parked", "question")],
-    });
-    expect(getRooms()[0]).toMatchObject({ needs: 0, lit: false });
-  });
 });
 
 describe("deskState", () => {
@@ -626,11 +601,6 @@ describe("jobs on the floor", () => {
       marks: [0, 2],
       lit: true,
     });
-    // Parked in the overview does not silence a question of its job.
-    useAssistantStore.setState({
-      responses: [item("n1", "parked", "question")],
-    });
-    expect(getRooms()[0].needs).toBe(2);
   });
 
   it("keeps the rooms of unchanged jobs over a new snapshot", () => {
@@ -688,7 +658,7 @@ describe("jobs on the floor", () => {
     expect(office()).toBeUndefined();
   });
 
-  it("shows what a sub-agent of the Front office does", () => {
+  it("shows what a helper in the Front office does", () => {
     useAssistantStore.setState({ subagents: [helper("h2")] });
     useAgentActivityStore.setState({ details: { h2: act1("working") } });
     setJobs(job({ id: "v1", project: undefined, agent: agentOf("h2") }));

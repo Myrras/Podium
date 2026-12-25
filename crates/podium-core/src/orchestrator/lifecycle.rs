@@ -127,8 +127,19 @@ impl Orchestrator {
     async fn bring_back(&self, id: JobId) -> CoreResult<ProcessId> {
         let gone = || CoreError::InvalidInput("the job has no agent".to_string());
         let job = self.jobs.get(id)?.summary;
-        let agent = job.agent.ok_or_else(gone)?;
+        let only_reads = job.only_reads();
+        let mut agent = job.agent.ok_or_else(gone)?;
         let mut row = agent.process_id.and_then(|p| self.process_info(p));
+        // The user allowed changes since: running or not, that one never gets
+        // more than it was started with.
+        let limited = row.as_ref().map(|p| p.id);
+        let limited = limited.filter(|p| !only_reads && self.only_reads(*p));
+        if let Some(process) = limited {
+            self.retire(process).await?;
+            row = None;
+            // With the session it was on last.
+            agent = self.jobs.get(id)?.summary.agent.ok_or_else(gone)?;
+        }
         if let Some(process) = &row {
             let office = process.subagent.is_some();
             match process.status {
@@ -146,6 +157,7 @@ impl Orchestrator {
         }
         // The watch may not have seen this exit yet.
         match row.as_ref().map(|p| &p.status) {
+            _ if limited.is_some() => {}
             None | Some(ProcessStatus::Exited { stopped: false, .. }) => self.jobs.cut_off(id),
             _ => self.jobs.agent_stopped(id),
         }
@@ -210,8 +222,7 @@ impl Orchestrator {
                         resume_session_id: Some(session),
                         suggest_worktree: false,
                         subagent: None,
-                        subagent_lean: false,
-                        job: None,
+                        job: Some(id),
                         color: agent.color,
                     })
                     .await?;
@@ -221,6 +232,21 @@ impl Orchestrator {
         }
         self.replace_agent(&job, &Place::Project(project.clone()), row)
             .await
+    }
+
+    /// Stop the agent in `process` and take its row away. Its job keeps the
+    /// session to go on with.
+    async fn retire(&self, process: ProcessId) -> CoreResult<()> {
+        match self.stop_process(process).await {
+            Ok(()) | Err(CoreError::ProcessNotRunning) => {}
+            Err(e) => return Err(e),
+        }
+        self.wait_until_stopped(process).await?;
+        if self.is_subagent(process) {
+            // Before the driver gets to it, its slot would still count as taken.
+            self.hub().on_exit(process).await;
+        }
+        self.remove_process_row(process)
     }
 
     /// A new agent takes over from the one in `old`, started as any other on a
@@ -291,8 +317,11 @@ impl Orchestrator {
 
     /// The user kept a colleague's text from the agent: that goes on with what
     /// it was at, if it was cut off meanwhile.
-    pub(super) fn back_to_work(&self, id: JobId) -> CoreResult<()> {
+    pub(super) async fn back_to_work(&self, id: JobId) -> CoreResult<()> {
         let job = self.jobs.get(id)?;
+        if job.summary.agent.is_none() {
+            return self.dispatch_reply(id).await;
+        }
         // Locked: on its way back.
         let Ok(_reviving) = self.reviving_lock(id).try_lock_owned() else {
             return Ok(());
@@ -619,10 +648,6 @@ impl Watch {
             self.done.remove(&id);
         }
         let in_terminal = job.question.as_ref().is_some_and(|q| q.terminal);
-        // It asked the assistant, which has the question.
-        if look.info.subagent.as_ref().map(|s| s.phase) == Some(SubagentPhase::Waiting) {
-            return;
-        }
         if let Some((asks, began)) = prompt {
             let asking = self.asking.entry(id).or_insert_with(Asking::new);
             asking.follow(look.typed, *began);
@@ -732,16 +757,19 @@ mod tests {
     use crate::jobs::JobOrigin;
     use crate::platform::WslBackend;
     use crate::process::supervisor::SupervisorConfig;
+    use crate::process::ProcessKind;
 
     /// Shows what it is typed, and keeps what it was started with.
+    #[derive(Clone)]
     struct FakeCli {
-        prompts: Mutex<Vec<String>>,
-        stored: AtomicBool,
+        id: &'static str,
+        prompts: Arc<Mutex<Vec<String>>>,
+        stored: Arc<AtomicBool>,
     }
 
     impl AgentAdapter for FakeCli {
         fn id(&self) -> &'static str {
-            "fake"
+            self.id
         }
 
         fn display_name(&self) -> &'static str {
@@ -791,20 +819,25 @@ mod tests {
     }
 
     async fn start(dir: &Path, cli: &Arc<FakeCli>) -> (Arc<Orchestrator>, ProjectId) {
+        let other = Arc::new(FakeCli {
+            id: "fake",
+            ..(**cli).clone()
+        });
         let supervisor = SupervisorConfig {
             resume_failure_window: Duration::ZERO,
             ..SupervisorConfig::default()
         };
         let orch = Orchestrator::with_supervisor_config(supervisor)
-            .with_adapters(AdapterRegistry::new(vec![cli.clone()]));
+            .with_adapters(AdapterRegistry::new(vec![cli.clone(), other]));
         orch.set_agent_settings_path(dir.join("agents.json"));
         orch.set_session_memory_path(dir.join("sessions.json"));
-        orch.set_agent_default_adapter(Some("fake".to_string()))
-            .unwrap();
+        orch.set_mcp_connect_info(crate::agent::McpConnectInfo {
+            url: "http://127.0.0.1:1".to_string(),
+            token: "t".to_string(),
+            config_dir: dir.join("mcp"),
+        });
         orch.set_agent_remember_sessions(true).unwrap();
-        orch.set_assistant_autonomy(AutonomyMode::Full)
-            .await
-            .unwrap();
+        orch.set_assistant_autonomy(AutonomyMode::Full).unwrap();
         orch.set_jobs_path(dir.join("jobs.json"));
         let orch = Arc::new(orch);
         orch.start_dispatcher();
@@ -821,8 +854,9 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             std::fs::create_dir(dir.path().join("webshop")).unwrap();
             let cli = Arc::new(FakeCli {
-                prompts: Mutex::default(),
-                stored: AtomicBool::new(true),
+                id: crate::agent::CLAUDE_CODE.id,
+                prompts: Arc::default(),
+                stored: Arc::new(AtomicBool::new(true)),
             });
             let (orch, project) = start(dir.path(), &cli).await;
             Self {
@@ -881,6 +915,13 @@ mod tests {
 
         fn pid(&self, id: JobId) -> Option<(ProcessId, u32)> {
             let process = self.job(id).summary.agent?.process_id?;
+            // Only Claude Code gets a colleague's job, and that reports when
+            // it can take a message. This fake shows it like any other CLI.
+            if let Some(p) = self.orch.inner.lock().unwrap().processes.get_mut(&process) {
+                p.spec.kind = ProcessKind::Agent {
+                    adapter: "fake".to_string(),
+                };
+            }
             match self.orch.process_info(process)?.status {
                 ProcessStatus::Running { pid, .. } => Some((process, pid)),
                 _ => None,
@@ -996,7 +1037,7 @@ mod tests {
 
         // The one without an agent has none now either.
         let job = rig.job(waits).summary;
-        assert_eq!(job.question.unwrap().options, ["Start", "Cancel"]);
+        assert_eq!(job.question.unwrap().options[..2], ["Start", "Cancel"]);
         assert_eq!(job.agent, None);
         assert_eq!(rig.orch.list_processes(None).len(), 1);
         rig.orch.shutdown().await;
@@ -1092,6 +1133,64 @@ mod tests {
         rig.orch.write_stdin(process, b"1").await.unwrap();
         rig.until(id, |job| job.summary.question.is_none()).await;
         rig.orch.shutdown().await;
+    }
+
+    /// Whoever they are to the user: that trust was for an agent that reads.
+    #[tokio::test]
+    #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
+    async fn after_allowing_changes_every_word_of_a_colleague_waits() {
+        for stopped in [false, true] {
+            let rig = Rig::new().await;
+            let (id, _) = rig.working().await;
+            let trusted = async |text: &str| {
+                let said = rig.orch.job_colleague_reply(id, text, vec![], true);
+                said.await.unwrap();
+            };
+            trusted("And CHERRIES").await;
+            assert_eq!(rig.job(id).summary.question, None, "it only reads");
+            rig.orch.job_allow_changes(id).await.unwrap();
+            let (process, _) = rig.running(id).await;
+            rig.told(process, "The user allows changes").await;
+            if stopped {
+                rig.stop(id, process).await;
+            }
+
+            trusted("And APPLES").await;
+            let question = rig.job(id).summary.question.unwrap();
+            assert_eq!(question.options, ["Go on", "Ignore"]);
+            assert!(question.text.contains("And APPLES"), "{}", question.text);
+            assert!(!question.text.contains("not on your trusted list"));
+            assert_eq!(rig.pid(id).is_none(), stopped);
+            rig.press(id, "Ignore").await;
+            // The user's own go through as always.
+            rig.orch.job_send(id, "Thanks").await.unwrap();
+            let (process, _) = rig.running(id).await;
+            rig.told(process, "Thanks^M").await;
+
+            // The answer to a question of the agent's is no exception.
+            if stopped {
+                rig.stop(id, process).await;
+            }
+            let to = QuestionTo::Colleague;
+            rig.orch.job_ask(id, "Which page?", &[], None, to).unwrap();
+            trusted("And PEARS").await;
+            assert_eq!(rig.job(id).summary.question.unwrap().to, QuestionTo::You);
+            rig.press(id, "Go on").await;
+            let (process, _) = rig.running(id).await;
+            let screen = rig.told(process, "And PEARS").await;
+            assert!(!screen.contains("APPLES"), "{screen}");
+
+            // Nor does the next one read in the thread what was kept back.
+            rig.stop(id, process).await;
+            rig.cli.stored.store(false, Ordering::SeqCst);
+            trusted("And PLUMS").await;
+            rig.orch.revive(id).await.unwrap();
+            rig.running(id).await;
+            let prompt = rig.cli.prompts.lock().unwrap().last().unwrap().clone();
+            assert!(prompt.contains("And PEARS"), "{prompt}");
+            assert!(!prompt.contains("APPLES") && !prompt.contains("PLUMS"));
+            rig.orch.shutdown().await;
+        }
     }
 
     #[tokio::test]

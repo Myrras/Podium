@@ -42,8 +42,8 @@ const NO_ANSWER: &str = "No answer here. Stop waiting: anything further arrives 
 const NO_PROJECT_JOB: &str = "only an agent on a job of the user's own, in a project, can see or \
      write to other jobs";
 
-const NO_JOB: &str = "you are not on a job, so there is nothing to write to; use \
-     report_to_assistant to report what you did or what blocks you";
+const NO_JOB: &str = "you are not on a job, so there is nothing to write to: ask the user in \
+     your terminal, and hand in what you did with job_done";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct JobUpdateParams {
@@ -159,20 +159,30 @@ impl PodiumTools {
     }
 
     #[tool(
-        description = "Hand in the result of your job when you have finished: what was done, what was checked, links (PR, issue) and what is left. The user reads it in the job's thread. After a follow-up, call it again with the new result."
+        description = "Hand in the result of your job when you have finished: what was done, what was checked, links (PR, issue) and what is left. The user reads it in the job's thread. After a follow-up, call it again with the new result. Not on a job? Then the user is told that you have finished."
     )]
     async fn job_done(
         &self,
         Parameters(p): Parameters<JobDoneParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
+        let helper = self.caller(&context);
+        let agent = self.calling_process(&context);
+        let on_none = agent.filter(|id| self.orchestrator.job_by_process(*id).is_none());
+        if let Some(agent) = on_none.filter(|_| helper.is_none()) {
+            if p.result.trim().is_empty() {
+                return Err(McpError::invalid_params("result must not be blank", None));
+            }
+            self.orchestrator.agent_finished(agent, &p.result);
+            return Ok(text_result("The user is told.".to_string()));
+        }
         let job = self.own_job(&context)?;
         self.orchestrator
             .job_finish(job, &p.result)
             .map_err(core_error)?;
-        if let Some(sub_agent) = self.caller(&context) {
+        if let Some(helper) = helper {
             self.orchestrator
-                .report_subagent_result(sub_agent, &p.result)
+                .report_subagent_result(helper, &p.result)
                 .await
                 .map_err(core_error)?;
         }

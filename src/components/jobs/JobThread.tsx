@@ -80,6 +80,7 @@ function Thread({
   const loadThread = useJobStore((s) => s.loadThread);
   const seen = useJobStore((s) => s.seen);
   const reopen = useJobStore((s) => s.reopen);
+  const allowChanges = useJobStore((s) => s.allowChanges);
   const [tab, setTab] = useState(defaultTab);
 
   const exists = !!job;
@@ -139,6 +140,8 @@ function Thread({
   }
 
   const finished = job.state === "ready" || job.state === "done";
+  const onlyReads =
+    job.origin.type === "colleague" && !!job.agent && !job.changesAllowed;
   const panel = (name: JobTab) => ({
     role: "tabpanel",
     id: `job-${id}-${name}`,
@@ -219,8 +222,19 @@ function Thread({
             <p className={styles.note}>{job.question.text}</p>
           )}
         </div>
+        {onlyReads && (
+          <div className={styles.bar}>
+            <p>
+              This agent can only read. Once you allow changes, you are asked
+              before it hears what a colleague writes.
+            </p>
+            <button type="button" onClick={() => void allowChanges(id)}>
+              Allow changes
+            </button>
+          </div>
+        )}
         {finished && (
-          <div className={styles.finished}>
+          <div className={styles.bar}>
             <p>Send a message and the same agent comes back.</p>
             <button type="button" onClick={() => void reopen(id)}>
               Reopen
@@ -339,7 +353,7 @@ function Terminal({
 }) {
   const id = job.agent?.processId;
   const own = useProcessStore((s) => s.processes.find((p) => p.id === id));
-  // An assistant sub-agent is never in the process store.
+  // A helper is never in the process store.
   const subagent = useAssistantStore((s) =>
     s.subagents.find((a) => a.id === id),
   );

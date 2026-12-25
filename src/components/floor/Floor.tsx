@@ -69,7 +69,7 @@ export function Floor() {
     ];
     return () => off.forEach((f) => f());
   }, []);
-  // A board or sub-agent left open in Project mode must not open over a fresh
+  // A board or helper left open in Project mode must not open over a fresh
   // floor: cleared before the first paint, with nothing mounted until then.
   const [ready, setReady] = useState(false);
   useLayoutEffect(() => {
@@ -86,10 +86,7 @@ export function Floor() {
       <div className={styles.mapArea}>
         <FloorMap />
         <FloorWaypoints />
-        <FrontDesk
-          onOpenChat={() => toggleDesk("chat")}
-          onOpenList={() => toggleDesk("list")}
-        />
+        <FrontDesk onOpenList={() => toggleDesk("list")} />
         <FocusBeacons />
       </div>
       <FloorStatusBar />

@@ -50,17 +50,15 @@ export function TerminalPane({
 
   const active = isActive(process.status);
   const isAgent = process.kind.kind === "agent";
-  // Also covers an assistant sub-agent: the monitor tracks those in `details`.
+  // Also covers a helper: the monitor tracks those in `details`.
   const activity = useProcessActivity(process.id);
   const state = pillState(process.status, process.kind.kind, activity);
 
-  // One of the assistant's sub-agents: stopped through its own path (the
-  // assistant is told), and only while it still holds or waits for a slot.
+  // A helper: stopped through its own path, and only while it still holds or
+  // waits for a slot.
   const subagent = process.subagent;
   const subagentLive =
-    subagent?.phase === "queued" ||
-    subagent?.phase === "running" ||
-    subagent?.phase === "waiting";
+    subagent?.phase === "queued" || subagent?.phase === "running";
 
   // Git branch of the focused process's cwd (null when not a git repo). Fetched
   // on demand — it shells out to git, so it's kept off the process_list path.

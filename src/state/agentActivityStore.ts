@@ -36,14 +36,14 @@
 
 import { create } from "zustand";
 
-import type { OutputActivity, ProcessId } from "../ipc/types";
+import type { OutputActivity, ProcessId, ProcessStatus } from "../ipc/types";
 import { detectBackgroundShells, detectInputPrompt } from "../lib/agentPrompt";
 import {
   processActivity,
   processReportViewing,
   processReportWaiting,
 } from "../ipc/commands";
-import { notifyAgentWaiting } from "../lib/notify";
+import { notifyAgentWaiting, notifyAssistant } from "../lib/notify";
 import { subagentProcess } from "../lib/subagents";
 import { readViewportText } from "../lib/terminalRegistry";
 import { useAssistantStore } from "./assistantStore";
@@ -215,7 +215,7 @@ function workAreaProcessId(): ProcessId | null {
   ) {
     return null;
   }
-  // A sub-agent's terminal is opened through the layout store, not the
+  // A helper's terminal is opened through the layout store, not the
   // process store's focus (it is never in that store).
   if (layout.openSubagent !== null) return layout.openSubagent;
   return useProcessStore.getState().activeProcessId;
@@ -223,18 +223,16 @@ function workAreaProcessId(): ProcessId | null {
 
 /**
  * The agent the user is looking at right now, or `null` (another view, a
- * non-agent process, a sub-agent of the chat, or the window is not in front).
- * One in a job's thread comes first. The one definition of
- * "viewing": the activity monitor reports it to the backend so the assistant
- * stays quiet about that agent, and the assistant store skips its desktop
- * ping for it.
+ * non-agent process, or the window is not in front). One in a job's thread
+ * comes first. The activity monitor reports it to the backend, which tells
+ * nobody about an agent they are looking at.
  */
 export function viewedAgentId(): ProcessId | null {
   const { processes } = useProcessStore.getState();
   const { subagents } = useAssistantStore.getState();
   const isAgent = (id: ProcessId) =>
     processes.some((p) => p.id === id && p.kind.kind === "agent") ||
-    subagents.some((a) => a.id === id && a.job !== null);
+    subagents.some((a) => a.id === id);
   return viewedProcessIds().find(isAgent) ?? null;
 }
 
@@ -255,6 +253,22 @@ function jobTells(processId: ProcessId): boolean {
   return Object.values(useJobStore.getState().jobs).some(
     (j) => j.agent?.processId === processId && j.question?.to !== "colleague",
   );
+}
+
+/**
+ * Ping the desktop for an agent that crashed, unless the user sees it happen
+ * or its job says so. Call it on each `process:status`, before the store has
+ * the new one.
+ */
+export function noteCrash(id: ProcessId, status: ProcessStatus): void {
+  if (status.state !== "exited" || !status.crashed || status.stopped) return;
+  const agent = useProcessStore
+    .getState()
+    .processes.find((p) => p.id === id && p.kind.kind === "agent");
+  if (!agent || agent.status.state === "exited") return;
+  if (isViewingAgent(id) || jobTells(id)) return;
+  if (useAssistantStore.getState().proactive)
+    notifyAssistant("An agent crashed", `${agent.name} stopped by itself.`);
 }
 
 interface AgentActivityState {
@@ -286,9 +300,8 @@ export const useAgentActivityStore = create<AgentActivityState>((set, get) => ({
   details: {},
   notified: {},
   tick: (output) => {
-    // The assistant's sub-agents are running agents too, but never in the
-    // process store — so add them, or a sub-agent stuck on a prompt would
-    // never be noticed.
+    // The helpers are running agents too, but never in the process store — so
+    // add them, or one stuck on a prompt would never be noticed.
     const processes = [
       ...useProcessStore.getState().processes,
       ...useAssistantStore
@@ -350,8 +363,7 @@ export const useAgentActivityStore = create<AgentActivityState>((set, get) => ({
         // Only the "Desktop notifications" flag gates this, not `enabled`.
         if (useAssistantStore.getState().proactive && !jobTells(p.id))
           notifyAgentWaiting(p.name, p.kind.kind === "agent");
-        // Tell the assistant at once, once per episode, and only for agents,
-        // since the assistant reasons about those.
+        // Tell the backend at once, once per episode: the agent's job shows it.
         if (p.kind.kind === "agent") void processReportWaiting(p.id);
         notified[p.id] = true;
       }

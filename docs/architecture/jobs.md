@@ -21,9 +21,9 @@ Optional fields are left out of the JSON when not set. The frontend types are
 in `src/ipc/jobs.ts`.
 
 - `origin`: `you`, or `colleague` with the address to reply to and whether they
-  are trusted. In the UI `askerOf` (`src/lib/jobs.ts`) gives their name, with
-  "(colleague)" behind one that reads as "You", "Podium" or another name in the
-  thread. `job_create` over IPC is always `you`: the webview cannot claim
+  were trusted when it was made. In the UI `askerOf` (`src/lib/jobs.ts`) gives
+  their name, with "(colleague)" behind one that reads as "You", "Podium" or
+  another name in the thread. `job_create` over IPC is always `you`: the webview cannot claim
   to be a colleague.
 - `project`: `root` is the canonical root the to-dos are keyed by, `name` a
   snapshot, so the card still reads right once the project is closed. `id` is
@@ -43,7 +43,7 @@ in `src/ipc/jobs.ts`.
 - `thread`: entries `{ id, at, from, text, picked? }`, `from` one of `you`,
   `agent`, `dispatcher`, `colleague`, `podium`. `picked`: the user clicked this
   answer, so the words are not their own and offer no
-  [rule](assistant-memory-and-proactivity.md#memory).
+  [rule](assistant-rules-and-check.md#rules).
 
 What Podium itself has to know again after a restart is in `Job.dispatch`
 (`DispatchNotes`), in the file but not for the UI (`job_get` leaves it out):
@@ -119,8 +119,7 @@ dispatcher's ([Dispatch](#dispatch)).
 
 ## Agent tools
 
-`mcp/job_tools.rs`, on the agents' route, and on the lookup one for a lookup on a
-job (not the assistant's or external one). Podium's allow rules for a spawned
+`mcp/job_tools.rs`, on the agents' route, and the first three on the lookup one. Podium's allow rules for a spawned
 Claude Code agent include all five, so none asks for permission; with the user's
 own `--settings`, or on Auggie, the CLI's own rules decide.
 
@@ -138,17 +137,14 @@ every call, and leaves them out of the list of an agent on any other job.
 
 None of the first three takes a process or job id: the job is `job_by_process` of
 the caller, known by the key in its MCP config (see
-[Caller identity](mcp-server.md#caller-identity)). Without a key or a job the
-call fails and points at `report_to_assistant`.
+[Caller identity](mcp-server.md#caller-identity)). Without a job `job_done` tells
+the user that the agent finished; the others fail and say so.
 
 - `job_ask` returns the answer, or says to stop waiting: the answer then
   arrives as a message. 90 s stays under the 2 minutes after which Claude Code
   moves a call to the background. A call the client cancels stops waiting, so
   the answer is not lost on it. Tests shorten the wait with
   `mcp::start_with_answer_wait`.
-- `report_to_assistant` from an agent on a job, about itself, is also that
-  job's result, whether or not the assistant is on. For a sub-agent on a job see
-  [Office](#office).
 - The launch prompt (`JOBS_NOTE` in `agent/mod.rs`) tells a project agent about
   the tools.
 
@@ -262,7 +258,7 @@ for the user only (0600) on every change. A failed write changes nothing. A
 missing file is an empty list. Any other file that cannot be read (corrupt, or from a newer version) is moved to
 `jobs.json.bad`, replacing an older one, and the list starts empty; if the move
 fails, jobs stay in memory for that run so the file survives. This deliberately
-differs from Responses, which start over in the same file: a job is the user's own
+differs from other lists, which start over in the same file: a job is the user's own
 request.
 
 - On load every `agent.processId` and `project.id` is cleared, because both are
@@ -299,9 +295,9 @@ In this order, each step from the job as stored:
    an answer, and here only that exact text.
 2. **Place**: the job's own project, without a model call. Otherwise the router
    picks a project, `office` (no project) or `unsure`, which asks the user.
-3. **Autonomy**: where `spawn_agent` / `spawn_subagent` needs a proposal, ask
-   `Start` or `Cancel`. Picking a project in a question is a yes in itself.
-4. **Start**: `spawn_agent` with the project's own settings, or `spawn_subagent`
+3. **Autonomy**: under `propose-all`, or for a colleague's job, ask
+   `Start` or `Cancel`, unless it only looks something up for the user. Picking a project in a question is a yes in itself.
+4. **Start**: `spawn_agent` with the project's own settings, or `start_subagent`
    for `office`. Then `job_set_agent`. One that takes over from another keeps its
    name and colour. In a git repository the agent is told to
    make its own worktree before its first code change when the setting *suggest
@@ -323,7 +319,7 @@ same question at startup; nothing starts unasked.
 `CLAUDE.md`, in an empty folder (`router-workspace`): 25 seconds a try, two
 tries, killed at shutdown, at most 3 at a time. It gets the thread without what is
 [withheld](#intake), the open projects and the
-[rules](assistant-memory-and-proactivity.md#memory) that count everywhere as
+[rules](assistant-rules-and-check.md#rules) that count everywhere as
 numbered lines, all as JSON data. `parse` takes only projects and line numbers
 that were offered; an answer that makes no sense is `unsure`. `live_routing` tries
 the prompt on the real model (ignored by default).
@@ -344,8 +340,7 @@ colleague's request, which stands between lines with the job's id so it cannot
 pass for the user's, and a request starting with `-`, which the CLI would read as
 an option.
 
-At most 5 files go with a job, a text up to 100 kB and an image up to 5 MB, as in
-the chat. One past that stays behind and the thread says so. A path with control
+At most 5 files go with a job, a text up to 100 kB and an image up to 5 MB. One past that stays behind and the thread says so. A path with control
 characters is refused. Inline images and texts are saved as
 `job-files/<job id>/<n>.<ext>` beside `jobs.json`, 0600, and removed when the job
 drops off the list.
@@ -401,7 +396,7 @@ job has nothing unheard: its agent comes back and waits.
 | Seen | Then |
 | ---- | ---- |
 | it waits in its terminal | a question with `terminal: true` and no options. It goes by itself with the prompt, leaves nothing in the thread, never replaces an open question, and is not asked about the agent the user looks at |
-| idle for 20 s, still owing a result | one message to finish with `job_done` or `job_ask`; after another 20 s the terminal question "The agent stopped without a result." Once per message. Not after the user started a turn in the terminal, and not while a sub-agent or shell of it runs |
+| idle for 20 s, still owing a result | one message to finish with `job_done` or `job_ask`; after another 20 s the terminal question "The agent stopped without a result." Once per message. Not after the user started a turn in the terminal, and not while a helper or shell of it runs |
 | exit nobody asked for, at work | resumed once ("Restarted after a crash") and told to go on; a second one within 10 minutes asks `Try again` |
 | stopped on request, or `/exit` | the status line "The agent is stopped. Write something to go on." |
 | `done` for 10 minutes and idle that long | its process goes, the session stays with the job. Not with a draft or message waiting, or on screen. An office agent already ends with its result |
@@ -428,24 +423,14 @@ A run with the real CLI, by hand:
 
 ## Office
 
-A job without a project gets a sub-agent
-([Assistant sub-agents](assistant-subagents.md)): the same kinds, launch and
-shared cap of 4, but it works for its job and not for the chat.
-`orchestrator/office.rs` holds what is its own; `SubagentRecord.job` marks it.
+A job without a project gets a [helper](helpers.md): a Claude Code agent in a
+folder of Podium's own, at most 4 at a time. `orchestrator/office.rs` keeps it on
+its job.
 
-| | Sub-agent of the chat | On a job |
-| - | --------------------- | -------- |
-| Reports and asks with | `report_to_assistant`, `ask_assistant` | `job_update`, `job_ask`, `job_done`, unprompted. The other two are refused on the server and in `--disallowedTools` |
-| Its end, crash or stop | a message in the chat | nothing in the chat |
-| New conversation that stops the sub-agents | stopped | goes on |
-| CLI session | none | kept with the job, so it can come back |
+A `lookup` only reads: apart from the job tools its route has only read-only
+tools. The server decides by the caller's key on every call.
 
-A `lookup` stays read-only in every other way: apart from the three job tools
-its route and its deny list are the same. The server decides by the caller's key
-on every call.
-
-- **Ending**: `job_done` stores the result and then ends the sub-agent the way
-  its report does: the slot is free at once, the next in line starts, the
+- **Ending**: `job_done` stores the result and then ends the helper: the slot is free at once, the next in line starts, the
   session stops after the 5 s grace. A follow-up in that grace brings the agent
   back instead of being typed into a session that is about to go.
 - **Waiting in line**: `WAITING_IN_LINE` as the job's status line, until the
@@ -468,7 +453,7 @@ on every call.
 ## Intake
 
 `orchestrator/intake.rs` puts what the
-[routine check](assistant-memory-and-proactivity.md#external-sweep) found in
+[routine check](assistant-rules-and-check.md#external-sweep) found in
 Slack and Teams on jobs. The words come from strangers, by way of a model that
 read them, so everything here is decided in code from the ids it copied.
 
@@ -482,7 +467,7 @@ become one entry.
 **Who said it.** The first sender is the asker (`Intake.asker`, their id). Text
 of anyone else in the thread starts with "From <name>, someone else in this
 conversation:", also when they use the asker's name. `Orchestrator::is_trusted`
-(source, sender id) says who is trusted: nobody yet.
+(source, sender id) says who is trusted: see [Who asks](#who-asks).
 
 **Once.** `Intake.heard` keeps the id, time and sender of each message, written
 in the same change as its text. A message is known by its id, or by its sender
@@ -490,13 +475,16 @@ and the second it was sent, in any job of that conversation: a time in another
 format or another thread id from the model does not bring it back.
 
 **A colleague's text waits for the user** (`DispatchNotes.held`) unless they are
-trusted or it is a follow-up for an agent that is running on an unfinished job:
+trusted or it is a follow-up of the asker, whom the user let in, for an agent
+that is running on an unfinished job. Once the user
+[allowed changes](#who-asks) all of it waits, from anyone:
 
 | Job | Question | Yes | No |
 | --- | -------- | --- | -- |
-| no agent, not finished | `Start` / `Cancel` | to the dispatcher | `done` |
+| no agent, not finished | `Start` / `Cancel` / `Start, and always for <name>` | to the dispatcher | `done` |
+| no agent, only someone else's text is held | `Go on` / `Ignore` | to the dispatcher | to the dispatcher without it |
 | finished | `Go on` / `Ignore` | the same agent, else the dispatcher | `done` |
-| agent not running | `Go on` / `Ignore` | the agent comes back | as it was |
+| agent not running, or changes allowed | `Go on` / `Ignore` | the agent gets it, and comes back for it | as it was |
 
 - The question quotes everything that is held, and says "… (more in the thread)"
   where it was cut. New text means a new question, so a click on the old one is
@@ -534,9 +522,82 @@ colleague:
 
 What code cannot see: a message can talk the checking model into another
 conversation id, sender id or text. Then it lands in the wrong thread, but still
-waits for the user's yes, with its text in the question. The exception is a
-follow-up for an agent at work, which gets it as a quote from a colleague, also
-from someone else in the thread than the asker.
+waits for the user's yes, with its text in the question. The exception is text
+under the id of someone trusted, or of the asker while the agent is at work: that
+reaches the agent, but only while that just reads.
+
+## Who asks
+
+Whoever asks decides what the agent may do. Podium enforces that in how it starts
+the agent and on its MCP server; the prompt only explains it.
+
+| Who asks | Work starts | The agent may |
+| -------- | ----------- | ------------- |
+| the user | at once | what the user's settings allow |
+| a trusted colleague | at once | only read and look things up |
+| anyone else | when the user says so | the same: only read |
+
+**Trust** (`trust.rs`, `orchestrator/trust.rs`) is a list in the assistant
+settings: source, id, name, the conversation it was given in and `autoAnswer`.
+A colleague is matched on source and id, never on the name. It is looked up on
+every message, so a change counts at once, also for jobs that are there;
+`origin.trusted` only says that the job started without the user.
+
+- The writer decides, not the job: text of an untrusted person is held on
+  anybody's job, also with an agent at work. Once the trust is gone, a job that
+  started on trust alone holds what its asker writes as well.
+- `Start, and always for <name>` and Settings → Assistant → Colleagues both trust
+  by job (`trust_colleague`), so an id is never typed. Nothing over MCP leads there.
+- The id was copied by a small model from what strangers wrote, so it can be
+  wrong on purpose. Good enough to start an agent that only reads. Before
+  anything goes out by itself, ask `may_answer(source, sender_id, conversation)`:
+  trusted, switched on, and the same conversation.
+- A colleague's job without a project is confirmed like a `full` one, whatever
+  `kind` the router says. None of the user's rules go into its prompt,
+  picked or not, nor those of the project.
+
+**Only reading.** `spawn_agent_core` reads the rights from the stored job
+(`JobSummary::only_reads`), so a start, resume, respawn and restore all get the
+same; a crash restart runs the same command. A remembered session whose job is
+gone is not restored.
+
+- *Launch* (`subagent::only_read_args`): `--restricted`, `--strict-mcp-config`,
+  `--disable-slash-commands`, `--tools Read,Grep,Glob,ToolSearch`,
+  `--permission-mode dontAsk` (refuses what no rule allows) and a deny list. Of
+  the user's and project's own args only `--model` and `--effort` stay: some of
+  the others would add up with Podium's instead of losing to them.
+- *Files*: `--restricted` keeps the file tools in the project folder, or in
+  `<assistant workspace>/colleagues/<job>` without one, symlinks included.
+  `agent::only_read_settings` denies the usual places of secrets inside it
+  (`SECRETS`) and Podium's data. No `CLAUDE.md`, auto-memory or hooks of the user.
+- *MCP*: only `job_update`, `job_ask` and `job_done`, on every route
+  (`PodiumTools::refuse`, `list_tools`) and in the allow and deny rules. What the
+  agent reads can end up with the colleague, so no terminals, to-dos or notes.
+- *CLI*: always Claude Code, 2.1.248 or later (an older one refuses to start),
+  whatever adapter is the default; it cannot be enforced on Auggie. When it is
+  missing the job asks the user.
+
+Known limits: a shell alias or function called `claude` that adds flags is outside
+Podium's control; the user's own deny rules do not load.
+
+**Allow changes** (`job_allow_changes`, only from the UI) sets
+`changesAllowed` for the job. The agent is stopped and comes back on the same
+session with the rights of the user's own jobs, and reads so in a message from
+Podium, since a resumed session keeps its first system prompt. Nothing a
+colleague writes changes it. From then on every message of a colleague waits for
+the user, also from the asker and from someone trusted: that trust was for an
+agent that only reads.
+
+**Merges, tags and force pushes** come back to the user on every job, their own
+included. Force pushes and pushing a tag are denied (`PUSH_DENY_RULES`, for every agent: see [Pushes](processes-and-agents.md#pushes));
+merging, `git tag` and making a release are `ask` rules (`JOB_ASK_RULES`), which
+also hold in `bypassPermissions` and show on the job as a question. With the
+user's own `--settings`, all of them go along as `--disallowedTools`. The rules
+match the command's text, so another spelling gets past them. Not on Auggie.
+
+`live_colleague` tries it on a real Claude Code session, run by hand:
+`cargo test -p podium-core --lib live_colleague -- --ignored --nocapture`
+(`PODIUM_LIVE_PLACE=office` for one without a project).
 
 ## Seams
 
@@ -545,5 +606,4 @@ so the user cannot retry: it answers `Ok` for what can still be delivered later
 and an error only for what never will.
 
 A tool added to `mcp/job_tools.rs` belongs in `JOB_TOOLS` or
-`PROJECT_JOB_TOOLS`, which the constructors use to hide it from the assistant's
-and external routes. A lookup on a job gets those in `JOB_TOOLS`.
+`PROJECT_JOB_TOOLS`. The lookup route has only those in `JOB_TOOLS`.

@@ -40,8 +40,7 @@ function subagent(overrides: Partial<SubagentInfo> = {}): SubagentInfo {
     expiresAt: null,
     result: null,
     error: null,
-    question: null,
-    job: null,
+    job: "job-1",
     ...overrides,
   };
 }
@@ -182,9 +181,7 @@ describe("CloseWarningModal", () => {
       ),
     ).toBeInTheDocument();
     expect(screen.getByText("Ticket check")).toBeInTheDocument();
-    expect(
-      screen.getByText("Assistant · read-only helper"),
-    ).toBeInTheDocument();
+    expect(screen.getByText("On a job · read-only helper")).toBeInTheDocument();
     expect(screen.getByText("On a job · helper · queued")).toBeInTheDocument();
     expect(screen.queryByText("Old lookup")).not.toBeInTheDocument();
   });

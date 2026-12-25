@@ -135,7 +135,7 @@ export function acquireTerminal(
     writeInput(processId, data);
   });
   // A terminal renders to a canvas, so its selection never reaches the
-  // document — push it to the assistant's context tracker by hand.
+  // document — push it to the selection store by hand.
   terminal.onSelectionChange(() => setSelectedText(terminal.getSelection()));
 
   entries.set(processId, entry);

@@ -63,13 +63,7 @@ fn spawn_bridge(server_json: PathBuf) -> Client {
         max_backoff: Duration::from_millis(100),
         give_up_after: Duration::from_secs(15),
     };
-    tokio::spawn(run_bridge(
-        bridge_read,
-        bridge_write,
-        server_json,
-        timing,
-        mcp::EXTERNAL_PATH,
-    ));
+    tokio::spawn(run_bridge(bridge_read, bridge_write, server_json, timing));
     let (from_bridge, to_bridge) = tokio::io::split(client_side);
     Client {
         to_bridge,
