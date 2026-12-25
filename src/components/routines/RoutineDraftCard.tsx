@@ -3,7 +3,7 @@
  * only button that does it. It asks for exactly what is shown here (`draft.id`).
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { toIpcError } from "../../ipc/commands";
 import type { JobId } from "../../ipc/jobs";
@@ -13,22 +13,43 @@ import {
   type RoutineDraft,
   type RoutineFields,
 } from "../../ipc/routines";
-import { changesOf, DECIDE, draftAsks } from "../../lib/routines";
+import {
+  changesOf,
+  DECIDE,
+  draftAsks,
+  foldersOf,
+  type NamedFolder,
+} from "../../lib/routines";
+import { useProjectStore } from "../../state/projectStore";
 import { useRoutineStore } from "../../state/routineStore";
 import { Names, RoutineSummary } from "./RoutineSummary";
 import styles from "./Routines.module.css";
 
+/** A click meant for the card that was here before this one. */
+const LOOK_FIRST_MS = 1000;
+
 export function RoutineDraftCard({
   job,
   draft,
+  justCame = false,
 }: {
   job: JobId;
   draft: RoutineDraft;
+  /** It appears while the user looks at the thread, maybe over another one. */
+  justCame?: boolean;
 }) {
   const { id, action, fields, before, tools, why } = draft;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [early, setEarly] = useState(justCame);
+  useEffect(() => {
+    const timer = setTimeout(() => setEarly(false), LOOK_FIRST_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  const off = busy || early;
   const whole = fields ?? before;
+  const projects = useProjectStore((s) => s.projects);
+  const others = [...projects, ...foldersOf([before?.place, fields?.place])];
 
   async function decide(call: Promise<unknown>) {
     setBusy(true);
@@ -55,7 +76,9 @@ export function RoutineDraftCard({
           <p className={styles.said}>{why}</p>
         </div>
       )}
-      {fields && before && <Changes before={before} after={fields} />}
+      {fields && before && (
+        <Changes before={before} after={fields} others={others} />
+      )}
       {whole && (
         <div>
           {before && (
@@ -63,7 +86,7 @@ export function RoutineDraftCard({
               {fields ? "All of it, once saved" : "This one"}
             </p>
           )}
-          <RoutineSummary fields={whole} tools={tools} />
+          <RoutineSummary fields={whole} tools={tools} others={others} />
         </div>
       )}
       {error && (
@@ -75,7 +98,7 @@ export function RoutineDraftCard({
         <button
           type="button"
           className={action === "remove" ? "danger" : "primary"}
-          disabled={busy}
+          disabled={off}
           onClick={() => void decide(routineDraftAccept(job, id))}
         >
           {DECIDE[action]}
@@ -83,7 +106,7 @@ export function RoutineDraftCard({
         {fields && (
           <button
             type="button"
-            disabled={busy}
+            disabled={off}
             onClick={() => useRoutineStore.getState().show({ job })}
           >
             Change first
@@ -91,7 +114,7 @@ export function RoutineDraftCard({
         )}
         <button
           type="button"
-          disabled={busy}
+          disabled={off}
           onClick={() => void decide(routineDraftDismiss(job, id))}
         >
           No
@@ -104,11 +127,13 @@ export function RoutineDraftCard({
 function Changes({
   before,
   after,
+  others,
 }: {
   before: RoutineFields;
   after: RoutineFields;
+  others: NamedFolder[];
 }) {
-  const { fields, added, gone } = changesOf(before, after);
+  const { fields, added, gone } = changesOf(before, after, others);
   return (
     <div>
       <p className={styles.label}>What changes</p>

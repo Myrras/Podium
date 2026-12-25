@@ -146,6 +146,7 @@ describe("ToolPicker", () => {
     ["failed", "Down"],
     ["needsAuth", "Needs you to sign in"],
     ["disabled", "Switched off"],
+    ["notApproved", "Not approved in Claude Code yet"],
     ["pending", "Still connecting"],
   ] as const)("shows a server that is %s", (status, said) => {
     render(

@@ -10,6 +10,7 @@ import { useDraftStore } from "../../state/draftStore";
 import { useJobStore } from "../../state/jobStore";
 import { useToastStore } from "../../state/toastStore";
 import { JobQuestion } from "./JobQuestion";
+import { proposal } from "../routines/testRoutines";
 import { asking, askingAbout, atPrompt } from "./testJobs";
 
 const openTerminal = vi.fn();
@@ -29,6 +30,20 @@ describe("JobQuestion", () => {
     const [first] = screen.getAllByRole("button");
     expect(first).toHaveAccessibleName("Fix the code (recommended)");
     expect(first).toHaveClass("primary");
+  });
+
+  it("holds the buttons of a proposal that takes the place of another", () => {
+    const asks = (id: string) => (
+      <JobQuestion
+        job={asking({ question: undefined, routineDraft: proposal({ id }) })}
+        onOpenTerminal={openTerminal}
+      />
+    );
+    const { rerender } = render(asks("d-1"));
+    const create = () => screen.getByRole("button", { name: "Create" });
+    expect(create()).toBeEnabled();
+    rerender(asks("d-2"));
+    expect(create()).toBeDisabled();
   });
 
   it("says who wrote it and where, by id, below a colleague's words", () => {

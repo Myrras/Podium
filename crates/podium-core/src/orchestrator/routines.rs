@@ -28,7 +28,7 @@ use crate::events::PodiumEvent;
 use crate::ids::{JobId, ProcessId, RoutineId};
 use crate::inventory::{server_part, Inventories, Inventory, InventoryServer, ServerStatus};
 use crate::jobs::{
-    one_line, Asked, DispatchNotes, JobProject, JobState, JobSummary, ThreadFrom, STOPPED,
+    one_line, visible, Asked, DispatchNotes, JobProject, JobState, JobSummary, ThreadFrom, STOPPED,
 };
 use crate::platform::WslBackend;
 use crate::routines::{
@@ -336,7 +336,7 @@ impl Orchestrator {
         fresh: bool,
     ) -> CoreResult<Inventory> {
         let (folder, _) = self.routine_folder(place).map_err(refused)?;
-        let found = self.inventories().of(&folder, fresh).await;
+        let found = self.inventories().of(&folder, ours(place), fresh).await;
         found.map_err(refused)
     }
 
@@ -422,7 +422,7 @@ impl Orchestrator {
                     continue;
                 };
                 let (now, why) = outcome(job, notes);
-                // Closed since, without a result: see `clear_failed_runs`.
+                // Closed since, without a result: see `clear_old_runs`.
                 let closed = job.state == JobState::Done;
                 if (now, &why) == (run.outcome, &run.why)
                     || (run.outcome == RoutineOutcome::Failed && closed)
@@ -457,11 +457,14 @@ impl Orchestrator {
         self.keep(&mut store, kept);
     }
 
-    /// The start of the last thing the agent on this job handed in.
+    /// The start of the last thing the agent on this job handed in, as far as
+    /// the user can see it: the next run reads it, and what one was talked into
+    /// must not go from run to run without them.
     fn result_of(&self, id: JobId) -> Option<String> {
         let thread = self.jobs.get(id).ok()?.thread;
         let result = thread.iter().rfind(|e| e.from == ThreadFrom::Agent)?;
-        Some(result.text.chars().take(MAX_FOUND_CHARS).collect())
+        let shown = without_markup(&visible(&result.text));
+        Some(shown.chars().take(MAX_FOUND_CHARS).collect())
     }
 
     /// Start the routine that is due the longest, if there is one, and have the
@@ -544,7 +547,7 @@ impl Orchestrator {
                 return Err(refused(why));
             }
             let ready = match self.prepare_run(&fields).await {
-                Ok(grant) => self.clear_failed_runs(id).await.map(|()| grant),
+                Ok(grant) => self.clear_old_runs(id).await.map(|()| grant),
                 Err(why) => Err(why),
             };
             let grant = match ready {
@@ -615,31 +618,45 @@ impl Orchestrator {
         Ok(Some(job.id))
     }
 
-    /// Close the runs that ended without a result, whose agent may still be
-    /// there and whose button would start it again beside the new one.
-    async fn clear_failed_runs(&self, id: RoutineId) -> Result<(), String> {
+    /// Stop the agents of the runs that are over: one can still be at work, on
+    /// the same things as the new one. A run with a result keeps its job, and
+    /// what the user writes there brings its agent back. One without is closed,
+    /// or its button would do that beside the new one.
+    async fn clear_old_runs(&self, id: RoutineId) -> Result<(), String> {
         const STAYS: &str = "The last run could not be stopped.";
-        let failed = |job: &JobSummary, notes: &DispatchNotes| {
-            job.routine.as_ref().is_some_and(|r| r.id == id)
-                && outcome(job, notes).0 == RoutineOutcome::Failed
+        const TYPED: &str = "You are at work in the terminal of the last run.";
+        // Its outcome when it is over, and its agent when that is there.
+        let over = |job: &JobSummary, notes: &DispatchNotes| {
+            let its = job.routine.as_ref().is_some_and(|r| r.id == id);
+            let outcome = outcome(job, notes).0;
+            let agent = job.agent.as_ref().and_then(|agent| agent.process_id);
+            let agent = agent.filter(|p| self.process_info(*p).is_some());
+            (its && !outcome.goes_on()).then_some((outcome, agent))
         };
-        for (JobSummary { id: job, .. }, _) in self.jobs.runs() {
-            // Held to the end: nothing brings its agent back from here on. Asked
-            // again before the end: the user may have had it go on just now.
-            let still = || {
-                let job = self.jobs.get(job).ok()?;
-                failed(&job.summary, &job.dispatch).then_some(job.summary)
-            };
-            if still().is_none() {
+        for (summary, notes) in self.jobs.runs() {
+            if matches!(
+                over(&summary, &notes),
+                None | Some((RoutineOutcome::Done, None))
+            ) {
                 continue;
             }
+            let job = summary.id;
+            // Held to the end: nothing brings its agent back from here on. Asked
+            // again before the end: the user may have had it go on just now.
             let _reviving = self.reviving(job).await;
-            let agent = still().and_then(|job| job.agent?.process_id);
-            if let Some(process) = agent.filter(|p| self.process_info(*p).is_some()) {
+            let still = || {
+                let job = self.jobs.get(job).ok()?;
+                over(&job.summary, &job.dispatch)
+            };
+            if let Some((outcome, Some(process))) = still() {
+                if outcome == RoutineOutcome::Done && self.typed_since_result(job, process) {
+                    return Err(TYPED.to_string());
+                }
+                self.follow_session(process).await;
                 let stopped = self.retire(process).await;
                 stopped.map_err(|_| STAYS.to_string())?;
             }
-            if still().is_some() {
+            if matches!(still(), Some((RoutineOutcome::Failed, _))) {
                 let why = "The next run of this routine took over.";
                 let closed = self.jobs.close(job, why, |_| {});
                 closed.map_err(|_| STAYS.to_string())?;
@@ -649,6 +666,16 @@ impl Orchestrator {
             Some(why) => Err(why.to_string()),
             None => Ok(()),
         }
+    }
+
+    /// Whether the user went on in the terminal of a finished run: its job does
+    /// not show that.
+    fn typed_since_result(&self, id: JobId, process: ProcessId) -> bool {
+        let thread = self.jobs.get(id).map(|job| job.thread).unwrap_or_default();
+        let result = thread.iter().rfind(|entry| entry.from == ThreadFrom::Agent);
+        let since = result.and_then(|result| (Utc::now() - result.at).to_std().ok());
+        let typed = self.last_user_input(process).map(|at| at.elapsed());
+        typed.is_some_and(|typed| since.is_some_and(|since| typed < since))
     }
 
     /// The tools for a run of a routine with these `fields`, held against what
@@ -662,7 +689,10 @@ impl Orchestrator {
         };
         let grant = fields.tools.grant();
         grant.check_place(CLAUDE_CODE.id, wsl).map_err(said)?;
-        let there = self.inventories().of(&folder, true).await;
+        let there = self
+            .inventories()
+            .of(&folder, ours(&fields.place), true)
+            .await;
         let there = there.map_err(|why| format!("{}.", sentence(why)))?;
         let version = format!("{} (Claude Code)", there.cli_version);
         check_version(Some(&version)).map_err(said)?;
@@ -782,6 +812,32 @@ impl Orchestrator {
         self.publish_kept(store);
     }
 
+    /// [`Self::change_routines`] together with something else: `change` gets what
+    /// saves `kept`, and can still fail after that. Then the old list goes back
+    /// on disk, or the next start of Podium would run what the user was told did
+    /// not work. When that fails too, the user sees what is on disk.
+    fn keep_with(
+        &self,
+        store: &mut Store,
+        kept: Vec<Kept>,
+        change: impl FnOnce(&mut dyn FnMut() -> CoreResult<()>) -> CoreResult<()>,
+    ) -> CoreResult<()> {
+        let path = store.path.as_ref();
+        let mut saved = false;
+        let done = change(&mut || {
+            if kept != store.kept {
+                routines::save(path, &kept)?;
+                saved = true;
+            }
+            Ok(())
+        });
+        if saved && (done.is_ok() || routines::save(path, &store.kept).is_err()) {
+            store.kept = kept;
+            self.publish_kept(store);
+        }
+        done
+    }
+
     pub(super) fn publish_routines(&self) {
         self.publish_kept(&self.routines.store.lock().expect(LOCK_POISONED));
     }
@@ -825,6 +881,11 @@ impl Orchestrator {
     }
 }
 
+/// Whether the folder of `place` is Podium's own.
+fn ours(place: &RoutinePlace) -> bool {
+    *place == RoutinePlace::Office
+}
+
 fn skipped(at: DateTime<Utc>, why: &str) -> RoutineRun {
     RoutineRun {
         at,
@@ -832,6 +893,117 @@ fn skipped(at: DateTime<Utc>, why: &str) -> RoutineRun {
         job: None,
         why: Some(one_line(why, MAX_WHY_CHARS)),
     }
+}
+
+/// `text` without what the thread, which shows it as Markdown, leaves out: where
+/// a link goes and its title, what a link refers to, a footnote nobody points at,
+/// the words behind a code fence. HTML comments go too. In doubt it takes away.
+fn without_markup(text: &str) -> String {
+    let mut left = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, comment)) = rest.split_once("<!--") {
+        left.push_str(before);
+        rest = comment.split_once("-->").map_or("", |(_, after)| after);
+    }
+    left.push_str(rest);
+
+    let blank = |line: &str| line.trim().is_empty();
+    // In a list or a quote.
+    let bare = |line: &str| {
+        let mark = |c: char| c.is_whitespace() || ">-*+.)0123456789".contains(c);
+        line.trim_start_matches(mark).to_string()
+    };
+    let lines: Vec<&str> = left.lines().collect();
+    let mut shown = String::with_capacity(left.len());
+    let mut at = 0;
+    while at < lines.len() {
+        let line = lines[at];
+        let paragraph = lines[at..].iter().take_while(|line| !blank(line));
+        let paragraph: Vec<String> = paragraph.map(|line| bare(line)).collect();
+        if is_definition(&paragraph.join("\n")) {
+            at += paragraph.len();
+            // What is indented can still be a part of it.
+            while at < lines.len() && (blank(lines[at]) || lines[at].starts_with([' ', '\t'])) {
+                at += 1;
+            }
+            shown.push('\n');
+            continue;
+        }
+        let words = bare(line);
+        let words = words.trim_start_matches(['`', '~']);
+        let fence = line.len() - words.len();
+        let whole = match &line[..fence] {
+            // Not a fence but code in a line, with this in it.
+            marks if marks.ends_with("```") => words.contains('`'),
+            marks => !marks.ends_with("~~~"),
+        };
+        shown.push_str(if whole { line } else { &line[..fence] });
+        shown.push('\n');
+        at += 1;
+    }
+    without_targets(shown.trim())
+}
+
+/// Whether this paragraph begins with `[name]: where "title"` or `[^note]: …`.
+fn is_definition(paragraph: &str) -> bool {
+    let Some(label) = paragraph.strip_prefix('[') else {
+        return false;
+    };
+    let Some(end) = end_of(label, ']') else {
+        return false;
+    };
+    let Some(about) = label[end..].strip_prefix(':') else {
+        return false;
+    };
+    let about = about.trim_start();
+    let about = match about.strip_prefix('<') {
+        Some(place) => end_of(place, '>').map_or("", |end| &place[end..]),
+        None => about.trim_start_matches(|c: char| !c.is_whitespace()),
+    };
+    let title = about.trim_start_matches([' ', '\t']);
+    label.starts_with('^') || title.is_empty() || title.starts_with(['\n', '"', '\'', '('])
+}
+
+/// `[text](where "title")` and `[text][name]` as `[text]`.
+fn without_targets(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("](").into_iter().chain(rest.find("][")).min() {
+        shown.push_str(&rest[..=at]);
+        let target = &rest[at + 2..];
+        let end = match rest[at + 1..].starts_with('(') {
+            true => end_of(target, ')'),
+            false => end_of(target, ']'),
+        };
+        // Not closed: no link, or one that is read here in another way.
+        let end = end.or_else(|| target.find("\n\n"));
+        rest = end.map_or("", |end| &target[end..]);
+    }
+    shown.push_str(rest);
+    shown
+}
+
+/// Right after the `close` that ends what `text` is in the middle of, past
+/// escapes, pairs of `(` and `)`, and a title or place between its own marks.
+fn end_of(text: &str, close: char) -> Option<usize> {
+    let (mut depth, mut mark, mut before) = (0, None, ' ');
+    let mut chars = text.char_indices();
+    while let Some((at, c)) = chars.next() {
+        match (c, mark) {
+            ('\\', _) => {
+                chars.next();
+            }
+            (_, Some(end)) => mark = mark.filter(|_| c != end),
+            (_, None) if c == close && depth == 0 => return Some(at + c.len_utf8()),
+            ('"' | '\'', None) if close == ')' && before.is_whitespace() => mark = Some(c),
+            ('<', None) if close == ')' && at == 0 => mark = Some('>'),
+            ('(', None) if close == ')' => depth += 1,
+            (')', None) if close == ')' => depth -= 1,
+            _ => {}
+        }
+        before = c;
+    }
+    None
 }
 
 /// `why` as the start of a sentence, without the end.
@@ -855,6 +1027,10 @@ fn not_there(server: &InventoryServer) -> Option<String> {
         ServerStatus::Failed => Some(format!("{name} could not be reached.")),
         ServerStatus::NeedsAuth => Some(format!("{name} wants you to sign in again.")),
         ServerStatus::Disabled => Some(format!("{name} is switched off in Claude Code.")),
+        ServerStatus::NotApproved => Some(format!(
+            "{name} is not approved in Claude Code yet: start an agent in the project and say yes \
+             when Claude Code asks about it."
+        )),
     }
 }
 
@@ -895,6 +1071,7 @@ fn with_denied(mut grant: ToolGrant, there: &Inventory) -> Result<ToolGrant, Str
         }
         grant.denied_tools.extend(others);
     }
+    grant.denied_project_servers = there.unapproved.clone();
     grant.denied_servers.retain(|name| {
         fits(ToolGrant {
             denied_servers: vec![name.clone()],
@@ -938,8 +1115,11 @@ mod tests {
                 server("claude.ai Slack", Connected, &["read", "send"]),
                 server("notes", Connected, &["look"]),
                 server("notes__old", NeedsAuth, &[]),
+                server("shared", NotApproved, &[]),
             ],
             skills: vec![],
+            // The user has one of their own with that name too.
+            unapproved: vec!["notes".to_string(), "shared".to_string()],
         };
         let chosen = |tools: &[&str]| {
             let grant = ToolGrant {
@@ -952,13 +1132,21 @@ mod tests {
         assert_eq!(grant.mcp, ["mcp__claude_ai_Slack__read"]);
         let denied = ["mcp__claude_ai_Slack__send", "mcp__notes__look"];
         assert_eq!(grant.denied_tools, denied);
-        assert_eq!(grant.denied_servers, ["notes", "notes__old"]);
+        assert_eq!(grant.denied_servers, ["notes", "notes__old", "shared"]);
+        let own = chosen(&["mcp__notes__look"]).unwrap();
+        assert_eq!(own.denied_project_servers, ["notes", "shared"]);
+        assert!(!own.denied_servers.contains(&"notes".to_string()));
 
         for (tool, why) in [
             ("mcp__notes__gone", "notes has no tool gone any more."),
             (
                 "mcp__notes__old__look",
                 "notes__old wants you to sign in again.",
+            ),
+            (
+                "mcp__shared__look",
+                "shared is not approved in Claude Code yet: start an agent in the project and say \
+                 yes when Claude Code asks about it.",
             ),
             (
                 "mcp__mail__send",
@@ -970,17 +1158,155 @@ mod tests {
     }
 
     #[test]
-    fn where_the_lock_does_not_hold_no_routine_is_saved() {
-        let orchestrator = Orchestrator::new();
-        let fields = RoutineFields {
+    fn the_next_run_reads_only_what_the_user_can_see() {
+        for (text, seen) in [
+            (
+                "Two orders wait.\n\n- [ ] one\n- [x] two",
+                "Two orders wait.\n\n- [ ] one\n- [x] two",
+            ),
+            ("[Order 12]: waits since May", "[Order 12]: waits since May"),
+            ("a <!-- SECRET --> b <!-- SECRET", "a  b"),
+            ("a [b](https://shop.example \"SECRET\") c", "a [b] c"),
+            ("a [b](<x y> 'SECRET)') c (d)", "a [b] c (d)"),
+            ("a [b](x (SECRET \\) SECRET)) c", "a [b] c"),
+            (
+                "a [b][SECRET] c\n\n[SECRET]: https://shop.example",
+                "a [b] c",
+            ),
+            ("a [b](x \"SECRET\n\nc", "a [b]\n\nc"),
+            (
+                "a\n\n[x]: https://shop.example \"SECRET\nSECRET\"\n\nb",
+                "a\n\n\nb",
+            ),
+            (
+                "a\n\n[x\ny]:\n<https://shop.example>\n'SECRET'\n\nb",
+                "a\n\n\nb",
+            ),
+            ("- a\n\n> 1. [x]: SECRET\n\nb", "- a\n\n\nb"),
+            ("a\n\n[^1]: SECRET\n\n    SECRET\n\nb", "a\n\n\nb"),
+            (
+                "```sh SECRET\nls\n```\n~~~~ `SECRET\nx\n~~~~",
+                "```\nls\n```\n~~~~\nx\n~~~~",
+            ),
+            ("```one line``` é", "```one line``` é"),
+        ] {
+            assert_eq!(without_markup(text), seen, "{text}");
+        }
+    }
+
+    fn office_fields() -> RoutineFields {
+        RoutineFields {
             name: "Questions".to_string(),
             prompt: "Look for questions".to_string(),
             place: RoutinePlace::Office,
             schedule: RoutineSchedule::Hand,
             tools: RoutineTools::default(),
             model: RoutineModel::Haiku,
+        }
+    }
+
+    fn orchestrator_on(dir: &std::path::Path) -> Orchestrator {
+        let orchestrator = Orchestrator::new();
+        orchestrator.set_jobs_path(dir.join("jobs.json"));
+        orchestrator.set_routines_path(dir.join("routines.json"));
+        orchestrator
+    }
+
+    #[test]
+    #[cfg_attr(windows, ignore = "no routine is saved on Windows")]
+    fn a_yes_that_failed_half_way_does_nothing_and_a_no_stays_no() {
+        use crate::jobs::JobOrigin;
+        use crate::routines::{DraftAction, RoutineDraft};
+
+        let dir = tempfile::tempdir().unwrap();
+        let orch = orchestrator_on(dir.path());
+        let timed = |minutes| RoutineFields {
+            schedule: RoutineSchedule::Every {
+                minutes,
+                days: vec![],
+                from: None,
+                to: None,
+            },
+            ..office_fields()
         };
-        let saved = orchestrator.routine_put(None, fields, false);
+        let there = orch.routine_put(None, timed(5), true).unwrap();
+        let about = Some(JobRoutine {
+            id: there.id,
+            name: there.fields.name.clone(),
+        });
+        // The jobs cannot be saved while this is in the way.
+        let in_the_way = dir.path().join("jobs.json.tmp");
+        for (action, fields) in [
+            (DraftAction::Create, Some(timed(1))),
+            (DraftAction::Create, Some(timed(3))),
+            (DraftAction::Change, Some(timed(2))),
+            (DraftAction::Remove, None),
+            (DraftAction::Off, None),
+        ] {
+            let new = action == DraftAction::Create;
+            let draft = RoutineDraft {
+                id: RoutineId::new(),
+                action,
+                routine: about.clone().filter(|_| !new),
+                before: (!new).then(|| there.fields.clone()),
+                fields: fields.clone(),
+                tools: None,
+                why: None,
+            };
+            let made = orch.jobs.create("A loop", None, JobOrigin::You, vec![]);
+            let (id, proposed) = (made.unwrap(), draft.id);
+            orch.jobs.propose(id, draft).unwrap();
+            if new && fields == Some(timed(3)) {
+                // As when Podium stopped between the two files.
+                let half = |kept: &mut Vec<Kept>| orch.add_to(kept, proposed, timed(1), true);
+                orch.change_routines(half).unwrap();
+            }
+            std::fs::create_dir(&in_the_way).unwrap();
+            assert!(orch.routine_draft_accept(id, proposed, None).is_err());
+            assert!(orch.routine_draft_dismiss(id, proposed).is_err());
+            std::fs::remove_dir(&in_the_way).unwrap();
+            orch.routine_draft_dismiss(id, proposed).unwrap();
+            for orch in [&orch, &orchestrator_on(dir.path())] {
+                assert_eq!(
+                    orch.routines_list(),
+                    std::slice::from_ref(&there),
+                    "{action:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[cfg_attr(windows, ignore = "no routine is saved on Windows")]
+    fn what_cannot_be_put_back_is_on_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let orch = orchestrator_on(dir.path());
+        let mut events = orch.subscribe_events();
+        let mut store = orch.routines.store.lock().unwrap();
+        let mut kept = Vec::new();
+        orch.add_to(&mut kept, RoutineId::new(), office_fields(), true)
+            .unwrap();
+        // Its folder is gone right after the first save.
+        let failed = orch.keep_with(&mut store, kept, |save| {
+            save()?;
+            std::fs::rename(dir.path(), dir.path().with_extension("gone")).unwrap();
+            std::fs::write(dir.path(), "").unwrap();
+            Err(refused("the job could not be saved"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(store.kept.len(), 1);
+        assert!(matches!(
+            events.try_recv(),
+            Ok(PodiumEvent::RoutinesChanged { routines }) if routines.len() == 1
+        ));
+        std::fs::remove_file(dir.path()).unwrap();
+        std::fs::remove_dir_all(dir.path().with_extension("gone")).unwrap();
+    }
+
+    #[test]
+    fn where_the_lock_does_not_hold_no_routine_is_saved() {
+        let orchestrator = Orchestrator::new();
+        let saved = orchestrator.routine_put(None, office_fields(), false);
         assert_eq!(saved.is_err(), cfg!(windows), "{saved:?}");
     }
 }

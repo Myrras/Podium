@@ -457,6 +457,47 @@ mod tests {
         rig.stop().await;
     }
 
+    /// It may have written what the repository's hook runs.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn its_worktree_runs_no_hook_of_the_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let rig = open(dir.path()).await;
+        let project_id = project(&rig).await;
+        let root = dir.path().join("webshop");
+        let ran = dir.path().join("ran");
+        let hook = format!("#!/bin/sh\ntouch '{}'\n", ran.display());
+        std::fs::create_dir(root.join(".githooks")).unwrap();
+        crate::test_exe::write_exe(&root.join(".githooks/post-checkout"), &hook);
+        for args in [
+            &["init", "-q"][..],
+            &["config", "core.hooksPath", ".githooks"],
+            &["config", "user.name", "Ada"],
+            &["config", "user.email", "ada@example.com"],
+            &["config", "commit.gpgsign", "false"],
+            &["commit", "-q", "--allow-empty", "-m", "Sample"],
+        ] {
+            let git = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&root)
+                .status();
+            assert!(git.unwrap().success(), "{args:?}");
+        }
+        // With a shell it makes one itself as well.
+        for shell in [false, true] {
+            let chosen = ToolGrant {
+                shell,
+                ..grant(FileAccess::Edit)
+            };
+            let id = job(&rig, Some(project_id), chosen).await;
+            let process = agent(&rig, id, None).await;
+            let argv = rig.argv(process).await;
+            let args = json!({ "project_id": project_id.to_string(), "name": "sample" });
+            call(&argv, "create_worktree", args).await.unwrap();
+            assert_eq!(ran.exists(), shell);
+        }
+        rig.stop().await;
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_colleagues_job_keeps_the_stricter_lock() {
         let dir = tempfile::tempdir().unwrap();

@@ -59,8 +59,20 @@ const BUILT_IN: &[&str] = &[
 ];
 
 /// What an agent that edits may not change in its project: with these it would
-/// give itself, or a next session, a shell. Podium starts what `podium.yml` says.
-const NOT_EDITED: &[&str] = &[".claude", ".git", ".mcp.json", "podium.yml"];
+/// give itself, or a next session, a shell, or tell every later agent there
+/// what to do. Podium starts what `podium.yml` says.
+const NOT_EDITED: &[&str] = &[
+    ".claude",
+    ".git",
+    ".mcp.json",
+    "podium.yml",
+    "CLAUDE.md",
+    "CLAUDE.local.md",
+    "AGENTS.md",
+    // Of Auggie.
+    ".augment",
+    ".augment-guidelines",
+];
 
 /// Which files an agent may use.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,6 +101,9 @@ pub struct ToolGrant {
     pub denied_tools: Vec<String>,
     /// The names of the servers of which nothing was chosen. They do not start.
     pub denied_servers: Vec<String>,
+    /// The servers in the project's `.mcp.json` that the user did not approve in
+    /// Claude Code. Apart, since one of their own can have the same name.
+    pub denied_project_servers: Vec<String>,
 }
 
 fn refused(why: impl Into<String>) -> CoreError {
@@ -262,6 +277,11 @@ impl ToolGrant {
             deny.extend(git.map(|rule| rule.to_string()));
         }
 
+        if self.subagents {
+            // A session on another machine, which has none of this.
+            deny.push("Agent(isolation:remote)".to_string());
+        }
+
         let mut permissions = json!({
             // Whatever the user's own rules let these tools do elsewhere. With a
             // shell this would only refuse ordinary lines: it can read anyway.
@@ -321,6 +341,8 @@ impl ToolGrant {
             "disableSkillShellExecution": !self.shell,
             "permissions": permissions,
             "deniedMcpServers": servers,
+            // Also: no question about them, which nobody would answer.
+            "disabledMcpjsonServers": self.denied_project_servers,
             // The CLI writes there without asking, and every later session of
             // the user reads it.
             "autoMemoryEnabled": false,
@@ -483,6 +505,7 @@ mod tests {
         let full = ToolGrant {
             files: FileAccess::Edit,
             denied_servers: vec!["mail".to_string()],
+            denied_project_servers: vec!["podium".to_string(), "a b".to_string()],
             ..ToolGrant::default()
         };
         let wire = serde_json::to_value(&full).unwrap();
@@ -608,10 +631,12 @@ mod tests {
             &ToolGrant {
                 denied_tools: vec!["mcp__notes__send".to_string()],
                 denied_servers: vec!["claude.ai Mail".to_string(), PODIUM.to_string()],
+                denied_project_servers: vec!["mine".to_string(), PODIUM.to_string()],
                 ..grant(&["mcp__notes__look"])
             },
             &[],
         );
+        assert_eq!(settings["disabledMcpjsonServers"], json!(["mine", PODIUM]));
         let allow = rules(&settings, "allow");
         assert_eq!(
             allow,
@@ -674,7 +699,7 @@ mod tests {
         assert!(allow.contains(&format!("Edit({own}/**)")));
         assert!(allow.contains(&"mcp__podium__create_worktree".to_string()));
         assert!(!deny.contains(&"Edit".to_string()));
-        for path in [".claude", ".git", ".mcp.json", "podium.yml"] {
+        for path in NOT_EDITED {
             assert!(deny.contains(&format!("Edit({own}/**/{path})")), "{path}");
         }
         assert!(deny.contains(&format!("Edit({})", at(&config, "**"))));
@@ -710,6 +735,8 @@ mod tests {
             assert!(deny.iter().any(|r| r == rule), "{rule}");
         }
         assert!(!deny.contains(&"Bash".to_string()));
+        assert!(!deny.contains(&"Agent".to_string()));
+        assert!(deny.contains(&"Agent(isolation:remote)".to_string()));
         assert_eq!(settings["permissions"].get("ask"), None);
         assert_eq!(settings["hooks"].get("PreSkillShellCommand"), None);
         assert_eq!(settings["disableSkillShellExecution"], false);

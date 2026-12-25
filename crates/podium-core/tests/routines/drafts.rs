@@ -88,6 +88,29 @@ impl Rig {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_project_does_not_pass_for_the_front_office() {
+    let rig = Rig::new().await;
+    let config = "name: \"Front office\"";
+    std::fs::write(rig.path().join("blog/podium.yml"), config).unwrap();
+    rig.open_project("blog").await;
+    let root = dunce::canonicalize(rig.path().join("blog")).unwrap();
+    let root = root.to_str().unwrap();
+    let (job, process) = rig.own().await;
+    for (place, expected) in [("Front office", None), ("office", None), (root, Some(root))] {
+        let mut args = loop_for_shop();
+        args["place"] = json!(place);
+        rig.draft(process, args).await.unwrap();
+        let fields = rig.drafted(job).fields.unwrap();
+        let folder = match &fields.place {
+            RoutinePlace::Project { root, .. } => Some(root.as_str()),
+            RoutinePlace::Office => None,
+        };
+        assert_eq!(folder, expected, "{place}");
+    }
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn only_the_button_under_this_very_proposal_makes_the_routine() {
     let rig = Rig::new().await;
     for project in [true, false] {

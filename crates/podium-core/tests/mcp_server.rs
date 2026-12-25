@@ -6,11 +6,10 @@ use std::time::Duration;
 
 use podium_core::mcp::tools::{
     AddTodoLinkParams, AddTodoParams, AssignTodoParams, CommentTodoParams, CreateScratchpadParams,
-    CreateWorktreeParams, GetBoardParams, GetProcessOutputParams, ListProcessesParams,
-    ListScratchpadsParams, ListTodosParams, ListWorktreesParams, MoveBoardItemParams, PodiumTools,
-    ProcessParams, RemoveWorktreeParams, RenameSessionParams, RespawnAgentParams,
-    ScratchpadTagParams, SetScratchpadArchivedParams, SpawnAgentParams, UpdateScratchpadParams,
-    UpdateTodoParams,
+    GetBoardParams, GetProcessOutputParams, ListProcessesParams, ListScratchpadsParams,
+    ListTodosParams, ListWorktreesParams, MoveBoardItemParams, PodiumTools, ProcessParams,
+    RemoveWorktreeParams, RenameSessionParams, RespawnAgentParams, ScratchpadTagParams,
+    SetScratchpadArchivedParams, SpawnAgentParams, UpdateScratchpadParams, UpdateTodoParams,
 };
 use podium_core::mcp::{self, McpServer, LOOKUP_PATH};
 use podium_core::{
@@ -2182,15 +2181,11 @@ async fn worktree_tools_round_trip_create_list_remove() {
         .expect("open project");
     let tools = PodiumTools::new(Arc::clone(&orch));
 
-    let created = tools
-        .create_worktree(Parameters(CreateWorktreeParams {
-            project_id: project_id.to_string(),
-            name: "Fix Login".to_string(),
-        }))
-        .await
-        .expect("create_worktree over MCP");
-    let created_json =
-        serde_json::from_str::<serde_json::Value>(&first_text(&created)).expect("worktree json");
+    // The tool itself wants to know who calls: `job_tools.rs` has it over HTTP.
+    let created = orch
+        .create_worktree(project_id, "Fix Login", None)
+        .expect("create a worktree");
+    let created_json = serde_json::to_value(&created).expect("worktree json");
     assert_eq!(created_json["name"], "fix-login");
     assert_eq!(created_json["branch"], "podium/fix-login");
     assert_eq!(created_json["inUse"], false);
@@ -2330,7 +2325,7 @@ async fn remove_worktree_is_refused_while_a_process_runs_in_it() {
         .expect("open project");
 
     let wt = orch
-        .create_worktree(project_id, "busy")
+        .create_worktree(project_id, "busy", None)
         .expect("create worktree");
     let pid = orch
         .add_process(

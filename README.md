@@ -439,7 +439,8 @@ office), a model, a schedule or only by hand, and exactly the tools you give it.
   change or send. Nothing happens until you press its button (**Create**,
   **Save**, **Remove**, **Switch on** or **Switch off**). **Change first** opens
   it in the form, **No** drops it. Only you make or change a routine, and a
-  colleague's job cannot even propose one.
+  colleague's job cannot even propose one. When two projects have the same name,
+  you see their folders too.
 - **Tools** — per MCP server **Reading only**, or single tools. Whether a tool
   only reads comes from the server's own mark, or else from its name. Apart from
   those: **Files** (none, read, or read and change in its folder), **Sub-agents**
@@ -449,10 +450,15 @@ office), a model, a schedule or only by hand, and exactly the tools you give it.
   start. A run that finds nothing leaves the job list and stays in the routine's
   history as *Found nothing*; one you wrote on, or that asked you something,
   stays. One run at a time: while one is going or waits for you, the next is
-  skipped. What was missed while your computer slept or Podium was closed is one
+  skipped. The agent of a finished run stops when the next one starts; write in
+  its thread and it goes on. What was missed while your computer slept or Podium was closed is one
   run, on a day and in the hours of the schedule. A run is also skipped, with the
   reason, when its project is not open or a chosen server is down (because its
   app is closed, say).
+- **What you did not agree to stays off.** A project needs your trust in Claude
+  Code first: start an agent there once and say yes. The same goes for each MCP
+  server in its `.mcp.json`; until then the list shows it as *Not approved in
+  Claude Code yet*.
 - **The list** shows each routine's next and last run, with **Run now** and a
   switch for its schedule. A routine keeps its last 20 runs.
 
@@ -463,6 +469,8 @@ What it does not do:
 - A tool that runs queries can change data. The tool list says so.
 - With a tool that sends, it sends without asking you.
 - With file changes it can edit what you run later, such as a script or a test.
+  It cannot edit `CLAUDE.md`, `AGENTS.md`, `.mcp.json` or `podium.yml`, only the
+  files those refer to.
 - Every run costs tokens again, also one that finds nothing.
 - Your own Claude Code settings, hooks and skills stay in force. Your allow rules
   do not give it more tools, but settings an administrator manages can switch the

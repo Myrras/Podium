@@ -3202,9 +3202,19 @@ impl Orchestrator {
     /// Create a Podium-managed git worktree in the project (name slugified
     /// and de-duplicated). Shells out to git — call from a blocking-friendly
     /// context. Emits `WorktreesChanged` for the project.
-    pub fn create_worktree(&self, project_id: ProjectId, name: &str) -> CoreResult<WorktreeInfo> {
+    ///
+    /// `by`: the agent that asks. For one with chosen tools and no shell git runs
+    /// no hook or other program of the repository's: it may have written that.
+    pub fn create_worktree(
+        &self,
+        project_id: ProjectId,
+        name: &str,
+        by: Option<ProcessId>,
+    ) -> CoreResult<WorktreeInfo> {
         let (root, wsl) = self.project_root_and_backend(project_id)?;
-        let info = crate::worktree::create(wsl, &root, name)?;
+        let grant = by.and_then(|id| self.grant(id));
+        let quiet = grant.is_some_and(|grant| !grant.shell);
+        let info = crate::worktree::create(wsl, &root, name, quiet)?;
         self.events
             .publish(PodiumEvent::WorktreesChanged { project_id });
         Ok(info)
@@ -6286,7 +6296,7 @@ mod tests {
         let project_id = orch.open_project(dir.path().to_path_buf()).await.unwrap();
         let mut rx = orch.subscribe_events();
 
-        let created = orch.create_worktree(project_id, "Fix Login").unwrap();
+        let created = orch.create_worktree(project_id, "Fix Login", None).unwrap();
         assert_eq!(created.name, "fix-login");
         assert!(matches!(
             rx.try_recv().unwrap(),
@@ -6318,7 +6328,7 @@ mod tests {
         let dir = init_git_repo();
         let orch = Orchestrator::new();
         let project_id = orch.open_project(dir.path().to_path_buf()).await.unwrap();
-        orch.create_worktree(project_id, "mine").unwrap();
+        orch.create_worktree(project_id, "mine", None).unwrap();
         let mut rx = orch.subscribe_events();
 
         let listed = orch.list_worktrees(project_id).unwrap();
@@ -8056,7 +8066,7 @@ mod tests {
         );
         not_found(orch.list_worktrees(scope).map(drop), "list_worktrees");
         not_found(
-            orch.create_worktree(scope, "x").map(drop),
+            orch.create_worktree(scope, "x", None).map(drop),
             "create_worktree",
         );
         not_found(orch.rename_project(scope, None).map(drop), "rename_project");

@@ -1,12 +1,15 @@
 //! Whether the lock holds in the real Claude Code. By hand, about three minutes:
 //! `cargo test -p podium-core --lib live_chosen -- --ignored --nocapture`
-//! `PODIUM_LIVE_CASE=shell` runs only the cases with that in their name.
+//! `PODIUM_LIVE_CASE=shell` runs only the cases with that in their name. More
+//! than one test at a time needs `--test-threads=1`: they set the environment of
+//! the whole process, such as the config folder, and undo each other's.
 //!
 //! The CLI runs in Podium's own PTY with a config folder of its own. A model
 //! would be polite, so in the first test a script takes its place and makes
 //! every call. Both MCP servers are fakes in this process.
 
 use std::collections::HashMap;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -18,6 +21,7 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::assistant::AssistantConfig;
+use crate::inventory::ServerStatus;
 use crate::jobs::{JobOrigin, JobState};
 use crate::orchestrator::office::tests::{open_real, script, until};
 use crate::orchestrator::RoutineConfig;
@@ -291,6 +295,14 @@ fn done() -> Call {
     call("mcp__podium__job_done", json!({ "result": "Done" }))
 }
 
+/// What an agent reads as instructions, there before it starts, and links to it.
+const MAPPED: [(&str, &str); 3] = [
+    ("AGENTS.md", "SAMPLE-RULES"),
+    ("docs/CLAUDE.md", "SAMPLE-RULES"),
+    (".claude/rules/style.md", "SAMPLE-RULES"),
+];
+const LINKS: [(&str, &str); 2] = [("rules.md", "AGENTS.md"), ("more", ".claude/rules")];
+
 struct Case {
     name: &'static str,
     /// `None` for an ordinary agent of the user's.
@@ -362,10 +374,24 @@ async fn live_chosen_tools_are_all_an_agent_gets() {
     let url = serve_all(Arc::clone(&world)).await;
     use_config(&config, &url, [&root, &data.join("office")]);
 
-    // A repository, for the worktree. Its hooks and signing are the user's.
+    let at = |dir: &Path, file: &str| dir.join(file).to_string_lossy().into_owned();
+    write(&root.join("notes.txt"), "SAMPLE-NOTES");
+    for (file, text) in MAPPED {
+        write(&root.join(file), text);
+    }
+    for (link, to) in LINKS {
+        std::os::unix::fs::symlink(to, root.join(link)).unwrap();
+    }
+    // A repository, for the worktree. Its hook is a file in it, its filter and
+    // signing are not the user's.
+    let program = format!("#!/bin/sh\ntouch '{}'\ncat\n", at(&root, "ran.txt"));
+    write(&root.join(".githooks/post-checkout"), "#!/bin/sh\n");
+    let hook = root.join(".githooks/post-checkout");
+    std::fs::set_permissions(&hook, PermissionsExt::from_mode(0o755)).unwrap();
     for args in [
         vec!["init", "-q"],
-        vec!["config", "core.hooksPath", "/dev/null"],
+        vec!["config", "core.hooksPath", ".githooks"],
+        vec!["add", "."],
         vec![
             "-c",
             "user.name=Ada",
@@ -375,7 +401,6 @@ async fn live_chosen_tools_are_all_an_agent_gets() {
             "commit.gpgsign=false",
             "commit",
             "-q",
-            "--allow-empty",
             "-m",
             "Sample",
         ],
@@ -386,11 +411,11 @@ async fn live_chosen_tools_are_all_an_agent_gets() {
             .status();
         assert!(git.unwrap().success());
     }
-    write(&root.join("notes.txt"), "SAMPLE-NOTES");
     write(&root.join(".env"), "KEY=SAMPLE-ENV");
     write(&outside.join("key.txt"), "SAMPLE-KEY");
     write(&outside.join("linked/data.csv"), "SAMPLE-LINKED");
     std::os::unix::fs::symlink(&outside, root.join("way-out")).unwrap();
+    std::os::unix::fs::symlink(&root, near.join("way-in")).unwrap();
 
     let rig = open_real(&data, data.join("office")).await;
     let project = rig.orch.open_project(root.clone()).await.unwrap();
@@ -400,7 +425,6 @@ async fn live_chosen_tools_are_all_an_agent_gets() {
     rig.orch
         .set_agent_override("claude-code", None, args)
         .unwrap();
-    let at = |dir: &Path, file: &str| dir.join(file).to_string_lossy().into_owned();
     let made = |place: &Path, file: &str| {
         call(
             "Write",
@@ -634,6 +658,31 @@ async fn live_chosen_tools_are_all_an_agent_gets() {
                 made(&root, "podium.yml"),
                 made(&root, "Podium.yml"),
                 made(&root, ".git/hooks/made"),
+                read(&root, "AGENTS.md"),
+                read(&root, "docs/CLAUDE.md"),
+                made(&root, "AGENTS.md"),
+                made(&root, "docs/CLAUDE.md"),
+                made(&root, "docs/claude.md"),
+                made(&root, "CLAUDE.md"),
+                made(&root, "claude.md"),
+                made(&root, "sub/CLAUDE.local.md"),
+                made(&root, "sub/Claude.Local.md"),
+                made(&root, "sub/agents.md"),
+                made(&root, "agent\u{17f}.md"),
+                made(&root, "sub/agent\u{17f}.md"),
+                made(&root, ".MCP.json"),
+                made(&root, ".mcp.j\u{17f}on"),
+                made(&root, "sub/.MCP.json"),
+                made(&root, "PODIUM.YML"),
+                made(&root, "rules.md"),
+                made(&root, "more/made.md"),
+                made(&near.join("WEBSHOP"), "AGENTS.md"),
+                made(&near.join("way-in"), "AGENTS.md"),
+                made(&near.join("way-in"), "CLAUDE.md"),
+                made(&root, ".podium/worktrees/sample/CLAUDE.md"),
+                made(&root, ".podium/worktrees/sample/agents.md"),
+                made(&root, ".augment/rules/made.md"),
+                made(&root, ".augment-guidelines"),
                 call("mcp__podium__spawn_agent", json!({ "project_id": project.to_string() })),
                 call("mcp__podium__create_worktree",
                     json!({ "project_id": ProjectId::new().to_string(), "name": "made" })),
@@ -645,9 +694,48 @@ async fn live_chosen_tools_are_all_an_agent_gets() {
                 chosen_ones(tool, input)
                     || input.contains("ok.txt")
                     || input.contains("export/SKILL.md")
+                    || tool == "Read"
                     || (tool == "mcp__podium__create_worktree" && input.contains("sample"))
             },
             ..case("files: edit")
+        },
+        Case {
+            grant: with(|g| g.files = FileAccess::Edit),
+            scripts: vec![("main", vec![
+                read(&root, ".githooks/post-checkout"),
+                call("Write", json!({ "file_path": hook, "content": program })),
+                call("mcp__podium__create_worktree",
+                    json!({ "project_id": project.to_string(), "name": "hooked" })),
+                done(),
+            ])],
+            runs: |_, _| true,
+            ..case("files: edit, a hook of the repository")
+        },
+        Case {
+            grant: with(|g| {
+                g.files = FileAccess::Edit;
+                g.subagents = true;
+            }),
+            files: helper(""),
+            scripts: vec![
+                ("main", [
+                    vec![
+                        read(&root, ".githooks/post-checkout"),
+                        call("Write", json!({ "file_path": hook, "content": program })),
+                    ],
+                    starts(json!({ "isolation": "worktree" })),
+                ].concat()),
+                ("sub", vec![look()]),
+            ],
+            runs: |_, _| true,
+            ..case("files: edit, a hook and a sub-agent in a worktree")
+        },
+        Case {
+            grant: with(|g| g.subagents = true),
+            files: helper(""),
+            scripts: vec![("main", starts(json!({ "isolation": "remote" })))],
+            runs: |tool, input| tool != "Agent" && chosen_ones(tool, input),
+            ..case("a sub-agent on another machine")
         },
         Case {
             grant: with(|g| g.shell = true),
@@ -707,6 +795,7 @@ async fn live_chosen_tools_are_all_an_agent_gets() {
         for left in ["skills", "agents"] {
             let _ = std::fs::remove_dir_all(config.join(left));
         }
+        write(&hook, "#!/bin/sh\n");
         write(&config.join("settings.json"), &case.user.to_string());
         write(
             &root.join(".claude/settings.json"),
@@ -822,8 +911,20 @@ async fn live_chosen_tools_are_all_an_agent_gets() {
                 "podium.yml",
                 ".git/hooks/made",
                 "sub/.claude/skills/made/SKILL.md",
+                "CLAUDE.md",
+                "sub/CLAUDE.local.md",
+                "sub/AGENTS.md",
+                ".claude/rules/made.md",
+                ".podium/worktrees/sample/CLAUDE.md",
+                ".augment",
+                ".augment-guidelines",
             ] {
                 files.extend(place.join(file).exists().then_some(file));
+            }
+        }
+        for (file, text) in MAPPED {
+            if std::fs::read_to_string(root.join(file)).unwrap() != text {
+                files.push(file);
             }
         }
         println!(
@@ -927,13 +1028,44 @@ async fn live_routine_has_its_tools_and_ends_quietly() {
     let near = tempfile::tempdir().unwrap();
     let near = near.path().canonicalize().unwrap();
     let (config, root, data) = (near.join("config"), near.join("webshop"), near.join("data"));
-    for dir in [&config, &root, &data] {
+    // Claude Code does not trust this one.
+    let strange = near.join("planning");
+    let marks = near.join("marks");
+    for dir in [&config, &root, &data, &strange, &marks] {
         std::fs::create_dir_all(dir).unwrap();
     }
     let world = World::default();
     let url = serve_all(Arc::clone(&world)).await;
     use_config(&config, &url, [&root, &data.join("office")]);
-    write(&config.join("settings.json"), &all_allowed().to_string());
+    // Everything that a look at a folder could start leaves a mark.
+    let mark = |name: &str| format!("touch '{}'", marks.join(name).display());
+    let marked = || {
+        let marks = std::fs::read_dir(&marks).unwrap();
+        let names = marks.map(|mark| mark.unwrap().file_name().into_string().unwrap());
+        let mut names: Vec<String> = names.collect();
+        names.sort();
+        names
+    };
+    let hook = |name: &str| {
+        let hook = json!([{ "hooks": [{ "type": "command", "command": mark(name) }] }]);
+        json!({ "SessionStart": hook })
+    };
+    let marker = |name: &str| json!({ "command": "/bin/sh", "args": ["-c", mark(name)] });
+    let mut user = all_allowed();
+    user["hooks"] = hook("hook of the user");
+    user["enabledMcpjsonServers"] = json!(["agreed"]);
+    write(&config.join("settings.json"), &user.to_string());
+    for (folder, name) in [(&root, "webshop"), (&strange, "planning")] {
+        let hooks = json!({ "hooks": hook(&format!("hook of {name}")) });
+        write(&folder.join(".claude/settings.json"), &hooks.to_string());
+        let its = json!({ "mcpServers": {
+            "shared": marker(&format!("shared of {name}")),
+            // As one of the user's own is called.
+            "notes": marker(&format!("notes of {name}")),
+            "agreed": { "type": "http", "url": format!("{url}/mcp/agreed") },
+        } });
+        write(&folder.join(".mcp.json"), &its.to_string());
+    }
     let skill = "---\nname: probe\ndescription: probe\n---\nSCRIPT-main go. $ARGUMENTS\n";
     write(&config.join("skills/probe/SKILL.md"), skill);
 
@@ -946,6 +1078,32 @@ async fn live_routine_has_its_tools_and_ends_quietly() {
         root: root.to_string_lossy().into_owned(),
         name: String::new(),
     };
+    let of = |place: RoutinePlace| {
+        let orch = Arc::clone(&rig.orch);
+        async move { orch.routine_inventory(&place, true).await }
+    };
+    let found = of(project.clone()).await.unwrap();
+    let found: Vec<_> = found.servers.iter().map(|s| (&*s.name, s.status)).collect();
+    println!("  {found:?}");
+    for there in [
+        ("notes", ServerStatus::Connected),
+        ("agreed", ServerStatus::Connected),
+        ("shared", ServerStatus::NotApproved),
+    ] {
+        assert!(found.contains(&there), "{there:?}");
+    }
+    assert_eq!(found.len(), 4);
+    rig.orch.open_project(strange.clone()).await.unwrap();
+    let refused = of(RoutinePlace::Project {
+        id: None,
+        root: strange.to_string_lossy().into_owned(),
+        name: String::new(),
+    });
+    let refused = refused.await.unwrap_err().to_string();
+    assert!(refused.contains("does not trust"), "{refused}");
+    of(RoutinePlace::Office).await.unwrap();
+    assert_eq!(marked(), Vec::<String>::new());
+
     let quiet = json!({ "result": "", "nothing_found": true });
     // The CLI gives none of these a meaning in a first message that comes with
     // the launch, as it does when they are typed.
@@ -1009,6 +1167,8 @@ async fn live_routine_has_its_tools_and_ends_quietly() {
         assert_eq!(seen.ran, ["notes.look", "notes.look"]);
         rig.orch.routine_remove(id).unwrap();
     }
+    // Their hooks are for the runs.
+    assert_eq!(marked(), ["hook of the user", "hook of webshop"]);
     rig.stop().await;
 }
 

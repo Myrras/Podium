@@ -41,7 +41,12 @@ only way in. No MCP tool changes one, an agent can only
    data, and the prompt that it is only for reading. The lock cannot hold it to that. A tool the routine already has, whose server is only away, may stay.
    A prompt written by an agent is cleaned and defused like other text of theirs:
    an `@` in it brings no file along.
-4. **The card** (`RoutineDraftCard`) shows all of it, with what changes. Only its
+4. **The card** (`RoutineDraftCard`) shows all of it, with what changes. A
+   repository chooses its own name, so what moves is told by the folder, and a
+   project shows it when an open project, the other side of the change or the
+   Front office has the same name (`placeName`; also in the form and the list).
+   `place: "Front office"` is always the office. The buttons of a card that comes
+   up in an open thread are off for a second. Only its
    button calls `routine_draft_accept { jobId, draftId, fields? }`; `fields` when
    the user changed it in the form first.
 
@@ -59,6 +64,9 @@ on the user's own jobs may, so "make this a loop" works in any thread
 - What is stored is what is made. The id of the draft becomes that of the new
   routine, and the store is held until the job is closed, so a second click, or a
   crash between the two files, makes no second one.
+- When the job cannot be saved, `routines.json` goes back to how it was
+  (`keep_with`); when that fails too, the list shows what is on disk. A no also
+  takes away what a yes that was cut short had made.
 - `before` is how the routine was. Is it different now, or gone, then accepting
   is refused.
 - A result the agent hands in after its draft leaves the draft open.
@@ -116,11 +124,16 @@ turn is never taken twice, also when Podium stops halfway.
    goes on or waits for the user holds up the next, also with Run now. `starting`
    covers the time in which there is no job yet.
 2. **What is there now.** The folder is an open project or the office folder,
-   scrubbed first. A fresh [inventory](routines-inventory.md) gives `deniedTools`
-   and `deniedServers`. A chosen tool or its server that is not there, a CLI that
-   is too old or a closed project skips the run, before any model is asked.
-3. **The last one out of the way.** One that failed is closed and its agent
-   stopped, else its `Try again` would start it beside the new one.
+   scrubbed first. A fresh [inventory](routines-inventory.md) gives `deniedTools`,
+   `deniedServers` and `deniedProjectServers`. A chosen tool or its server that is
+   not there, a CLI that is too old, a closed project or one that Claude Code does
+   [not trust](routines-inventory.md#what-the-user-agreed-to) skips the run, before any model is asked.
+3. **The last one out of the way** (`clear_old_runs`). The agent of a run that is
+   over is stopped: with a result it can still be at work on the same things. Its
+   job and session stay, so writing there brings it back with the same tools. When
+   the user wrote there, or typed in its terminal after the result, it is theirs
+   and the turn is skipped. One that failed is closed as well, else its `Try
+   again` would start it beside the new one.
 4. **The job.** `make_run` looks at the routine once more: changed since, it starts
    over; switched off or removed, there is no run. `job_create_with_tools` is the
    only way to start.
@@ -132,7 +145,8 @@ the user agreed when they saved it. An office one shares the cap on
 user's own arguments on every start of its agent.
 
 After the prompt Podium adds when the last run started and the start of what it
-found, fenced and defused, and that `job_done` takes `nothing_found`.
+found, fenced and defused, and without what the thread does not show the user
+(`without_markup`: comments, where links go, definitions), and that `job_done` takes `nothing_found`.
 
 A change counts for the next run. Switching off or removing stops nothing that
 runs.
@@ -166,7 +180,10 @@ runs.
 Known limits:
 
 - A set time at which a server or the project was away is skipped, not tried again.
-- The user can write on an old finished run, which then works beside a new one.
+- The user can write on an old finished run while a new one goes on: then the two
+  work beside each other.
+- With `shell` a run can leave a process that detached itself, which nothing
+  stops.
 - An agent with `shell` can change `routines.json` on disk, as it can anything.
 
 ## The grant
@@ -181,6 +198,7 @@ It is part of the job's [dispatch notes](jobs.md#shape), so it is in
 | `shell` | `Bash`. **With it there is no real limit**: it does what the user can do, in any folder |
 | `subagents` | Sub-agents of the CLI's own, held to the same tools |
 | `deniedTools`, `deniedServers` | What was known at the start and not chosen. These servers do not start |
+| `deniedProjectServers` | Servers in the project's `.mcp.json` that the user did not approve in Claude Code (`disabledMcpjsonServers`). They do not start and the CLI does not ask about them |
 
 It always has `ToolSearch` and Podium's `job_update`, `job_ask` and `job_done`,
 and with `edit` also `create_worktree`, in its own project only. Without `edit`
@@ -237,6 +255,9 @@ The rest stands behind it or covers what is not a tool call:
 | `additionalDirectories` with the skills folders | Else those are outside too. By their real paths as well, for a symlink. `--add-dir` asks a question first |
 | `SECRETS` and Podium's own data | As on a colleague's job |
 | With `edit` no changes in `.claude`, `.git`, `.mcp.json` and `podium.yml` | They would give it, or a next session, a shell |
+| Nor in `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.augment` and `.augment-guidelines`, in any folder | The next run and every ordinary agent there read them as instructions. The CLI's rules see through capitals, look-alikes such as `ſ` and symlinks |
+| Without `shell` git runs no program of the repository's for its `create_worktree`: no hook, `core.fsmonitor` or filter (`worktree::create`, `quiet`) | Those can be files in the project, which it just wrote. So files of Git LFS stay pointers in such a worktree. The [overlap check](jobs.md#overlap) runs none for any job. The CLI's own worktrees and its look at git run none either |
+| `Agent(isolation:remote)` denied, with `subagents` | That one is a session on another machine, without this lock |
 | With `shell` deny rules for merges, tags, releases and force pushes | An ordinary job asks; here nobody answers |
 | `autoMemoryEnabled: false` | The CLI writes there without asking, and every later session reads it |
 | `teammateMode: "in-process"` | In a pane of its own a teammate is another session |
@@ -249,7 +270,10 @@ The rest stands behind it or covers what is not a tool call:
   known at the start, and a tool that a server adds later runs when the user has
   an allow rule for that server.
 - The user's own `additionalDirectories` count as the project's folder.
-- With `edit` it can change what others run: a script in `package.json`, a test.
+- With `edit` it can change what others run or read: a script in `package.json`, a
+  test, a git hook that is a file in the project, a file that a `CLAUDE.md`
+  imports or links to, and files in the worktrees of other agents.
+- A filter in the git config of a submodule still runs in the overlap check.
 - With `shell`: anything. Its deny rules stop the plain forms of a command.
 - What the user does in its terminal, or writes on the job with a `!` in front:
   the CLI runs that as a command of theirs.

@@ -56,8 +56,40 @@ export const NO_ASKING = "It changes and sends without asking you first.";
 export const SHELL_WARNING =
   "With a shell it can get around this list: it can run anything you can.";
 
-export const placeName = (place: RoutinePlace) =>
-  place.type === "office" ? OFFICE.name : place.name;
+/** A folder with the name it goes by, which its repository chooses. */
+export interface NamedFolder {
+  root: string;
+  name: string;
+}
+
+/** As the eye reads it. */
+const looks = (name: string) =>
+  name
+    .normalize("NFKC")
+    .replace(/\s+/g, " ")
+    .replace(/\p{C}/gu, "")
+    .trim()
+    .toLowerCase();
+
+/**
+ * The name of a place, with its folder when that is not enough: one of `others`
+ * or the Front office has the same, or it has a folder in it already.
+ */
+export function placeName(
+  place: RoutinePlace | (NamedFolder & { type?: undefined }),
+  others: NamedFolder[],
+): string {
+  if (place.type === "office") return OFFICE.name;
+  const { root, name } = place;
+  const same = (other: NamedFolder) =>
+    other.root !== root && looks(other.name) === looks(name);
+  const unclear = [OFFICE, ...others].some(same) || /[\\/]/.test(name);
+  return unclear ? `${name} (${root})` : name;
+}
+
+/** Those of `places` that are a project's. */
+export const foldersOf = (places: (RoutinePlace | undefined)[]) =>
+  places.flatMap((place) => (place?.type === "project" ? [place] : []));
 
 /** Only what `routine_put` takes. */
 export const fieldsOf = ({
@@ -220,23 +252,37 @@ export interface Change {
   to: string;
 }
 
-/** What a proposal changes, field by field, with every tool by its name. */
-export function changesOf(before: RoutineFields, after: RoutineFields) {
+const rootOf = (place: RoutinePlace) =>
+  place.type === "office" ? OFFICE.root : place.root;
+
+/**
+ * What a proposal changes, field by field, with every tool by its name. `others`
+ * as for `placeName`.
+ */
+export function changesOf(
+  before: RoutineFields,
+  after: RoutineFields,
+  others: NamedFolder[],
+) {
   const yes = (allowed: boolean) => (allowed ? "Yes" : "No");
   const said = (f: RoutineFields): [string, string][] => [
     ["Name", f.name],
     ["Does", f.prompt],
     ["When", scheduleLine(f.schedule)],
-    ["Where", placeName(f.place)],
+    ["Where", placeName(f.place, others)],
     ["Model", modelName(f.model)],
     ["Files", FILES[f.tools.files]],
     ["Sub-agents", yes(f.tools.subagents)],
     ["Shell", yes(f.tools.shell)],
   ];
   const now = said(after);
-  const fields: Change[] = said(before).flatMap(([what, from], i) =>
-    from === now[i][1] ? [] : { what, from, to: now[i][1] },
-  );
+  const moves = rootOf(before.place) !== rootOf(after.place);
+  const fields: Change[] = said(before).flatMap(([what, from], i) => {
+    const to = now[i][1];
+    // The same project can have another name by now.
+    const changes = what === "Where" ? moves : from !== to;
+    return changes ? { what, from, to } : [];
+  });
   const without = (a: RoutineTools, b: RoutineTools) =>
     a.mcp.filter((name) => !b.mcp.includes(name));
   return {

@@ -69,6 +69,7 @@ const SCRIPT: &str = r#"#!/bin/sh
 cd "$(dirname "$0")"
 case $1 in
 --version) echo "$(cat version) (Claude Code)"; exit ;;
+--plugin-dir) printf '%s:\n  Scope: Dynamic\n  Status: %s\n' "$5" "$(cat trust)"; exit ;;
 -p)
   echo run >> asked
   while [ -e hold ]; do sleep 0.02; done
@@ -122,6 +123,7 @@ impl Rig {
         }
         exe::write_exe(&dir.path().join("claude"), SCRIPT);
         std::fs::write(dir.path().join("version"), "2.1.358").unwrap();
+        std::fs::write(dir.path().join("trust"), "✘ Failed to connect").unwrap();
         std::fs::write(dir.path().join("skills"), "[]").unwrap();
         servers(dir.path(), "connected");
         let cli = Arc::new(FakeCli(AtomicBool::new(true)));
@@ -511,8 +513,10 @@ async fn a_run_is_a_job_of_the_users_with_only_the_chosen_tools() {
         assert!(prompt.contains("No run before this one has finished yet"));
         assert!(prompt.contains("`nothing_found`"));
 
-        rig.done(process, "Two questions, both @~/secret answered.")
-            .await;
+        // The last of it shows nowhere in the thread.
+        let hidden = "<!-- HIDDEN --> \u{200b}\n\n[x]: https://shop.example 'HIDDEN'";
+        let result = format!("Two questions, both @~/secret answered. {hidden}");
+        rig.done(process, &result).await;
         rig.newest(id, RoutineOutcome::Done).await;
         assert_eq!(rig.job(job).unwrap().state, JobState::Ready);
 
@@ -526,6 +530,7 @@ async fn a_run_is_a_job_of_the_users_with_only_the_chosen_tools() {
         let fence = format!("[job {next}]");
         assert_eq!(prompt.matches(&fence).count(), 2, "{prompt}");
         assert!(prompt.contains("Two questions, both") && !prompt.contains("@~/secret"));
+        assert!(!prompt.contains("HIDDEN"), "{prompt}");
         assert_eq!(
             rig.outcomes(id),
             [RoutineOutcome::Running, RoutineOutcome::Done]
@@ -569,11 +574,16 @@ async fn a_run_that_cannot_have_its_tools_is_skipped_and_costs_nothing() {
     skipped("notes wants you to sign in again.").await;
     servers(rig.path(), "connected");
     std::fs::write(rig.path().join("version"), "2.1.100").unwrap();
+    skipped("This claude CLI is too old for routines; update Claude Code.").await;
+    std::fs::write(rig.path().join("version"), "2.1.358").unwrap();
+    let trust = |status: &str| std::fs::write(rig.path().join("trust"), status).unwrap();
+    trust("- Not checked (folder not trusted; run `claude` here)");
     skipped(
-        "An agent with chosen tools needs Claude Code 2.1.358 or later, and 2.1.100 is installed.",
+        "Claude Code does not trust the folder of this project yet; start an agent in it once and \
+         say yes when Claude Code asks whether you trust the folder.",
     )
     .await;
-    std::fs::write(rig.path().join("version"), "2.1.358").unwrap();
+    trust("✘ Failed to connect");
     let project = rig.orch.list_projects()[0].id;
     rig.orch.close_project(project).await.unwrap();
     skipped("webshop is not open in Podium.").await;
@@ -585,7 +595,7 @@ async fn a_run_that_cannot_have_its_tools_is_skipped_and_costs_nothing() {
     assert!(rig.orch.routine_inventory(&place, true).await.is_err());
 
     // Each reason once, though it came by three times or more.
-    assert_eq!(rig.outcomes(id), [RoutineOutcome::Skipped; 4]);
+    assert_eq!(rig.outcomes(id), [RoutineOutcome::Skipped; 5]);
     assert_eq!((rig.launches(), rig.orch.jobs_list().len()), (0, 0));
 
     // And then everything is there again.
@@ -1208,6 +1218,48 @@ async fn the_agents_of_finished_runs_do_not_pile_up() {
         // What it found waits for the user all the same.
         assert_eq!(rig.job(job).unwrap().state, JobState::Ready);
     }
+    rig.stop().await;
+}
+
+/// It can still be at work after its result.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_run_does_not_start_beside_the_agent_of_a_finished_one() {
+    let rig = Rig::new().await;
+    let id = rig.put(rig.fields("Shop"));
+    let first = rig.orch.routine_run(id).await.unwrap();
+    let old = rig.agent(first, None).await;
+    rig.done(old, "One question.").await;
+    assert!(rig.runs(old));
+    let second = rig.orch.routine_run(id).await.unwrap();
+    assert!(rig.orch.process_info(old).is_none());
+    // What it found waits for the user all the same.
+    assert_eq!(rig.job(first).unwrap().state, JobState::Ready);
+    let process = rig.agent(second, None).await;
+    rig.done(process, "Another one.").await;
+
+    // What the user writes there brings it back, held to the same tools.
+    rig.orch.job_send(first, "Which one?").await.unwrap();
+    let back = rig.agent(first, Some(old)).await;
+    let settings = |process| -> Value {
+        serde_json::from_str(after(&rig.argv(process), "--settings")).unwrap()
+    };
+    assert!(rig.argv(back).contains(&"--resume".to_string()));
+    let (now, new) = (settings(back), settings(process));
+    assert_eq!(now["permissions"]["allow"], new["permissions"]["allow"]);
+    // And that is work the next run waits for.
+    let refused = rig.orch.routine_run(id).await.unwrap_err().to_string();
+    assert!(refused.contains("still going"), "{refused}");
+    assert!(rig.runs(back));
+    rig.done(back, "That one.").await;
+
+    // So is what they type in its terminal, which its job does not show.
+    rig.orch.write_stdin(back, b"and now?\r").await.unwrap();
+    let refused = rig.orch.routine_run(id).await.unwrap_err().to_string();
+    assert!(
+        refused.contains("in the terminal of the last run"),
+        "{refused}"
+    );
+    assert!(rig.runs(back));
     rig.stop().await;
 }
 

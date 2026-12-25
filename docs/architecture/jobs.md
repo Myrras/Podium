@@ -227,7 +227,8 @@ repository are told so once, and their jobs are linked. `watch_overlaps` looks
 every 2 s whether an agent's turn ended and then checks that repository, at most
 once per 30 s; an end in between is checked when the time is up. A repository with
 two or more jobs to compare, one of them at work, is checked every 60 s anyway:
-a job is often one long turn. Git runs on a blocking thread and only reads.
+a job is often one long turn. Git runs on a blocking thread, only reads and runs no
+hook, `core.fsmonitor` or filter: an agent may have written what those start.
 
 - **Which jobs**: `working` or `needsYou` with a running agent, and `ready`. A
   `ready` one still counts after its agent ended when it worked in a linked

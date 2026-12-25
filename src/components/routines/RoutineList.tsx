@@ -6,8 +6,10 @@ import { toIpcError } from "../../ipc/commands";
 import type { Routine, RoutineId } from "../../ipc/routines";
 import { formatRelativeTime } from "../../lib/dateFormat";
 import {
+  foldersOf,
   lastRun,
   nextLine,
+  type NamedFolder,
   placeName,
   scheduleLine,
   wantsLook,
@@ -15,6 +17,7 @@ import {
 import { showJob } from "../../lib/showJob";
 import { useDraftStore } from "../../state/draftStore";
 import { useJobStore } from "../../state/jobStore";
+import { useProjectStore } from "../../state/projectStore";
 import { routineDraftKey, useRoutineStore } from "../../state/routineStore";
 import settings from "../SettingsModal.module.css";
 import { OutcomePill } from "./RoutineRuns";
@@ -32,6 +35,8 @@ export function RoutineList({
   const load = useRoutineStore((s) => s.load);
   const show = useRoutineStore((s) => s.show);
   const typed = useDraftStore((s) => !!s[routineDraftKey("new")]);
+  const projects = useProjectStore((s) => s.projects);
+  const others = [...projects, ...foldersOf(routines.map((r) => r.place))];
   const gone =
     focus && focus !== "new" && !routines.some((r) => r.id === focus);
 
@@ -63,7 +68,7 @@ export function RoutineList({
         <ul className={styles.cards} aria-label="Routines">
           {routines.map((r) => (
             <li key={r.id}>
-              <Row routine={r} focus={r.id === focus} />
+              <Row routine={r} others={others} focus={r.id === focus} />
             </li>
           ))}
         </ul>
@@ -78,7 +83,15 @@ export function RoutineList({
   );
 }
 
-function Row({ routine, focus }: { routine: Routine; focus: boolean }) {
+function Row({
+  routine,
+  others,
+  focus,
+}: {
+  routine: Routine;
+  others: NamedFolder[];
+  focus: boolean;
+}) {
   const { id, name, on, paused, nextRun, schedule } = routine;
   const show = useRoutineStore((s) => s.show);
   const setOn = useRoutineStore((s) => s.setOn);
@@ -131,7 +144,7 @@ function Row({ routine, focus }: { routine: Routine; focus: boolean }) {
           </button>
         </h3>
         <p className={styles.meta}>
-          {[placeName(routine.place), scheduleLine(schedule), next]
+          {[placeName(routine.place, others), scheduleLine(schedule), next]
             .filter(Boolean)
             .join(" · ")}
         </p>

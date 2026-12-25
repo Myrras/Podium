@@ -80,6 +80,9 @@ to keep its cache warm.
 badge, `in_use` and the removal guard. An agent that creates its own worktree
 keeps the root as cwd, so it does not light those up.
 
+Made for an agent with [chosen tools](routines.md#the-lock) and no shell, no hook
+or filter of the repository runs; for anyone else they do.
+
 ### Removal
 
 Removal is refused while an active process runs in the worktree

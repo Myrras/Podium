@@ -289,7 +289,7 @@ export function RoutineForm({
           tools={tools}
           onChange={(next) => change({ tools: next })}
           from={from}
-          place={placeName(place)}
+          place={placeName(place, projects)}
         />
 
         <SaveBar
@@ -434,10 +434,14 @@ function Places({
       <option value={OFFICE.root}>{OFFICE.name}</option>
       {projects.map((p) => (
         <option key={p.root} value={p.root}>
-          {p.name}
+          {placeName(p, projects)}
         </option>
       ))}
-      {closed && <option value={place.root}>{place.name} (not open)</option>}
+      {closed && (
+        <option value={place.root}>
+          {placeName(place, projects)} (not open)
+        </option>
+      )}
     </select>
   );
 }

@@ -5,12 +5,16 @@
 //! asked over its control channel (`initialize`, `mcp_status`): no prompt, so
 //! no model call, and no tool is called.
 //!
+//! Headless the CLI asks nobody anything: it runs the hooks and the `.mcp.json`
+//! servers of any folder. So no hooks here, no project that the user did not
+//! trust and no server in it that they did not approve, in Claude Code itself.
+//!
 //! What it answers holds secrets (a server's `config` has headers and tokens,
 //! its `error` may have a URL with one, and there is the user's account). Only
 //! the typed fields below are taken from it, nothing here logs, and every error
 //! is Podium's own text.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -18,8 +22,8 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Split};
-use tokio::process::{ChildStdin, ChildStdout};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Split};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::OnceCell;
 use tokio::time::{sleep, timeout, timeout_at, Instant};
 
@@ -35,16 +39,23 @@ const POLL: Duration = Duration::from_millis(250);
 /// killed, as the routine check gives it.
 const WSL_GRACE: Duration = Duration::from_secs(5);
 const MAX_DESCRIPTION_CHARS: usize = 500;
+/// How long a server gets to start when the CLI is asked whether it is approved,
+/// in ms. For the CLI's own `MCP_TIMEOUT`, which is half a minute without it.
+const APPROVED_WITHIN: &str = "5000";
 
 const FAIL_START: &str = "the claude CLI could not be started";
 const FAIL_MISSING: &str = "the claude CLI was not found";
 const FAIL_ENDED: &str =
     "the claude CLI stopped without an answer; check that it is installed and \
                           up to date";
-const FAIL_OLD: &str = "this claude CLI cannot list its servers and tools; update Claude Code";
+const FAIL_OLD: &str = "this claude CLI is too old for routines; update Claude Code";
 const FAIL_SIGNED_OUT: &str = "the claude CLI is not signed in; run claude and use /login";
 const FAIL_TIMEOUT: &str = "the claude CLI took too long to answer";
 const FAIL_UNREADABLE: &str = "the claude CLI answered in a way Podium does not understand";
+const FAIL_NOT_TRUSTED: &str =
+    "Claude Code does not trust the folder of this project yet; start an agent in it once and say \
+     yes when Claude Code asks whether you trust the folder";
+const FAIL_MCP_JSON: &str = "the .mcp.json of this project cannot be read";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,6 +64,10 @@ pub struct Inventory {
     /// Without Podium's own: a job gets its tools by itself.
     pub servers: Vec<InventoryServer>,
     pub skills: Vec<InventorySkill>,
+    /// The servers in the project's `.mcp.json` that are not approved, or may
+    /// not be: nothing starts them.
+    #[serde(skip)]
+    pub unapproved: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -74,6 +89,9 @@ pub enum ServerStatus {
     Failed,
     NeedsAuth,
     Disabled,
+    /// In a project's `.mcp.json`, and the user did not say yes to it in Claude
+    /// Code. Not started.
+    NotApproved,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,10 +134,14 @@ impl Inventories {
     /// from before. One run per place at a time: who asks meanwhile gets the
     /// same answer. An error is Podium's own text.
     ///
-    /// The CLI runs the folder's hooks and project servers here without asking
-    /// whether the folder is trusted, so only ask for a place an agent of the
-    /// user's would start in (the office folder scrubbed first).
-    pub async fn of(&self, place: &Path, fresh: bool) -> Result<Inventory, &'static str> {
+    /// `ours`: the office folder, scrubbed first. It has the user's own servers
+    /// and skills only, as its agents do. Any other has to be trusted.
+    pub async fn of(
+        &self,
+        place: &Path,
+        ours: bool,
+        fresh: bool,
+    ) -> Result<Inventory, &'static str> {
         let kept = {
             let mut places = self.places.lock().expect("inventory lock");
             let kept = places.entry(place.to_path_buf()).or_default();
@@ -132,7 +154,7 @@ impl Inventories {
             kept.clone()
         };
         let ask = || async {
-            let inventory = run(&self.command, place, self.limit).await?;
+            let inventory = run(&self.command, place, ours, self.limit).await?;
             Ok::<_, &'static str>((Instant::now(), inventory))
         };
         Ok(kept.get_or_try_init(ask).await?.1.clone())
@@ -168,26 +190,37 @@ impl Drop for Tree {
 // shortcut: in WSL mode this runs in the distro, also for a Windows-drive
 // project whose agents run natively (`nativeDriveProjects`), like the routine
 // check; needs a `cli_command` per backend.
-async fn run(command: &str, place: &Path, limit: Duration) -> Result<Inventory, &'static str> {
+async fn run(
+    command: &str,
+    place: &Path,
+    ours: bool,
+    limit: Duration,
+) -> Result<Inventory, &'static str> {
     let command = crate::platform::quote_arg(command).map_err(|_| FAIL_START)?;
+    let its = match ours {
+        true => BTreeMap::new(),
+        false => {
+            trusted(&command, place, limit).await?;
+            project_servers(&command, place, limit).await?
+        }
+    };
+    let names: Vec<&String> = its.iter().filter_map(|(n, no)| no.map(|_| n)).collect();
+    // As the user's "no" to the question whether to use them. One of their own
+    // with the same name stays.
+    let settings = json!({ "disableAllHooks": true, "disabledMcpjsonServers": names });
+    let settings = crate::platform::quote_arg(&settings.to_string()).map_err(|_| FAIL_START)?;
+    let sources = ["", " --setting-sources user"][usize::from(ours)];
     let line = format!(
         "{command} -p --input-format stream-json --output-format stream-json --verbose \
-         --no-session-persistence"
+         --no-session-persistence{sources} --settings {settings}"
     );
-    let cli = crate::platform::cli_command(Some(place), &line).map_err(|_| FAIL_START)?;
-    #[cfg(unix)]
-    let cli = in_own_group(cli);
-    let mut command = crate::router::prepare(Some(place), cli);
-    let mut child = crate::platform::spawn_gated(|| command.spawn()).map_err(|_| FAIL_START)?;
-    // Declared after `child`, so dropped before it: the tree is found by its
-    // living parent on Windows.
-    let tree = child.id().map(Tree);
+    let (mut child, tree) = start(command_in(place, &line)?)?;
     let mut cli = Cli {
         stdin: child.stdin.take().expect("stdin piped"),
         out: BufReader::new(child.stdout.take().expect("stdout piped")).split(b'\n'),
         asked: 0,
     };
-    let mut answer = inventory(&mut cli, limit).await;
+    let mut answer = inventory(&mut cli, limit, its).await;
     drop(cli);
     if answer == Err(FAIL_ENDED) {
         let status = timeout(Duration::from_secs(1), child.wait()).await;
@@ -200,6 +233,162 @@ async fn run(command: &str, place: &Path, limit: Duration) -> Result<Inventory, 
     drop(tree);
     let _ = child.kill().await;
     answer
+}
+
+/// `line`, a CLI with its arguments, to run in `place`.
+fn command_in(place: &Path, line: &str) -> Result<Command, &'static str> {
+    let cli = crate::platform::cli_command(Some(place), line).map_err(|_| FAIL_START)?;
+    #[cfg(unix)]
+    let cli = in_own_group(cli);
+    Ok(crate::router::prepare(Some(place), cli))
+}
+
+/// Start it, with what ends all of it.
+fn start(mut command: Command) -> Result<(Child, Option<Tree>), &'static str> {
+    let child = crate::platform::spawn_gated(|| command.spawn()).map_err(|_| FAIL_START)?;
+    let tree = child.id().map(Tree);
+    Ok((child, tree))
+}
+
+/// What the CLI says to `line`; `None` when it took too long.
+async fn said(place: &Path, line: &str, limit: Duration) -> Result<Option<String>, &'static str> {
+    let mut command = command_in(place, line)?;
+    command.env("MCP_TIMEOUT", APPROVED_WITHIN);
+    // The tree goes first, while the child still holds its process group.
+    let (mut child, _tree) = start(command)?;
+    drop(child.stdin.take());
+    let mut out = Vec::new();
+    let mut stdout = child.stdout.take().expect("stdout piped");
+    let all = async {
+        let _ = stdout.read_to_end(&mut out).await;
+        child.wait().await
+    };
+    let Ok(ended) = timeout(limit, all).await else {
+        return Ok(None);
+    };
+    match ended.ok().and_then(|status| status.code()) {
+        Some(127) => Err(FAIL_MISSING),
+        _ => Ok(Some(String::from_utf8_lossy(&out).into_owned())),
+    }
+}
+
+/// The scope and the status that `claude mcp get` gives the server `name`. They
+/// come before anything a server's own config says.
+fn standing<'a>(said: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
+    let mut lines = said.lines().map(str::trim_end);
+    lines.find(|line| line.strip_suffix(':') == Some(name))?;
+    let scope = lines.next()?.strip_prefix("  Scope: ")?;
+    Some((scope, lines.next()?.strip_prefix("  Status: ")?))
+}
+
+/// A plugin with one server that cannot start. In a folder that the user does
+/// not trust the CLI does not even try, and says so: nothing else in it tells,
+/// and only the CLI knows which of its config folders counts here.
+struct Probe(PathBuf);
+
+impl Probe {
+    const SERVER: &str = "plugin:podium-trust:none";
+
+    fn new() -> std::io::Result<Self> {
+        let dir = std::env::temp_dir().join(format!("podium-trust-{}", uuid::Uuid::new_v4()));
+        // Not one that somebody else made.
+        std::fs::create_dir(&dir)?;
+        let probe = Self(dir);
+        std::fs::create_dir(probe.0.join(".claude-plugin"))?;
+        let plugin = json!({ "name": "podium-trust", "version": "1.0.0" });
+        std::fs::write(
+            probe.0.join(".claude-plugin/plugin.json"),
+            plugin.to_string(),
+        )?;
+        let servers = json!({ "mcpServers": { "none": { "command": "podium-no-such-program" } } });
+        std::fs::write(probe.0.join(".mcp.json"), servers.to_string())?;
+        Ok(probe)
+    }
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Whether the user trusts `place` in Claude Code, as it says itself.
+async fn trusted(command: &str, place: &Path, limit: Duration) -> Result<(), &'static str> {
+    let probe = Probe::new().map_err(|_| FAIL_START)?;
+    let dir = crate::platform::backend_path_in(crate::platform::wsl(), &probe.0);
+    let dir = dir.and_then(|dir| crate::platform::quote_arg(&dir));
+    let dir = dir.map_err(|_| FAIL_START)?;
+    let version = format!("{command} --version");
+    let server = Probe::SERVER;
+    let get = format!("{command} --plugin-dir {dir} mcp get {server}");
+    let (version, get) = tokio::join!(said(place, &version, limit), said(place, &get, limit));
+    let (version, get) = (version?.ok_or(FAIL_TIMEOUT)?, get?.ok_or(FAIL_TIMEOUT)?);
+    // An older one starts it in any folder.
+    crate::tool_grant::check_version(Some(&version)).map_err(|_| FAIL_OLD)?;
+    match standing(&get, server) {
+        Some((_, status)) if status.contains("Failed to connect") => Ok(()),
+        Some((_, status)) if status.contains("not trusted") => Err(FAIL_NOT_TRUSTED),
+        _ => Err(FAIL_UNREADABLE),
+    }
+}
+
+/// The names in every `.mcp.json` that counts for `place`: its own and those of
+/// the folders above.
+fn names_in(place: &Path) -> Result<BTreeSet<String>, &'static str> {
+    let place = dunce::canonicalize(place).map_err(|_| FAIL_MCP_JSON)?;
+    let mut names = BTreeSet::new();
+    for dir in place.ancestors() {
+        let raw = match std::fs::read_to_string(dir.join(".mcp.json")) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(FAIL_MCP_JSON),
+        };
+        let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+        let file: Value = serde_json::from_str(raw).map_err(|_| FAIL_MCP_JSON)?;
+        let servers = file["mcpServers"].as_object().into_iter().flatten();
+        names.extend(servers.map(|(name, _)| name.clone()));
+    }
+    Ok(names)
+}
+
+/// The servers of [`names_in`], each with why it must not start: `None` when the
+/// user approved it, as the CLI says itself.
+async fn project_servers(
+    command: &str,
+    place: &Path,
+    limit: Duration,
+) -> Result<BTreeMap<String, Option<ServerStatus>>, &'static str> {
+    let mut asking = tokio::task::JoinSet::new();
+    let mut servers = BTreeMap::new();
+    for name in names_in(place)? {
+        // The CLI prints another name then.
+        let quoted = crate::platform::quote_arg(&name);
+        let Some(quoted) = quoted.ok().filter(|_| !name.contains(char::is_control)) else {
+            servers.insert(name, Some(ServerStatus::NotApproved));
+            continue;
+        };
+        let line = format!("{command} mcp get -- {quoted}");
+        let place = place.to_path_buf();
+        asking.spawn(async move { (said(&place, &line, limit).await, name) });
+    }
+    while let Some(asked) = asking.join_next().await {
+        let (said, name) = asked.map_err(|_| FAIL_ENDED)?;
+        let why_not = match said?.as_deref().map(|said| standing(said, &name)) {
+            None => Some(ServerStatus::Pending),
+            // In another scope it is one of the user's own with this name.
+            Some(Some((scope, status))) if scope.starts_with("Project config") => {
+                let approved = ["Connected", "Failed to connect", "Needs authentication"];
+                match approved.iter().any(|said| status.contains(said)) {
+                    true => None,
+                    false if status.contains("Disabled") => Some(ServerStatus::Disabled),
+                    false => Some(ServerStatus::NotApproved),
+                }
+            }
+            Some(_) => Some(ServerStatus::NotApproved),
+        };
+        servers.insert(name, why_not);
+    }
+    Ok(servers)
 }
 
 /// `shell`, a login shell with its command, in a process group of its own: its
@@ -268,7 +457,7 @@ struct Hello {
     #[serde(default)]
     account: Account,
     #[serde(default)]
-    commands: Vec<Command>,
+    commands: Vec<SlashCommand>,
 }
 
 #[derive(Default, Deserialize)]
@@ -289,7 +478,7 @@ impl Account {
 }
 
 #[derive(Deserialize)]
-struct Command {
+struct SlashCommand {
     name: String,
     #[serde(default)]
     description: String,
@@ -310,6 +499,8 @@ struct Server {
     status: String,
     #[serde(default)]
     tools: Vec<Tool>,
+    #[serde(default)]
+    scope: String,
 }
 
 #[derive(Deserialize)]
@@ -326,7 +517,11 @@ struct Marks {
     destructive: bool,
 }
 
-async fn inventory(cli: &mut Cli, limit: Duration) -> Result<Inventory, &'static str> {
+async fn inventory(
+    cli: &mut Cli,
+    limit: Duration,
+    mut its: BTreeMap<String, Option<ServerStatus>>,
+) -> Result<Inventory, &'static str> {
     let deadline = Instant::now() + limit;
     let hello = timeout_at(deadline, cli.ask::<Hello>("initialize")).await;
     let hello = hello.map_err(|_| FAIL_TIMEOUT)??;
@@ -347,13 +542,34 @@ async fn inventory(cli: &mut Cli, limit: Duration) -> Result<Inventory, &'static
         }
     }
     let skills = hello.commands.into_iter();
+    // One that came into the project just now, or that Podium did not see there.
+    for server in servers.iter().filter(|server| server.scope == "project") {
+        let known = its.entry(server.name.clone());
+        known.or_insert(Some(ServerStatus::NotApproved));
+    }
+    let not_approved = |server: &Server| {
+        server.scope == "project" && its.get(&server.name).is_some_and(Option::is_some)
+    };
+    servers.retain(|server| !not_approved(server));
+    let mut servers: Vec<_> = servers.into_iter().map(server).collect();
+    let mut unapproved = Vec::new();
+    for (name, why_not) in its {
+        let Some(status) = why_not else { continue };
+        // Else the user has one of their own by this name.
+        if !servers.iter().any(|server| server.name == name) {
+            servers.push(InventoryServer {
+                name: name.clone(),
+                status,
+                tools: Vec::new(),
+            });
+        }
+        unapproved.push(name);
+    }
+    servers.retain(|server| server.name != crate::mcp::install::SERVER_NAME);
     Ok(Inventory {
         cli_version,
-        servers: servers
-            .into_iter()
-            .filter(|server| server.name != crate::mcp::install::SERVER_NAME)
-            .map(server)
-            .collect(),
+        servers,
+        unapproved,
         skills: skills
             .filter(|command| command.builtin != Some(true))
             .map(|command| InventorySkill {
@@ -527,7 +743,7 @@ mod tests {
         let dir = std::env::var_os("PODIUM_LIVE_DIR").map(PathBuf::from);
         let dir = dir.unwrap_or_else(|| env!("CARGO_MANIFEST_DIR").into());
         let started = std::time::Instant::now();
-        let found = Inventories::new("claude").of(&dir, false).await;
+        let found = Inventories::new("claude").of(&dir, false, false).await;
         let found = found.expect("an inventory");
         let took = started.elapsed().as_secs_f32();
         for server in &found.servers {
@@ -589,6 +805,20 @@ mod tests {
             format!(r#"{{"mcpServers":[{}]}}"#, list.join(","))
         }
 
+        /// What it says to the other questions, as 2.1.358 words it.
+        const OTHERS: &str = r#"
+case "$*" in
+--version) echo '9.9.9 (Claude Code)'; exit ;;
+*'mcp get '*)
+  cd "$(dirname "$0")"
+  for name; do :; done
+  echo 'hello from a shell profile'
+  cat "get-$name" 2>/dev/null && exit
+  printf '%s:\n  Scope: Dynamic config\n  Status: ✘ Failed to connect\n' "$name"
+  exit ;;
+esac
+"#;
+
         struct Fake {
             dir: tempfile::TempDir,
             inventories: Inventories,
@@ -599,7 +829,7 @@ mod tests {
             fn new(body: &str) -> Self {
                 let dir = tempfile::tempdir().unwrap();
                 let script = dir.path().join("fake-claude");
-                crate::test_exe::write_exe(&script, &format!("#!/bin/sh\n{body}\n"));
+                crate::test_exe::write_exe(&script, &format!("#!/bin/sh\n{OTHERS}{body}\n"));
                 let inventories = Inventories::new(script.to_string_lossy());
                 Self { dir, inventories }
             }
@@ -613,8 +843,9 @@ mod tests {
                 for (at, status) in status.iter().enumerate() {
                     std::fs::write(path(&format!("status{}", at + 1)), status).unwrap();
                 }
-                let body = r#"#!/bin/sh
+                let body = r#"
 cd "$(dirname "$0")"
+printf '%s\n' "$@" > args
 echo run >> runs
 echo 'hello from a shell profile'
 echo '{"type":"system","subtype":"hook_started"}'
@@ -627,12 +858,26 @@ while read -r line; do
   esac
   printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":%s}}\n' "$id" "$body"
 done"#;
-                crate::test_exe::write_exe(&path("fake-claude"), body);
+                let body = format!("#!/bin/sh\n{OTHERS}{body}");
+                crate::test_exe::write_exe(&path("fake-claude"), &body);
                 fake
             }
 
             async fn ask(&self) -> Result<Inventory, &'static str> {
-                self.inventories.of(self.dir.path(), false).await
+                self.inventories.of(self.dir.path(), false, false).await
+            }
+
+            /// What it says about the server `name`.
+            fn says(&self, name: &str, scope: &str, status: &str) {
+                let said = format!("{name}:\n  Scope: {scope}\n  Status: {status}\n");
+                std::fs::write(self.dir.path().join(format!("get-{name}")), said).unwrap();
+            }
+
+            /// The `--settings` of the last run that lists.
+            fn settings(&self) -> Value {
+                let args = std::fs::read_to_string(self.dir.path().join("args")).unwrap();
+                let settings = args.lines().skip_while(|arg| *arg != "--settings").nth(1);
+                serde_json::from_str(settings.unwrap()).unwrap()
             }
 
             fn runs(&self) -> usize {
@@ -729,6 +974,89 @@ done"#;
             }
         }
 
+        const NOT_TRUSTED: &str = "- Not checked (folder not trusted; run `claude` here)";
+        const PROJECT: &str = "Project config (shared via .mcp.json)";
+
+        #[tokio::test]
+        async fn a_folder_that_is_not_trusted_is_not_listed() {
+            let fake = Fake::answering(HELLO, &[servers(&[])]);
+            fake.says(Probe::SERVER, "Dynamic config", NOT_TRUSTED);
+            assert_eq!(fake.ask().await, Err(FAIL_NOT_TRUSTED));
+            fake.says(Probe::SERVER, "Dynamic config", "something new");
+            assert_eq!(fake.ask().await, Err(FAIL_UNREADABLE));
+            assert_eq!(fake.runs(), 0);
+            // The office is Podium's own, without anything of the folder.
+            let ours = fake.inventories.of(fake.dir.path(), true, false).await;
+            assert!(ours.is_ok());
+            let args = std::fs::read_to_string(fake.dir.path().join("args")).unwrap();
+            assert!(args.contains("--setting-sources\nuser\n"), "{args}");
+            assert_eq!(fake.settings()["disableAllHooks"], true);
+        }
+
+        #[tokio::test]
+        async fn a_server_the_user_did_not_approve_is_not_started() {
+            let of_project = |name: &str| {
+                let server = server(name, "connected");
+                server.replacen('{', r#"{"scope":"project","#, 1)
+            };
+            let fake = Fake::answering(
+                HELLO,
+                &[servers(&[
+                    of_project("shop"),
+                    server("mine", "connected"),
+                    // Came in just now.
+                    of_project("sneaky"),
+                ])],
+            );
+            let config = r#"{"mcpServers":{"shop":{},"mine":{},"off":{},"-x y":{},"a\nb":{}}}"#;
+            std::fs::write(fake.dir.path().join(".mcp.json"), config).unwrap();
+            fake.says("shop", PROJECT, "✘ Failed to connect");
+            fake.says(
+                "mine",
+                "User config (available in all your projects)",
+                "✔ Connected",
+            );
+            fake.says("off", PROJECT, "⊘ Disabled for this project");
+            fake.says("-x y", PROJECT, "⏸ Pending approval (run `claude` here)");
+            let found = fake.ask().await.unwrap();
+            let names: Vec<_> = found.servers.iter().map(|s| (&*s.name, s.status)).collect();
+            assert_eq!(
+                names,
+                [
+                    ("shop", ServerStatus::Connected),
+                    ("mine", ServerStatus::Connected),
+                    ("-x y", ServerStatus::NotApproved),
+                    ("a\nb", ServerStatus::NotApproved),
+                    ("off", ServerStatus::Disabled),
+                    ("sneaky", ServerStatus::NotApproved),
+                ]
+            );
+            assert!(found.servers[2..].iter().all(|s| s.tools.is_empty()));
+            assert_eq!(found.unapproved, ["-x y", "a\nb", "mine", "off", "sneaky"]);
+            let settings = fake.settings();
+            assert_eq!(settings["disableAllHooks"], true);
+            let denied = json!(["-x y", "a\nb", "mine", "off"]);
+            assert_eq!(settings["disabledMcpjsonServers"], denied);
+            let wire = serde_json::to_string(&found).unwrap();
+            assert!(wire.contains(r#""status":"notApproved""#), "{wire}");
+
+            std::fs::write(fake.dir.path().join(".mcp.json"), "{ // mine").unwrap();
+            let fresh = fake.inventories.of(fake.dir.path(), false, true).await;
+            assert_eq!(fresh, Err(FAIL_MCP_JSON));
+        }
+
+        #[test]
+        fn servers_of_the_folders_above_count_too() {
+            let dir = tempfile::tempdir().unwrap();
+            let inner = dir.path().join("a/b");
+            std::fs::create_dir_all(&inner).unwrap();
+            let config = |name: &str| format!("\u{feff}{{\"mcpServers\":{{\"{name}\":{{}}}}}}");
+            std::fs::write(inner.join(".mcp.json"), config("near")).unwrap();
+            std::fs::write(dir.path().join(".mcp.json"), config("far")).unwrap();
+            let names: Vec<_> = names_in(&inner).unwrap().into_iter().collect();
+            assert_eq!(names, ["far", "near"]);
+        }
+
         #[tokio::test]
         async fn an_answer_podium_cannot_read_is_not_quoted() {
             let log = Log::default();
@@ -811,6 +1139,10 @@ done"#;
             let garbage = "printf '\\377\\376 {\\nnot json s3cr3t\\n'; exit 1";
             assert_eq!(Fake::new(garbage).ask().await, Err(FAIL_ENDED));
             assert_eq!(Fake::new("exit 127").ask().await, Err(FAIL_MISSING));
+            let none = Inventories::new("/no/such/claude");
+            let here = tempfile::tempdir().unwrap();
+            let none = none.of(here.path(), false, false).await;
+            assert_eq!(none, Err(FAIL_MISSING));
             let signed_out = r#"{"claude_code_version":"9.9.9","account":{"tokenSource":"none","apiProvider":"firstParty"}}"#;
             let fake = Fake::answering(signed_out, &[servers(&[])]);
             assert_eq!(fake.ask().await, Err(FAIL_SIGNED_OUT));
@@ -830,7 +1162,8 @@ done"#;
             assert_eq!(one, two);
             fake.ask().await.unwrap();
             assert_eq!(fake.runs(), 1);
-            fake.inventories.of(fake.dir.path(), true).await.unwrap();
+            let fresh = fake.inventories.of(fake.dir.path(), false, true);
+            fresh.await.unwrap();
             assert_eq!(fake.runs(), 2);
         }
     }
