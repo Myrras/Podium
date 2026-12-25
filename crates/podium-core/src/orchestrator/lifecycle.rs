@@ -565,7 +565,7 @@ impl Watch {
                         let left = look.typed.is_some_and(|t| t.elapsed() < LEFT_BY_USER);
                         let left = !stopped && code == Some(0) && left;
                         if left {
-                            orch.jobs.user_stopped(process);
+                            orch.jobs.user_stopped(process, None);
                         }
                         // Nor does Podium pick up one that the user had stopped.
                         let on_request = stopped || left || notes.stopped;

@@ -197,7 +197,7 @@ impl Walk {
 
     fn user_stops(&mut self) {
         if let Some(process) = self.process.take() {
-            self.store.user_stopped(process);
+            self.store.user_stopped(process, None);
             self.store.agent_stopped(self.id);
         }
     }

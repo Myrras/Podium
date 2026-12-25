@@ -203,6 +203,8 @@ struct ManagedProcess {
     caller_key: Option<String>,
     /// For an agent on a colleague's job: started so that it can only read.
     only_reads: bool,
+    /// The job it was started for, which knows it only a moment later.
+    job: Option<JobId>,
 }
 
 /// An agent's CLI session: the commands a restart picks from
@@ -738,7 +740,7 @@ impl Orchestrator {
     /// it exits; one that already ended is only made sure of (a `done` one
     /// still in its grace is stopped now).
     pub async fn user_stop_process(&self, id: ProcessId) -> CoreResult<()> {
-        self.jobs.user_stopped(id);
+        self.user_stops(&self.inner.lock().expect(LOCK_POISONED), id);
         match self.stop_process(id).await {
             Err(CoreError::ProcessNotRunning) if self.is_subagent(id) => Ok(()),
             stopped => stopped,
@@ -773,9 +775,27 @@ impl Orchestrator {
     /// [`Self::user_stop_process`].
     pub async fn user_remove_process(&self, id: ProcessId) -> CoreResult<()> {
         if !self.is_subagent(id) {
-            self.jobs.user_stopped(id);
+            self.user_stops(&self.inner.lock().expect(LOCK_POISONED), id);
         }
         self.remove_process(id).await
+    }
+
+    /// Have the job of the agent in `id` know that the user stops it. Before it
+    /// leaves the list: the watch takes one that is not there off its job.
+    fn user_stops(&self, inner: &Inner, id: ProcessId) {
+        let Some(p) = inner.processes.get(&id) else {
+            return;
+        };
+        // Also while it was only just started and its job does not know it
+        // yet, but not when another took over from it since.
+        let running = p.is_active();
+        let newest = p.job.filter(|_| running).filter(|job| {
+            let job = self.jobs.get(*job).ok();
+            let known = job.and_then(|job| job.summary.agent?.process_id);
+            let known = known.and_then(|known| inner.processes.get(&known));
+            known.is_none_or(|known| known.seq < p.seq)
+        });
+        self.jobs.user_stopped(id, newest);
     }
 
     /// A sub-agent handed in its result: it is `done`, its slot goes to the
@@ -1396,7 +1416,6 @@ impl Orchestrator {
 
     /// The user closes a project, which stops and removes all of its processes.
     pub async fn close_project(&self, id: ProjectId) -> CoreResult<()> {
-        let mut agents = Vec::new();
         let removed: Vec<ProcessId> = {
             let mut inner = self.inner.lock().expect(LOCK_POISONED);
             if inner.projects.remove(&id).is_none() {
@@ -1410,8 +1429,9 @@ impl Orchestrator {
                 .map(|(pid, _)| *pid)
                 .collect();
             for pid in &ids {
+                self.user_stops(&inner, *pid);
                 if let Some(mut p) = inner.processes.remove(pid) {
-                    agents.push((*pid, p.job_agent(None)));
+                    self.jobs.agent_removed(*pid, &p.job_agent(None));
                     p.restart.cancel();
                     if let Some(pty) = &p.pty {
                         pty.stop();
@@ -1427,10 +1447,6 @@ impl Orchestrator {
                 .retain(|_, pid| !ids.contains(pid));
             ids
         };
-        for (pid, agent) in agents {
-            self.jobs.user_stopped(pid);
-            self.jobs.agent_removed(pid, &agent);
-        }
         for pid in removed {
             self.events.publish(PodiumEvent::ProcessRemoved {
                 project_id: id,
@@ -2636,6 +2652,7 @@ impl Orchestrator {
                 p.spawn_worktree_name = worktree_name.clone();
                 p.caller_key = Some(caller_key.clone());
                 p.only_reads = only_reads;
+                p.job = job;
             }
             // Admitted under the same lock as the insert, so two spawns
             // racing for the last slot cannot both take it.
@@ -2724,7 +2741,8 @@ impl Orchestrator {
             if inner.subagents.remove(&id).is_some() {
                 publish_subagents(inner, &self.events);
             }
-            take_process(inner, id).ok_or(CoreError::ProcessNotFound)?
+            self.take_agent(inner, id)
+                .ok_or(CoreError::ProcessNotFound)?
         };
         self.publish_removed(id, removed);
         Ok(())
@@ -2752,7 +2770,7 @@ impl Orchestrator {
                 .map(|(id, _)| *id)
                 .collect();
             due.into_iter()
-                .filter_map(|id| take_process(&mut inner, id).map(|r| (id, r)))
+                .filter_map(|id| self.take_agent(&mut inner, id).map(|r| (id, r)))
                 .collect()
         };
         removed
@@ -2764,10 +2782,17 @@ impl Orchestrator {
             .collect()
     }
 
+    /// [`take_process`], with what its job has to keep of it. Under one lock:
+    /// the watch would take it off the job as it was at its last look.
+    fn take_agent(&self, inner: &mut Inner, id: ProcessId) -> Option<Removed> {
+        let removed = take_process(inner, id)?;
+        self.jobs.agent_removed(id, &removed.agent);
+        Some(removed)
+    }
+
     /// The events of one removal: the process itself, then each project
     /// whose to-dos/scratchpads lost their link to it.
     fn publish_removed(&self, id: ProcessId, removed: Removed) {
-        self.jobs.agent_removed(id, &removed.agent);
         self.events.publish(PodiumEvent::ProcessRemoved {
             project_id: removed.project_id,
             process_id: id,
@@ -4622,6 +4647,7 @@ fn insert_process(
             session: None,
             caller_key: None,
             only_reads: false,
+            job: None,
         },
     );
 }
