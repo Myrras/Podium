@@ -302,6 +302,17 @@ impl Orchestrator {
         Ok(id)
     }
 
+    /// Have every schedule count from now, as if it was just switched on.
+    pub(super) fn restart_schedules(&self) -> CoreResult<()> {
+        let now = self.routines.now();
+        self.change_routines(|kept| {
+            for routine in kept {
+                routine.since = now;
+            }
+            Ok(())
+        })
+    }
+
     /// Take a routine away. A run that goes on finishes.
     pub fn routine_remove(&self, id: RoutineId) -> CoreResult<()> {
         self.change_routines(|kept| {
@@ -458,7 +469,7 @@ impl Orchestrator {
     /// CLI with all its servers, twice. None yet when `may_start` is not set: it
     /// stays due.
     fn start_due_routine(self: &Arc<Self>, now: DateTime<Utc>, may_start: bool) -> bool {
-        if self.inner.lock().expect(LOCK_POISONED).shutting_down {
+        if self.inner.lock().expect(LOCK_POISONED).shutting_down || !self.assistant_enabled() {
             return false;
         }
         let mut due: Vec<(DateTime<Utc>, RoutineId)> = Vec::new();
@@ -577,6 +588,10 @@ impl Orchestrator {
         let routine = find(&mut kept, id)?;
         if !by_hand && !routine.on {
             return Err(refused("this routine was switched off"));
+        }
+        // Since its turn came: getting ready takes seconds.
+        if !by_hand && !self.assistant_enabled() {
+            return Err(refused("the assistant was switched off"));
         }
         if routine.fields != *fields {
             return Ok(None);
@@ -767,7 +782,7 @@ impl Orchestrator {
         self.publish_kept(store);
     }
 
-    fn publish_routines(&self) {
+    pub(super) fn publish_routines(&self) {
         self.publish_kept(&self.routines.store.lock().expect(LOCK_POISONED));
     }
 
@@ -785,6 +800,7 @@ impl Orchestrator {
             .map(|open| (open.project.root.clone(), open.project))
             .collect();
         let now = self.routines.now();
+        let paused = !self.assistant_enabled();
         let mut listed: Vec<Routine> = kept
             .iter()
             .map(|routine| {
@@ -798,7 +814,8 @@ impl Orchestrator {
                     id: routine.id,
                     fields,
                     on: routine.on,
-                    next_run: routine.next_run(now, &Local),
+                    paused: routine.on && paused,
+                    next_run: routine.next_run(now, &Local).filter(|_| !paused),
                     runs: routine.runs.clone(),
                 }
             })

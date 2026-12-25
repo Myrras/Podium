@@ -100,6 +100,12 @@ The clock looks every 5 s and starts at most one routine per 15 s: each starts a
 CLI with all its servers, twice. For a minute after Podium opened or the machine
 woke up nothing starts, as projects and the network have to come back first.
 
+**With the assistant off** no run starts by its schedule, also not one that was
+getting ready. Run now works, a run that goes on finishes, and each routine keeps
+its own `on`; the UI gets `paused` in the place of `nextRun`. Switching the
+assistant on again sets every `since` to now, before the setting is stored: what
+was missed is not caught up, also when Podium was restarted meanwhile.
+
 `since` is saved before anything starts, and nothing starts when that fails. So a
 turn is never taken twice, also when Podium stops halfway.
 

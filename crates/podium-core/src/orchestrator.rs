@@ -570,13 +570,15 @@ impl Orchestrator {
     }
 
     /// Turn the assistant on or off; returns what was stored. Agents that
-    /// already work go on.
+    /// already work go on. While it is off no routine runs by its schedule.
     pub fn set_assistant_enabled(&self, enabled: bool) -> CoreResult<bool> {
-        Ok(self
-            .agent_settings
-            .set_assistant_enabled(enabled)?
-            .assistant
-            .enabled)
+        if enabled && !self.assistant_enabled() {
+            // First: once it is on, the clock may look at any moment.
+            self.restart_schedules()?;
+        }
+        let settings = self.agent_settings.set_assistant_enabled(enabled)?;
+        self.publish_routines();
+        Ok(settings.assistant.enabled)
     }
 
     /// Whether Podium sends desktop notifications (Settings → Assistant).

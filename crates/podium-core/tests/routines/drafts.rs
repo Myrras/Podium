@@ -397,6 +397,21 @@ async fn the_user_can_change_it_first_or_say_no() {
     let line = "Created the routine “Mine”. It runs when you press Run now.";
     assert_eq!(last.text, line);
 
+    // Its schedule waits for the assistant, and the line says so.
+    rig.orch
+        .job_send(job, "And one that repeats")
+        .await
+        .unwrap();
+    rig.orch.set_assistant_enabled(false).unwrap();
+    rig.draft(process, loop_for_shop()).await.unwrap();
+    let made = rig.accept(job, rig.drafted(job).id).unwrap().unwrap();
+    assert!(made.on && made.paused);
+    let last = rig.orch.job_get(job).unwrap().thread.pop().unwrap();
+    let line = "Created the routine “Shop questions”. It starts once the assistant is on.";
+    assert_eq!(last.text, line);
+    rig.orch.routine_remove(made.id).unwrap();
+    rig.orch.set_assistant_enabled(true).unwrap();
+
     rig.orch.job_send(job, "One more").await.unwrap();
     rig.draft(process, loop_for_shop()).await.unwrap();
     let draft = rig.drafted(job);

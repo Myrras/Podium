@@ -89,7 +89,9 @@ export interface Routine extends RoutineFields {
   id: RoutineId;
   /** The schedule runs; one that runs by hand has no use for it. */
   on: boolean;
-  /** Only when on and it has a schedule. */
+  /** It is on, but the assistant is off: only Run now starts it. */
+  paused?: boolean;
+  /** Only when on, not paused and it has a schedule. */
   nextRun?: string;
   /** Newest first, at most 20. */
   runs: RoutineRun[];

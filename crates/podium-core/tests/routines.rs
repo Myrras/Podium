@@ -1013,6 +1013,80 @@ async fn what_was_missed_while_podium_was_closed_is_one_run() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn with_the_assistant_off_only_the_user_starts_a_run() {
+    let mut rig = Rig::new().await;
+    let id = rig.put(rig.fields("Shop"));
+    let off = {
+        let fields = rig.fields("Off");
+        rig.orch.routine_put(None, fields, false).unwrap().id
+    };
+    let power = |rig: &Rig, on| rig.orch.set_assistant_enabled(on).unwrap();
+    // One whose turn came just before does not start any more.
+    std::fs::write(rig.path().join("hold"), "").unwrap();
+    rig.pass(5);
+    rig.is("nobody asks", || rig.asked() == 1).await;
+    let mut events = rig.orch.subscribe_events();
+    power(&rig, false);
+    let told = std::iter::from_fn(|| events.try_recv().ok());
+    let told = told.filter(|e| matches!(e, PodiumEvent::RoutinesChanged { .. }));
+    assert_eq!(told.count(), 1);
+    std::fs::remove_file(rig.path().join("hold")).unwrap();
+    let shown = |id| {
+        let routine = rig.routine(id);
+        (routine.on, routine.paused, routine.next_run)
+    };
+    assert_eq!(shown(id), (true, true, None));
+    assert_eq!(shown(off), (false, false, None));
+
+    // Looks of the clock go by, days of them.
+    for _ in 0..5 {
+        rig.pass(60 * 24);
+        sleep(Duration::from_millis(60)).await;
+    }
+    assert_eq!((rig.launches(), rig.outcomes(id)), (0, vec![]));
+    // By hand it goes, and finishes also when it is switched off meanwhile.
+    power(&rig, true);
+    let job = rig.orch.routine_run(id).await.unwrap();
+    let process = rig.agent(job, None).await;
+    power(&rig, false);
+    rig.done(process, "Done.").await;
+    rig.newest(id, RoutineOutcome::Done).await;
+    let job = rig.orch.routine_run(id).await.unwrap();
+    let process = rig.agent(job, None).await;
+    rig.done(process, "Done.").await;
+    rig.newest(id, RoutineOutcome::Done).await;
+    let runs = rig.outcomes(id).len();
+
+    // Nor after a restart; and on again nothing that was missed comes by.
+    for restart in [false, true] {
+        rig.pass(60 * 24 * 3);
+        if restart {
+            rig.quit().await;
+            rig.pass(60 * 24 * 3);
+            rig.start().await;
+            rig.open_project("webshop").await;
+        }
+        sleep(Duration::from_millis(80)).await;
+        power(&rig, true);
+        let now = *rig.now.lock().unwrap();
+        let next = rig.routine(id).next_run;
+        assert_eq!(next, Some(now + TimeDelta::minutes(5)), "{restart}");
+        sleep(Duration::from_millis(80)).await;
+        assert_eq!(rig.outcomes(id).len(), runs);
+        // Already on: nothing starts anew.
+        rig.pass(1);
+        power(&rig, true);
+        assert_eq!(rig.routine(id).next_run, next);
+        power(&rig, false);
+    }
+    assert_eq!(rig.outcomes(off), []);
+    power(&rig, true);
+    rig.pass(5);
+    rig.started(id).await;
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_change_counts_for_the_next_run_and_holds_back_one_that_is_starting() {
     let rig = Rig::new().await;
     let id = rig.put(rig.fields("Shop"));

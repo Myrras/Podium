@@ -562,7 +562,9 @@ impl Orchestrator {
         let made = kept.iter().find(|routine| routine.id == id);
         let name = made.map_or(open.before.map(|b| b.name), |r| Some(r.fields.name.clone()));
         let name = format!("the routine \u{201c}{}\u{201d}", name.unwrap_or_default());
-        let line = match open.action {
+        let waits = made.is_some_and(|routine| routine.on) && !self.assistant_enabled();
+        let mut line = match open.action {
+            DraftAction::Create if waits => format!("Created {name}."),
             DraftAction::Create if made.is_some_and(|routine| routine.on) => {
                 format!("Created {name}. It is on.")
             }
@@ -572,6 +574,9 @@ impl Orchestrator {
             DraftAction::On => format!("Switched on {name}."),
             DraftAction::Off => format!("Switched off {name}."),
         };
+        if waits {
+            line.push_str(" It starts once the assistant is on.");
+        }
         let about = made.map(|routine| JobRoutine {
             id,
             name: routine.fields.name.clone(),
@@ -698,6 +703,7 @@ fn short(routine: &Routine) -> Value {
         "schedule": fields.schedule,
         "on": routine.on,
         "nextRun": routine.next_run.map(at),
+        "pausedAsAssistantIsOff": routine.paused,
         "lastRuns": runs.collect::<Vec<_>>(),
     })
 }

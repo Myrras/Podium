@@ -217,6 +217,10 @@ pub struct Routine {
     pub fields: RoutineFields,
     /// Whether the schedule runs. Never for one that only runs by hand.
     pub on: bool,
+    /// It is on, but the assistant is off: only Run now starts it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
+    /// Of one that is on and not `paused`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_run: Option<DateTime<Utc>>,
     /// Newest first, at most [`MAX_RUNS`].
@@ -1035,6 +1039,7 @@ mod tests {
             id: serde_json::from_value(kept("id")).unwrap(),
             fields,
             on: true,
+            paused: false,
             next_run: serde_json::from_value(kept("nextRun")).unwrap(),
             runs: serde_json::from_value(kept("runs")).unwrap(),
         };

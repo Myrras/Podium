@@ -8,7 +8,7 @@ of `agents.json` (`AssistantSettings`, `assistant.rs`).
 
 | Setting | Meaning |
 | ------- | ------- |
-| `enabled` | default on. Off: the routine check does not run and no message goes to a job's agent by itself. A job the user types still runs, and agents at work go on |
+| `enabled` | default on. Off: the routine check does not run, no [routine](routines.md#when) runs by its schedule and no message goes to a job's agent by itself. A job the user types still runs, and agents at work go on |
 | `autonomy` | whether an agent starts on a job at once (`full`) or the job asks first (`propose-all`); one that only looks something up always starts. `confirm-destructive`, the default, does the same as `full`: an older Podium asked before the assistant stopped or removed something, and its files still say it. The UI shows the two choices |
 | `desktopNotifications` | default on: "Desktop notifications" ([Notifications](#notifications)). 3.6's `proactive` was another switch ("Let the assistant speak first") and is not read |
 | `pollIntervalMinutes`, `sweepScope` | the [External sweep](#external-sweep) |

@@ -155,7 +155,7 @@ desktop app); its `installCommand` is the config Podium adds.
 | `assistant_autonomy_set` | `{ mode }`                                 | `AutonomyMode`    |
 | `notices_take`          | –                                           | `string[]` (a file of Podium's own that was unreadable at this start; empty the next time) |
 | `assistant_enabled_get` | –                                           | `boolean`         |
-| `assistant_enabled_set` | `{ enabled }` (off: nothing comes in by itself; agents at work go on) | `boolean` |
+| `assistant_enabled_set` | `{ enabled }` (off: nothing comes in by itself and no [routine](routines.md#when) runs by its schedule; agents at work go on. Sends `routines:changed`) | `boolean` |
 | `assistant_notifications_get` | –                                       | `boolean`         |
 | `assistant_notifications_set` | `{ enabled }`                           | `boolean`         |
 | `assistant_polling_get` | –                                           | `AssistantPolling` |
@@ -193,7 +193,7 @@ See [Routines](routines.md).
 
 | Command                 | Args                                        | Returns           |
 | ----------------------- | ------------------------------------------- | ----------------- |
-| `routines_list`         | –                                           | `Routine[]`       |
+| `routines_list`         | –                                           | `Routine[]`: `paused` is `true`, and `nextRun` left out, for one that is on while the assistant is off |
 | `routine_put`           | `{ id?, fields: RoutineFields, on }` (without an id a new one) | `Routine` |
 | `routine_remove`        | `{ id }` (a run that goes on finishes)      | –                 |
 | `routine_run`           | `{ id }` (also one that is off; refused while a run goes on or waits for the user) | `JobId` |

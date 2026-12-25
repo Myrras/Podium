@@ -127,6 +127,20 @@ describe("the list", () => {
     expect(toggle()).toHaveAttribute("aria-checked", "false");
   });
 
+  it("says that a schedule waits for the assistant, and still runs it by hand", async () => {
+    const user = show([
+      routine({ paused: true }),
+      routine({ id: "r-2", name: "Overview", on: false }),
+    ]);
+    const [paused, off] = screen.getAllByRole("article");
+    expect(paused).toHaveTextContent("· Paused: the assistant is off");
+    expect(within(paused).getByRole("switch")).toBeChecked();
+    expect(off).toHaveTextContent("· Off");
+    expect(off).not.toHaveTextContent("Paused");
+    await user.click(button("Run Sample questions now"));
+    expect(calls("routine_run")).toEqual([{ id: "r-1" }]);
+  });
+
   it("runs one now, but not while it runs or waits", async () => {
     const user = show([routine()]);
     const run = () => button("Run Sample questions now");
