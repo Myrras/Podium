@@ -4,7 +4,7 @@ import { CrosshairIcon } from "../icons";
 import type { JobSummary } from "../../ipc/jobs";
 import type { ProcessInfo } from "../../ipc/types";
 import { deskState, jobDeskState } from "../../lib/floor/rooms";
-import { askerOf, SEND_MARK, toSend } from "../../lib/jobs";
+import { askerOf, asksYou, SEND_MARK, toSend } from "../../lib/jobs";
 import { formatSince, pillState } from "../../lib/processStatus";
 import { useProcessActivity } from "../../lib/useAgentActivity";
 import { followCamera } from "../../lib/floor/follow";
@@ -214,7 +214,7 @@ export function Desk({
             </span>
           )}
           {/* A question of its job brings its own mark: `children`. */}
-          {state === "needs" && job?.question?.to !== "you" && (
+          {state === "needs" && !asksYou(job) && (
             <span className={`${styles.mark} ${styles.ask}`} aria-hidden="true">
               {message ? SEND_MARK : "?"}
             </span>

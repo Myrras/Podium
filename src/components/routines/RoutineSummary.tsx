@@ -6,6 +6,7 @@
 import type { InventoryTool, RoutineFields } from "../../ipc/routines";
 import {
   FILES,
+  modelName,
   NO_ASKING,
   placeName,
   runsQuery,
@@ -38,6 +39,8 @@ export function RoutineSummary({ fields, tools }: Props) {
       <dd>{scheduleLine(fields.schedule)}</dd>
       <dt>Where</dt>
       <dd>{placeName(fields.place)}</dd>
+      <dt>Model</dt>
+      <dd>{modelName(fields.model)}</dd>
       {reads.length > 0 && (
         <>
           <dt>Only reads</dt>
@@ -92,7 +95,13 @@ export function RoutineSummary({ fields, tools }: Props) {
   );
 }
 
-function Names({ names, data = [] }: { names: string[]; data?: string[] }) {
+export function Names({
+  names,
+  data = [],
+}: {
+  names: string[];
+  data?: string[];
+}) {
   return (
     <ul className={styles.names}>
       {names.map((name) => {

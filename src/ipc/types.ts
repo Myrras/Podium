@@ -235,7 +235,7 @@ export interface ProcessInfo {
 }
 
 /** What a helper may do (`podium_core::SubagentKind`). */
-export type SubagentKind = "lookup" | "full";
+export type SubagentKind = "lookup" | "full" | "routine";
 
 /** Where a helper is in its life (`podium_core::SubagentPhase`). */
 export type SubagentPhase =

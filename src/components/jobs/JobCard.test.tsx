@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 import { JobCard } from "./JobCard";
+import { proposal } from "../routines/testRoutines";
 import { asking, atPrompt, colleague, job } from "./testJobs";
 
 describe("JobCard", () => {
@@ -52,6 +53,19 @@ describe("JobCard", () => {
     expect(onOpen).toHaveBeenCalledWith("job-1");
     await user.click(screen.getByRole("button", { name: /Change the test/ }));
     expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it("leads to the thread for a proposed routine, where all of it is", async () => {
+    const onOpen = vi.fn();
+    const over = { state: "needsYou", routineDraft: proposal() } as const;
+    render(<JobCard job={job(over)} onOpen={onOpen} />);
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Fix the sample export asks: Create the routine “Sample questions”?",
+    );
+    expect(screen.queryByRole("button", { name: "Create" })).toBeNull();
+    const read = screen.getByRole("button", { name: "Read and decide" });
+    await userEvent.setup().click(read);
+    expect(onOpen).toHaveBeenCalledWith("job-1");
   });
 
   it("announces a question that arrives", () => {

@@ -20,7 +20,7 @@ import { useProjectStore } from "../../state/projectStore";
 import { useRoutineStore } from "../../state/routineStore";
 import { job } from "../jobs/testJobs";
 import { RoutinesModal } from "./RoutinesModal";
-import { inventory, NONE, routine } from "./testRoutines";
+import { inventory, NONE, proposal, routine } from "./testRoutines";
 
 const initial = useRoutineStore.getState();
 const at = "2024-04-03T12:00:00Z";
@@ -410,5 +410,46 @@ describe("the form", () => {
     expect(screen.getByText(/no longer there/)).toBeInTheDocument();
     await user.click(button("← Back"));
     expect(button("New routine")).toHaveFocus();
+  });
+});
+
+describe("what an agent proposes", () => {
+  const seed = (draft?: ReturnType<typeof proposal>) =>
+    useJobStore.setState({
+      jobs: { "job-1": job({ state: "needsYou", routineDraft: draft }) },
+    });
+
+  it("opens filled in, and saving it agrees with those fields", async () => {
+    seed(proposal());
+    const user = show([], { job: "job-1" });
+    expect(field("Name")).toHaveValue("Sample questions");
+    expect(screen.getByText(/Nothing happens until/)).toBeInTheDocument();
+    await screen.findByRole("region", { name: "data" });
+    await user.clear(field("Name"));
+    await user.click(button("Create"));
+    expect(screen.getByText("Give it a name.")).toBeInTheDocument();
+    await user.type(field("Name"), "Mine");
+    refuse.routine_draft_accept = "This proposal is no longer open";
+    await user.click(button("Create"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("no longer");
+    expect(field("Name")).toHaveValue("Mine");
+    refuse = {};
+    await user.click(button("Create"));
+    await waitFor(() => expect(useRoutineStore.getState().open).toBe(false));
+    expect(calls("routine_draft_accept")[1]).toEqual({
+      jobId: "job-1",
+      draftId: "d-1",
+      fields: { ...proposal().fields, name: "Mine" },
+    });
+    expect(calls("routine_put")).toEqual([]);
+  });
+
+  it("goes back to the job, and says when it is no longer open", async () => {
+    seed(proposal());
+    const user = show([], { job: "job-1" });
+    act(() => seed(undefined));
+    expect(screen.getByText(/proposal is no longer open/)).toBeInTheDocument();
+    await user.click(button("← Back"));
+    expect(useRoutineStore.getState().open).toBe(false);
   });
 });

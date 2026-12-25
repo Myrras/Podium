@@ -4,7 +4,9 @@ import type {
   Inventory,
   InventoryTool,
   Routine,
+  RoutineDraft,
   RoutineFields,
+  RoutineModel,
   RoutinePlace,
   RoutineRun,
   RoutineSchedule,
@@ -23,6 +25,16 @@ export const WEEKDAYS: [Weekday, string][] = [
   ["sat", "Sat"],
   ["sun", "Sun"],
 ];
+
+export const MODELS: [RoutineModel, string][] = [
+  ["haiku", "Haiku"],
+  ["sonnet", "Sonnet"],
+  ["opus", "Opus"],
+  ["fable", "Fable"],
+];
+
+export const modelName = (model: RoutineModel) =>
+  MODELS.find(([value]) => value === model)?.[1] ?? model;
 
 export const OUTCOMES: Record<RoutineRun["outcome"], string> = {
   done: "Done",
@@ -184,4 +196,52 @@ export function mayLine(tools: RoutineTools, known?: InventoryTool[]): string {
   return parts.length > 0
     ? `It may ${parts.join("; ")}.`
     : "It may use no tools: it only thinks and answers.";
+}
+
+/** What the button under a proposal says, and the question it answers. */
+export const DECIDE: Record<RoutineDraft["action"], string> = {
+  create: "Create",
+  change: "Save",
+  remove: "Remove",
+  on: "Switch on",
+  off: "Switch off",
+};
+
+export function draftAsks({ action, fields, routine }: RoutineDraft): string {
+  const name = `“${routine?.name ?? fields?.name}”`;
+  if (action === "create") return `Create the routine ${name}?`;
+  if (action === "change") return `Change the routine ${name}?`;
+  return `${DECIDE[action]} the routine ${name}?`;
+}
+
+export interface Change {
+  what: string;
+  from: string;
+  to: string;
+}
+
+/** What a proposal changes, field by field, with every tool by its name. */
+export function changesOf(before: RoutineFields, after: RoutineFields) {
+  const yes = (allowed: boolean) => (allowed ? "Yes" : "No");
+  const said = (f: RoutineFields): [string, string][] => [
+    ["Name", f.name],
+    ["Does", f.prompt],
+    ["When", scheduleLine(f.schedule)],
+    ["Where", placeName(f.place)],
+    ["Model", modelName(f.model)],
+    ["Files", FILES[f.tools.files]],
+    ["Sub-agents", yes(f.tools.subagents)],
+    ["Shell", yes(f.tools.shell)],
+  ];
+  const now = said(after);
+  const fields: Change[] = said(before).flatMap(([what, from], i) =>
+    from === now[i][1] ? [] : { what, from, to: now[i][1] },
+  );
+  const without = (a: RoutineTools, b: RoutineTools) =>
+    a.mcp.filter((name) => !b.mcp.includes(name));
+  return {
+    fields,
+    added: without(after.tools, before.tools),
+    gone: without(before.tools, after.tools),
+  };
 }

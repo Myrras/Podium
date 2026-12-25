@@ -3,7 +3,7 @@
 import type { JobSummary } from "../../ipc/jobs";
 import { formatRelativeTime } from "../../lib/dateFormat";
 import type { DeskState } from "../../lib/floor/types";
-import { askerOf, unsent } from "../../lib/jobs";
+import { askerOf, asksYou, unsent } from "../../lib/jobs";
 import { Bot } from "../floor/Bot";
 import { RoutineLink } from "../routines/RoutineLink";
 import { JobQuestion, QuestionAnnouncer } from "./JobQuestion";
@@ -63,11 +63,12 @@ export function JobCard({
         )}
         {job.statusLine && <p className={styles.status}>{job.statusLine}</p>}
       </div>
-      {job.question?.to === "you" && (
+      {asksYou(job) && (
         <div className={styles.ask}>
           <JobQuestion
             job={job}
             onOpenTerminal={() => onOpen(job.id, "terminal")}
+            onOpenThread={() => onOpen(job.id)}
           />
         </div>
       )}

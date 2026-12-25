@@ -22,7 +22,7 @@ import { useJobStore } from "../../state/jobStore";
 import { useProcessStore } from "../../state/processStore";
 import { CloseIcon, SendIcon } from "../icons";
 import { Markdown } from "../Markdown";
-import { RoutineLink } from "../routines/RoutineLink";
+import { MadeRoutine, RoutineLink } from "../routines/RoutineLink";
 import { RuleOffer } from "../RulesSection";
 import { TerminalPane } from "../TerminalPane";
 import { JobOutgoing } from "./JobOutgoing";
@@ -109,10 +109,17 @@ function Thread({
   const waits = job && unsent(job)?.id;
   const logRef = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
+  const draft = job?.routineDraft?.id;
   useLayoutEffect(() => {
     const log = logRef.current;
-    if (log && atBottom.current) log.scrollTop = log.scrollHeight;
-  }, [thread, job?.question?.id, waits, tab]);
+    if (!log) return;
+    // A proposal is read from its top; the buttons are under all of it.
+    const card = draft && log.querySelector("[data-draft]");
+    if (card)
+      log.scrollTop +=
+        card.getBoundingClientRect().top - log.getBoundingClientRect().top;
+    else if (atBottom.current) log.scrollTop = log.scrollHeight;
+  }, [thread, job?.question?.id, draft, waits, tab]);
 
   if (!job) {
     return (
@@ -336,6 +343,7 @@ function Entries({ job, items }: { job: JobSummary; items: Item[] }) {
           ) : (
             <Markdown>{e.text}</Markdown>
           )}
+          {e.routine && <MadeRoutine routine={e.routine} />}
         </div>
         <RuleOffer entry={e} project={job.project} />
       </Fragment>

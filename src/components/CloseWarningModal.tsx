@@ -119,8 +119,7 @@ export function CloseWarningModal({
               <span className={styles.itemText}>
                 <span className={styles.name}>{a.name}</span>
                 <span className={styles.meta}>
-                  On a job ·{" "}
-                  {a.kind === "lookup" ? "read-only helper" : "helper"}
+                  On a job · {a.kind === "full" ? "helper" : "read-only helper"}
                   {a.phase === "queued" && " · queued"}
                 </span>
               </span>

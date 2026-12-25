@@ -84,6 +84,10 @@ export function jobOfProcess(
   return id === undefined ? undefined : jobs[id];
 }
 
+/** The id of what the user has to decide here: a question or a proposal. */
+export const asksYou = (job?: JobSummary | null): string | undefined =>
+  job?.question?.to === "you" ? job.question.id : job?.routineDraft?.id;
+
 /** The question or answer for the colleague that waits for the user, if any. */
 export function unsent(job: JobSummary): Outgoing | undefined {
   return job.outgoing?.find(
@@ -95,7 +99,7 @@ export function unsent(job: JobSummary): Outgoing | undefined {
 
 /** That message in a few words; `null` when none waits, or a question does first. */
 export function toSend(job: JobSummary | null): string | null {
-  const out = job && job.question?.to !== "you" && unsent(job);
+  const out = job && !asksYou(job) && unsent(job);
   return out
     ? `${out.kind === "question" ? "a question" : "an answer"} to send`
     : null;

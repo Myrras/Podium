@@ -10,6 +10,7 @@ import type { JobId } from "../../ipc/jobs";
 import { DESK_W, WALL_H, deskSpot } from "../../lib/floor/geometry";
 import { deskKey } from "../../lib/floor/rooms";
 import type { DeskModel, RoomModel } from "../../lib/floor/types";
+import { asksYou } from "../../lib/jobs";
 import { MOTION } from "../../lib/motion";
 import { useLayoutStore } from "../../state/layoutStore";
 import { reorderIds } from "../../state/projectStore";
@@ -60,15 +61,15 @@ const askedAt = ({ job }: DeskModel) => Date.parse(job?.updatedAt ?? "");
 function useOpenQuestion(desks: DeskModel[]) {
   const [picked, pick] = useState<JobId | null>(null);
   const [shut, setShut] = useState<string[]>([]);
-  const asking = desks.filter((d) => d.job?.question?.to === "you");
+  const asking = desks.filter((d) => asksYou(d.job));
   const open = asking.some((d) => d.job?.id === picked)
     ? picked
     : (asking
-        .filter((d) => !shut.includes(d.job!.question!.id))
+        .filter((d) => !shut.includes(asksYou(d.job)!))
         .sort((a, b) => askedAt(a) - askedAt(b))[0]?.job?.id ?? null);
   if (open !== picked) pick(open);
   const close = () => {
-    setShut(asking.map((d) => d.job!.question!.id));
+    setShut(asking.map((d) => asksYou(d.job)!));
     pick(null);
   };
   return [open, pick, close] as const;
@@ -155,7 +156,7 @@ export const Room = memo(function Room({ room }: { room: RoomModel }) {
           const shared = {
             variant: room.variants[key],
             drag: drag(key),
-            children: job?.question?.to === "you" && (
+            children: job && asksYou(job) && (
               <JobBubble
                 job={job}
                 open={question === job.id}

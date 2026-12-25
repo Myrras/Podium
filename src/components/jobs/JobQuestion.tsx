@@ -3,7 +3,8 @@
  * one first, and a field for an own answer. `compact` is the bubble above a
  * desk: two lines of text and the buttons. The box around it is the host's.
  * One that stands in the agent's terminal only leads there, and in a bubble one
- * about a colleague's words leads to the thread.
+ * about a colleague's words leads to the thread. A proposed routine is decided
+ * in the thread, where all of it is.
  */
 
 import { useState } from "react";
@@ -14,8 +15,10 @@ import type {
   ThreadEntry,
 } from "../../ipc/jobs";
 import { askerOf, unsent, withoutQuote } from "../../lib/jobs";
+import { draftAsks } from "../../lib/routines";
 import { useDraft } from "../../state/draftStore";
 import { useJobStore } from "../../state/jobStore";
+import { RoutineDraftCard } from "../routines/RoutineDraftCard";
 import styles from "./JobQuestion.module.css";
 import { AskerWhereabouts } from "./Whereabouts";
 
@@ -28,32 +31,40 @@ export function JobQuestion({
 }: {
   job: JobSummary;
   onOpenTerminal: () => void;
-  /** For `compact`, which has no room for all of a colleague's words. */
+  /** Without it this is in the thread itself. */
   onOpenThread?: () => void;
   compact?: boolean;
   /** The thread's last entry, right above this. */
   above?: ThreadEntry;
 }) {
-  const question = job.question;
-  if (question?.to !== "you") return null;
-  const unread = compact && question.quotes;
-  if (question.terminal || unread)
-    return (
-      <div className={styles.question} data-compact={compact || undefined}>
-        <p className={styles.text} title={compact ? question.text : undefined}>
-          {question.text}
-        </p>
-        <div className={styles.options}>
-          <button
-            type="button"
-            className={`${styles.option} primary`}
-            onClick={unread ? onOpenThread : onOpenTerminal}
-          >
-            {unread ? "Read and answer" : "Open terminal"}
-          </button>
-        </div>
+  const { question, routineDraft: draft } = job;
+  const leads = (text: string, label: string, onClick?: () => void) => (
+    <div className={styles.question} data-compact={compact || undefined}>
+      <p className={styles.text} title={compact ? text : undefined}>
+        {text}
+      </p>
+      <div className={styles.options}>
+        <button
+          type="button"
+          className={`${styles.option} primary`}
+          onClick={onClick}
+        >
+          {label}
+        </button>
       </div>
+    </div>
+  );
+  if (draft)
+    return onOpenThread ? (
+      leads(draftAsks(draft), "Read and decide", onOpenThread)
+    ) : (
+      <RoutineDraftCard key={draft.id} job={job.id} draft={draft} />
     );
+  if (question?.to !== "you") return null;
+  if (question.terminal)
+    return leads(question.text, "Open terminal", onOpenTerminal);
+  if (compact && question.quotes)
+    return leads(question.text, "Read and answer", onOpenThread);
   // Keyed: a new question starts with live buttons.
   return (
     <Open
@@ -68,10 +79,13 @@ export function JobQuestion({
 
 /** Says a new question politely; must be mounted before the question arrives. */
 export function QuestionAnnouncer({ job }: { job: JobSummary }) {
+  const asks = job.routineDraft
+    ? draftAsks(job.routineDraft)
+    : job.question?.to === "you" && job.question.text;
   return (
     <span className="visually-hidden" role="status">
-      {job.question?.to === "you"
-        ? `${job.title} asks: ${job.question.text}`
+      {asks
+        ? `${job.title} asks: ${asks}`
         : unsent(job) &&
           `${job.title}: a message to ${askerOf(job)} waits for you`}
     </span>

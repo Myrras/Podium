@@ -117,6 +117,22 @@ export interface Inventory {
   skills: { name: string; description: string }[];
 }
 
+/** What an agent proposes; only `routineDraftAccept` does it. */
+export interface RoutineDraft {
+  id: string;
+  action: "create" | "change" | "remove" | "on" | "off";
+  /** Which one it is about; not for `create`. */
+  routine?: { id: RoutineId; name: string };
+  /** For `create` and `change`: the whole of it. */
+  fields?: RoutineFields;
+  /** How the routine was when this was made; not for `create`. */
+  before?: RoutineFields;
+  /** The marks of its MCP tools, as its place had them then. */
+  tools?: InventoryTool[];
+  /** Why, in the agent's own words. */
+  why?: string;
+}
+
 /** Every routine, by name. */
 export function routinesList(): Promise<Routine[]> {
   return invoke("routines_list");
@@ -147,6 +163,26 @@ export function routineInventory(
   fresh: boolean,
 ): Promise<Inventory> {
   return invoke("routine_inventory", { place, fresh });
+}
+
+/**
+ * Agree with the proposal on a job, as shown or as changed (`fields`); refused
+ * unless it is the job's open one. The routine; `null` once it is removed.
+ */
+export function routineDraftAccept(
+  jobId: JobId,
+  draftId: string,
+  fields?: RoutineFields,
+): Promise<Routine | null> {
+  return invoke("routine_draft_accept", { jobId, draftId, fields });
+}
+
+/** Say no to the proposal on a job. */
+export function routineDraftDismiss(
+  jobId: JobId,
+  draftId: string,
+): Promise<void> {
+  return invoke("routine_draft_dismiss", { jobId, draftId });
 }
 
 /** The routines changed: all of them. */

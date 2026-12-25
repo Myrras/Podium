@@ -9,6 +9,7 @@
 import { create } from "zustand";
 
 import { toIpcError } from "../ipc/commands";
+import type { JobId } from "../ipc/jobs";
 import {
   routinePut,
   routineRemove,
@@ -32,9 +33,12 @@ interface RoutineStoreState {
   loaded: boolean;
   /** Why the list could not be loaded. */
   problem: string | null;
-  /** The screen is open, on the list or on one routine's form. */
+  /**
+   * The screen is open: on the list, on one routine's form, or on that of what
+   * the agent on a job proposes.
+   */
   open: boolean;
-  at: "list" | "new" | { id: RoutineId };
+  at: "list" | "new" | { id: RoutineId } | { job: JobId };
   load: () => Promise<void>;
   /** Event applier for `routines:changed`. */
   applyRoutines: (routines: Routine[]) => void;

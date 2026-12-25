@@ -3,18 +3,28 @@
 import { useId, useRef, useState } from "react";
 
 import { toIpcError } from "../../ipc/commands";
-import type {
-  InventoryTool,
-  Routine,
-  RoutineFields,
-  RoutineModel,
-  RoutinePlace,
-  RoutineSchedule,
-  RoutineTools,
-  Weekday,
+import type { JobId } from "../../ipc/jobs";
+import {
+  routineDraftAccept,
+  type InventoryTool,
+  type Routine,
+  type RoutineDraft,
+  type RoutineFields,
+  type RoutineModel,
+  type RoutinePlace,
+  type RoutineSchedule,
+  type RoutineTools,
+  type Weekday,
 } from "../../ipc/routines";
 import { OFFICE } from "../../lib/floor/types";
-import { mayLine, placeName, toolsOf, WEEKDAYS } from "../../lib/routines";
+import {
+  DECIDE,
+  mayLine,
+  MODELS,
+  placeName,
+  toolsOf,
+  WEEKDAYS,
+} from "../../lib/routines";
 import { useDraft, useDraftStore } from "../../state/draftStore";
 import { useProjectStore } from "../../state/projectStore";
 import { routineDraftKey, useRoutineStore } from "../../state/routineStore";
@@ -60,14 +70,7 @@ const NEW: Draft = {
   model: "sonnet",
 };
 
-const MODELS: [RoutineModel, string][] = [
-  ["haiku", "Haiku"],
-  ["sonnet", "Sonnet"],
-  ["opus", "Opus"],
-  ["fable", "Fable"],
-];
-
-function draftOf({ schedule: s, ...routine }: Routine): Draft {
+function draftOf({ schedule: s, ...routine }: RoutineFields): Draft {
   const when: When = { ...NEW.when, type: s.type };
   if (s.type !== "hand") when.days = s.days;
   if (s.type === "at") when.times = s.times;
@@ -112,16 +115,22 @@ function problemsOf({ name, prompt, when }: Draft): Problems {
 
 export function RoutineForm({
   routine,
+  proposal,
   onBack,
 }: {
   /** The one to change; without it the form makes one. */
   routine?: Routine;
+  /** What an agent proposes, to change first: saving it agrees with it. */
+  proposal?: { job: JobId; draft: RoutineDraft; fields: RoutineFields };
   /** To the list, with what to say there and the routine it is about. */
   onBack: (said?: string, id?: string) => void;
 }) {
   const put = useRoutineStore((s) => s.put);
-  const key = routineDraftKey(routine?.id ?? "new");
-  const [draft, keep] = useDraft<Draft>(key, routine ? draftOf(routine) : NEW);
+  const key = proposal
+    ? `proposal:${proposal.draft.id}`
+    : routineDraftKey(routine?.id ?? "new");
+  const start = proposal?.fields ?? routine;
+  const [draft, keep] = useDraft<Draft>(key, start ? draftOf(start) : NEW);
   const typed = useDraftStore((s) => !!s[key]);
   const projects = useProjectStore((s) => s.projects);
   const [tried, setTried] = useState(false);
@@ -180,10 +189,12 @@ export function RoutineForm({
       (!routine || routine.schedule.type === "hand" || routine.on);
     setBusy(true);
     try {
-      const saved = await put(fields, on, routine?.id);
+      const saved = proposal
+        ? await routineDraftAccept(proposal.job, proposal.draft.id, fields)
+        : await put(fields, on, routine?.id);
       // What was typed meanwhile is kept.
       if (useDraftStore.getState()[key] === draft) keep(undefined);
-      onBack(`Saved ${saved.name}. ${mayLine(tools, known)}`, saved.id);
+      onBack(`Saved ${fields.name}. ${mayLine(tools, known)}`, saved?.id);
     } catch (e) {
       setError(toIpcError(e).message);
       setBusy(false);
@@ -196,7 +207,7 @@ export function RoutineForm({
         <button
           type="button"
           className={`${styles.back} ghost`}
-          autoFocus={!!routine}
+          autoFocus={!!start}
           onClick={() => onBack()}
         >
           ← Back
@@ -205,7 +216,7 @@ export function RoutineForm({
           <span className={styles.typed}>
             Not saved yet
             <button type="button" onClick={() => keep(undefined)}>
-              {routine ? "Undo changes" : "Start over"}
+              {start ? "Undo changes" : "Start over"}
             </button>
           </span>
         )}
@@ -214,7 +225,7 @@ export function RoutineForm({
       <form
         ref={formRef}
         className={styles.form}
-        aria-label={routine ? routine.name : "New routine"}
+        aria-label={start ? start.name : "New routine"}
         noValidate
         onSubmit={(e) => {
           e.preventDefault();
@@ -227,7 +238,7 @@ export function RoutineForm({
             <input
               value={name}
               maxLength={60}
-              autoFocus={!routine}
+              autoFocus={!start}
               aria-describedby={errorId("name")}
               aria-invalid={!!problems.name}
               onChange={(e) => change({ name: e.target.value })}
@@ -281,7 +292,13 @@ export function RoutineForm({
           place={placeName(place)}
         />
 
-        <SaveBar tools={tools} known={known} busy={busy} error={error}>
+        <SaveBar
+          tools={tools}
+          known={known}
+          busy={busy}
+          error={error}
+          label={proposal ? DECIDE[proposal.draft.action] : "Save"}
+        >
           {routine && <Remove routine={routine} onGone={onBack} />}
         </SaveBar>
       </form>
@@ -303,12 +320,14 @@ function SaveBar({
   known,
   busy,
   error,
+  label,
   children,
 }: {
   tools: RoutineTools;
   known?: InventoryTool[];
   busy: boolean;
   error: string;
+  label: string;
   children: React.ReactNode;
 }) {
   return (
@@ -322,7 +341,7 @@ function SaveBar({
       <div className={styles.actions}>
         {children}
         <button type="submit" className="primary" aria-disabled={busy}>
-          Save
+          {label}
         </button>
       </div>
     </div>

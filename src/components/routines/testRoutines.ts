@@ -1,6 +1,12 @@
 /** Fictitious routines for the tests beside these components. */
 
-import type { Inventory, Routine, RoutineTools } from "../../ipc/routines";
+import type {
+  Inventory,
+  Routine,
+  RoutineDraft,
+  RoutineTools,
+} from "../../ipc/routines";
+import { fieldsOf, toolsOf } from "../../lib/routines";
 
 export const NONE: RoutineTools = {
   mcp: [],
@@ -65,5 +71,22 @@ export const inventory = (over: Partial<Inventory> = {}): Inventory => ({
       ],
     },
   ],
+  ...over,
+});
+
+/** A proposal of an agent's, to make `routine()` unless told otherwise. */
+export const proposal = (over: Partial<RoutineDraft> = {}): RoutineDraft => ({
+  id: "d-1",
+  action: "create",
+  fields: fieldsOf(
+    routine({
+      tools: {
+        ...NONE,
+        mcp: ["mcp__data__get_rows", "mcp__claude_ai_Chat__send_message"],
+      },
+    }),
+  ),
+  tools: toolsOf(inventory()),
+  why: "Every 3 minutes,\nas <b>you</b> asked.",
   ...over,
 });
