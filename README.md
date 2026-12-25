@@ -122,7 +122,8 @@ Settings > General > Appearance > View.
   click it to open the job. When a new job gets its project, a paper flies to
   that room. The tray holds the finished jobs, with **Reopen**. Past six,
   **+N** opens the full list. The desk's power button turns the assistant on or
-  off. Esc inside a popover closes it.
+  off. **Routines** opens your [routines](#routines). Esc inside a popover
+  closes it.
   A desk shows a tick when its agent is ready to review (opening the agent
   clears it). While the assistant checks
   Slack and Teams, its bot reads through letters.
@@ -311,7 +312,8 @@ place.
   the top and press Enter; drop or paste files onto that line to send them
   along. An empty list offers a few example requests. Podium finds the project
   and starts an agent there by itself, and asks first when it is not sure or
-  when you set it to (*New jobs*, below). A job that belongs to no project gets
+  when you set it to (*New jobs*, below). A request about a
+  [routine](#routines) starts an agent that proposes it. A job that belongs to no project gets
   a *helper* instead, which works the same way; when four are busy its card says
   that it waits in line. The list has **For you** (questions, then results, the
   longest waiting first), **Underway** and **Done**.
@@ -369,18 +371,21 @@ place.
   says so. In a channel of Teams, or outside a thread in a Slack channel, you
   copy the text.
 - **New jobs** — Settings → Assistant → New jobs: **Start at once** (default) or
-  **Ask me first**. One of yours that only looks something up always starts.
+  **Ask me first**. One of yours that only looks something up or is about a
+  routine always starts, and so does a routine's run.
 - **What stays yours** — an agent on a job asks before it merges, makes a tag or
-  a release. No agent can force-push, delete a branch on the remote, push a tag or
+  a release (a [routine](#routines) with a shell is refused instead). No agent can force-push, delete a branch on the remote, push a tag or
   push to main or master in the usual spellings; one written another way (`git -C
   … push`, an alias) falls back to the normal permission prompt. Passing your own
   `--settings` in an agent's args turns the push rules off, except on a job.
 - **Helpers** — a job that only looks something up gets a helper that reads: no
-  shell, no file edits, and of Podium's tools only the read-only ones. Any other
+  shell, no file edits, and of Podium's tools only the read-only ones. The one
+  that proposes a routine reads the same way. Any other
   has a shell, files and git, and asks for permission like every agent. Click
   *Terminal* in the job to see one at work. At most four run at once and the rest
   wait. They never show in a project's sidebar and do not count towards its agent
-  cap. Without a model in your default Claude Code args a lookup runs on Haiku and
+  cap. A routine's run in the Front office waits in the same line, but has the
+  routine's tools and model and your settings. Without a model in your default Claude Code args a lookup runs on Haiku and
   the others on Sonnet. They start lean: no MCP servers of yours, skills,
   `CLAUDE.md`, hooks or auto-memory. Your permission rules still apply.
   Podium marks its own assistant folder as trusted in your Claude Code config
@@ -416,17 +421,65 @@ place.
 - **Power switch** — the power button in the title bar (next to the assistant
   button; on the front desk in Floor mode) turns the assistant off: Slack and
   Teams are not checked and nothing starts by itself. Agents at work go on. The
-  choice is remembered.
+  choice is remembered. [Routines](#routines) wait too; **Run now** still works.
+
+### Routines
+
+A routine is a standing agent: a task, a place (an open project or the Front
+office), a model, a schedule or only by hand, and exactly the tools you give it.
+
+- **Make one** by asking on the job line, for example "Make a routine that runs
+  `/shop-questions` every weekday at 09:00 and only reads in shop-db". An agent
+  proposes it in the job's thread. Change, pause and remove work the same way.
+  Or use the **Routines** button in the assistant panel (the front desk in Floor
+  mode) and fill in the form. There the task can start with one of the skills of
+  its place.
+- **The card** of a proposal shows the whole routine: task, schedule, place,
+  model and every tool by name, those that only read apart from those that can
+  change or send. Nothing happens until you press its button (**Create**,
+  **Save**, **Remove**, **Switch on** or **Switch off**). **Change first** opens
+  it in the form, **No** drops it. Only you make or change a routine, and a
+  colleague's job cannot even propose one.
+- **Tools** — per MCP server **Reading only**, or single tools. Whether a tool
+  only reads comes from the server's own mark, or else from its name. Apart from
+  those: **Files** (none, read, or read and change in its folder), **Sub-agents**
+  (held to the same tools, to check a text before it is sent for example) and
+  **Shell**. It can always report, ask you and finish its job.
+- **Each run** is a job with its own thread. It does not ask whether it may
+  start. A run that finds nothing leaves the job list and stays in the routine's
+  history as *Found nothing*; one you wrote on, or that asked you something,
+  stays. One run at a time: while one is going or waits for you, the next is
+  skipped. What was missed while your computer slept or Podium was closed is one
+  run, on a day and in the hours of the schedule. A run is also skipped, with the
+  reason, when its project is not open or a chosen server is down (because its
+  app is closed, say).
+- **The list** shows each routine's next and last run, with **Run now** and a
+  switch for its schedule. A routine keeps its last 20 runs.
+
+What it does not do:
+
+- **With a shell there is no real limit.** It can run anything you can. Merges,
+  tags, releases and force pushes in their plain forms are refused.
+- A tool that runs queries can change data. The tool list says so.
+- With a tool that sends, it sends without asking you.
+- With file changes it can edit what you run later, such as a script or a test.
+- Every run costs tokens again, also one that finds nothing.
+- Your own Claude Code settings, hooks and skills stay in force. Your allow rules
+  do not give it more tools, but settings an administrator manages can switch the
+  lock off.
+- It needs Claude Code 2.1.358 or later and does not run on Windows or WSL yet.
 
 ### Built-in MCP server
 
 Podium runs a bearer-authenticated MCP server on an ephemeral localhost port
-and exposes **35 tools** over it: process inspection and control, agent
+and exposes **37 tools** over it: process inspection and control, agent
 spawning (and respawning a stuck agent with the answer in its prompt), the
 full to-do, scratchpad and worktree surfaces, the Git board (`get_board`,
-`move_board_item`) and the job tools for an agent on a job (`job_update`,
+`move_board_item`), the job tools for an agent on a job (`job_update`,
 `job_ask`, `job_done`, and between the agents on your jobs in one project
-`job_list` and `job_handover`).
+`job_list` and `job_handover`) and, for an agent on one of your own jobs,
+`routine_options` and `routine_draft`, which only propose a
+[routine](#routines).
 
 Agents Podium spawns get the URL + token automatically. External clients go
 through the stdio bridge (see below).
@@ -487,7 +540,7 @@ you added by hand alone.
 | Tab           | What's in it                                                                                                                          |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | **General**   | View (**Project mode** or **Floor mode**), theme (**dark**, **light**, **retro**, **glass dark**, **glass light**), reduce motion, terminal font size and shell command, notification sound (including your own file); on Windows, the WSL backend distro and whether Windows-drive projects run natively |
-| **Agents**    | Default adapter, per-adapter command override and default args, how global and `podium.yml` args merge, "suggest worktree", "remember agent sessions" — when you quit Podium, each Claude Code agent in the list, running or not, is resumed on its conversation (after a `/clear`, the one from after it, with the same limits as a restart) the next time its project opens, with its to-dos and model; off by default, not for agents whose own args pick the session, kept for 14 days, forgotten when turned off; "remove exited agents after" — minutes after its last exit that a finished, crashed or stopped agent is removed from the list, with its terminal and to-do links (default 5, `0` = never, at most 1440; terminals and services stay) |
+| **Agents**    | Default adapter, per-adapter command override and default args, how global and `podium.yml` args merge, "suggest worktree", "remember agent sessions" — when you quit Podium, each Claude Code agent in the list, running or not, is resumed on its conversation (after a `/clear`, the one from after it, with the same limits as a restart) the next time its project opens, with its to-dos and model; off by default, not for agents whose own args pick the session, kept for 14 days, forgotten when turned off; "remove exited agents after" — minutes after its last exit that a finished, crashed or stopped agent is removed from the list, with its terminal and to-do links (default 5, `0` = never, at most 1440; terminals and services stay); a [routine](#routines)'s run keeps only `--model` and `--effort` of the default args, and its own model wins |
 | **Assistant** | New jobs: start at once or ask first. Rules (each with a switch, for everywhere or one project). Desktop notifications on/off. Slack and Teams: check interval (off, or 5 to 60 minutes) + the Slack channels, direct messages and Teams chats to check. Colleagues: whose requests start without asking you (their agents only read), whether answers go to them by themselves in a direct message, and what they read when an agent starts. |
 | **Issues**    | GitHub/GitLab setups for the Git board: name, URL (`http://` kept), `gh` account or GitLab token (stored in the OS keychain)          |
 | **MCP**       | One-click registration of the stdio bridge with Claude Code, Auggie and the Claude desktop app, with an installed indicator and a copyable command |
@@ -559,6 +612,7 @@ Podium leans on direct manipulation, so a fair amount is not signposted.
 | `⌘,` / `Ctrl+,`            | anywhere             | Open Settings (macOS goes through the native menu item)           |
 | `Enter` / `Shift+Enter`    | job line, a job's thread | Start the job, or send / newline                              |
 | `Escape`                   | an open job          | Back to the list                                                  |
+| `Escape`                   | a routine's form     | Back to the list; there it closes Routines                        |
 | `⌘Enter` / `Ctrl+Enter`     | New agent dialog     | Start the agent, also from the prompt field                       |
 | `Enter` / `Escape`         | any inline field     | Commit / cancel a rename, tag, to-do or title edit                |
 | `F5`, `⌘R` / `Ctrl+R`      | anywhere             | Deliberately swallowed — a reload would take your agents with it  |
@@ -599,6 +653,9 @@ Podium leans on direct manipulation, so a fair amount is not signposted.
   warning, and window size and position are restored on next launch.
 - Terminal scrollback survives tab switches: xterm instances live outside
   React in a registry keyed by process id.
+- A routine's form keeps what you typed until you save it or quit Podium.
+- Listing the tools of a place, for the form, a proposal or a run, starts its MCP
+  servers and runs its hooks. No model is asked and no tool is called.
 - A comment written over MCP cannot impersonate you — an author of
   "you"/"user" falls back to `agent`.
 - Spawned agents get `PODIUM_PROJECT_ID` and `PODIUM_PROCESS_ID` in their
