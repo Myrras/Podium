@@ -347,8 +347,9 @@ place.
   or under Settings → Assistant → Colleagues: an agent then starts at once on what
   they ask. An agent on a colleague's job can only read, trusted or not, until you
   press **Allow changes** on the job; from then on whatever a colleague writes
-  waits for you, and so it does after you stopped the agent, until you write in
-  the thread or start it again. The question and
+  waits for you, and so it does after you stopped the agent or removed its project
+  from Podium, until you write in the thread or the terminal or start it again.
+  The question and
   Settings show where someone writes and their id, and warn when another account
   has the same name.
 - **Writing back** — the agent on a colleague's job drafts its answer, and its

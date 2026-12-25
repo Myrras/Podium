@@ -689,11 +689,6 @@ export function assistantSubagentsList(): Promise<SubagentInfo[]> {
   return invoke("assistant_subagents_list");
 }
 
-/** Stop (or, while queued, cancel) one helper — the user's own click. */
-export function assistantSubagentStop(id: ProcessId): Promise<void> {
-  return invoke("assistant_subagent_stop", { id });
-}
-
 export function rulesList(): Promise<Rules> {
   return invoke("rules_list");
 }

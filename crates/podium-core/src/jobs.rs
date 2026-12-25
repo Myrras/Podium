@@ -448,8 +448,10 @@ pub(crate) struct DispatchNotes {
     pub go_on: bool,
     pub worktree: OwnWorktree,
     /// The user stopped the agent while it was at work, or waited for them.
-    /// Until they write in the thread or start it again themselves, they look
-    /// at an answer before it goes out, and no colleague brings the agent back.
+    /// Until they write in the thread or its terminal, or start it again
+    /// themselves, Podium does not bring it back or tell it anything of the
+    /// job, what a colleague writes waits, and they look at an answer before it
+    /// goes out.
     pub stopped: bool,
     /// The colleague was told that this waits for the user, or nearly: once per
     /// job, also when that message is gone since.
@@ -928,8 +930,8 @@ impl JobStore {
 
     /// A colleague wrote back; `heard` are the messages it came in. Once the
     /// user allowed changes it is always held: only the user steers an agent
-    /// that can do more than read, whoever is trusted. So it is when it would
-    /// bring back an agent that the user stopped. Before that: from
+    /// that can do more than read, whoever is trusted. So it is while the user
+    /// has the agent stopped, also when something else started it. Before that: from
     /// someone `trusted` it goes on, and so it does from the person the user
     /// started the job for while its agent is at work: that closes a question
     /// that was theirs to answer and puts a finished job back to work.
@@ -962,8 +964,7 @@ impl JobStore {
             marks.drain(..marks.len().saturating_sub(MAX_HEARD));
             let finished = matches!(job.summary.state, JobState::Ready | JobState::Done);
             let strange = finished || !agent_runs || another || on_trust || asks_about_held(job);
-            let stopped = job.dispatch.stopped && !agent_runs;
-            hold = job.summary.changes_allowed || stopped || (!trusted && strange);
+            hold = job.summary.changes_allowed || job.dispatch.stopped || (!trusted && strange);
             if hold {
                 job.dispatch.held.push(entry.id);
                 // The question quotes it.
@@ -1071,6 +1072,7 @@ impl JobStore {
                 return Ok(vec![]);
             }
             job.summary.changes_allowed = true;
+            job.dispatch.stopped = false;
             if job.summary.project.is_none() {
                 job.dispatch.office = Some(SubagentKind::Full);
             }
@@ -1356,13 +1358,14 @@ impl JobStore {
     pub fn wants(&self, about: &About) -> bool {
         let inner = self.inner.lock().expect(LOCK_POISONED);
         let job = |id: &JobId| inner.jobs.iter().find(|j| j.summary.id == *id);
+        let goes_on = |id: &JobId| job(id).filter(|j| !j.dispatch.stopped);
         match about {
             About::Nothing => true,
-            About::Entry(id, entry) => job(id).is_some_and(|j| {
+            About::Entry(id, entry) => goes_on(id).is_some_and(|j| {
                 j.dispatch.unheard.contains(entry) && !j.dispatch.withheld(*entry)
             }),
             About::GoOn(id) => {
-                job(id).is_some_and(|j| at_work(&j.summary, &j.dispatch) && j.dispatch.go_on)
+                goes_on(id).is_some_and(|j| at_work(&j.summary, &j.dispatch) && j.dispatch.go_on)
             }
             About::Nudge(id) => job(id).is_some_and(|j| {
                 j.summary.state == JobState::Working
@@ -1482,8 +1485,9 @@ impl JobStore {
         });
     }
 
-    /// The user stops the agent in `process`, or takes it away. Not when Podium
-    /// does that itself, and not with a result there: that is tidying up.
+    /// The user stops the agent in `process`, takes it away or closes its
+    /// project. Not when Podium does that itself, and not with a result there:
+    /// that is tidying up.
     pub fn user_stopped(&self, process: ProcessId) {
         self.amend(|job| {
             if job.summary.agent.as_ref().and_then(|a| a.process_id) == Some(process) {
@@ -1493,14 +1497,19 @@ impl JobStore {
         });
     }
 
-    /// The user starts the agent in `process` again: from here on it is as if
-    /// they never stopped it. Not when Podium or another agent starts it.
-    pub fn user_started(&self, process: ProcessId) {
+    /// The user starts the agent in `process` again, or a turn in its terminal:
+    /// from here on it is as if they never stopped it. Not when Podium or
+    /// another agent starts it. The job, if they had stopped it.
+    pub fn user_started(&self, process: ProcessId) -> Option<JobId> {
+        let mut again = None;
         self.amend(|job| {
-            if job.summary.agent.as_ref().and_then(|a| a.process_id) == Some(process) {
-                job.dispatch.stopped = false;
+            if job.summary.agent.as_ref().and_then(|a| a.process_id) == Some(process)
+                && std::mem::take(&mut job.dispatch.stopped)
+            {
+                again = Some(job.summary.id);
             }
         });
+        again
     }
 
     /// The agent runs, whoever started it: it goes on with what [`stopped`]
@@ -1508,7 +1517,7 @@ impl JobStore {
     pub fn runs_again(&self, id: JobId) {
         self.amend(|job| {
             if job.summary.id == id
-                && job.summary.state == JobState::Working
+                && at_work(&job.summary, &job.dispatch)
                 && job.summary.status_line == STOPPED
             {
                 job.summary.status_line.clear();
@@ -1808,8 +1817,9 @@ fn gone(job: &mut Job) {
 
 fn stopped(job: &mut Job) {
     close_terminal(job);
-    // A question that is open stays, and so does what follows its answer.
-    if job.summary.state == JobState::Working {
+    // A question that is open stays, and so does what follows its answer. One
+    // about a colleague's text is not the agent's.
+    if at_work(&job.summary, &job.dispatch) {
         job.summary.status_line = STOPPED.to_string();
         job.dispatch.owes = Owes::Nothing;
         job.dispatch.go_on = false;
@@ -2396,8 +2406,10 @@ fn load(path: &Path) -> Result<Vec<Job>, String> {
                 .for_each(|q| q.quotes = true);
         }
         let notes = &mut job.dispatch;
-        notes.go_on |=
-            at_work(&job.summary, notes) && job.summary.agent.is_some() && notes.has_work();
+        notes.go_on |= at_work(&job.summary, notes)
+            && job.summary.agent.is_some()
+            && notes.has_work()
+            && !notes.stopped;
         // Between agents at work, of which there are none yet.
         job.summary.linked.clear();
         // The session that was sending it is refused from now on.

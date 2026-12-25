@@ -730,38 +730,26 @@ impl Orchestrator {
             .contains(&id)
     }
 
-    /// The user stopped a sub-agent. A queued one is simply cancelled; a
-    /// running one is stopped and ends `stopped` once it exits; one that
-    /// already ended is only made sure of (a `done` one still in its grace is
-    /// stopped now).
-    pub async fn stop_subagent(&self, id: ProcessId) -> CoreResult<()> {
-        if !self.is_subagent(id) {
-            return Err(CoreError::ProcessNotFound);
-        }
-        match self.stop_process(id).await {
-            Ok(()) | Err(CoreError::ProcessNotRunning) => Ok(()),
-            Err(e) => Err(e),
-        }
-    }
-
-    /// The user's own stop of any process — the terminal pane, `process_stop`.
-    /// A helper goes through [`Self::stop_subagent`]. Nothing else may come
-    /// here: a job keeps that the user stopped its agent.
+    /// The user's own stop of any process, a helper included: every button for
+    /// it ends here, and nothing else may. A job keeps that the user stopped
+    /// its agent, also when that was just ending by itself.
+    ///
+    /// A queued helper is simply cancelled; a running one ends `stopped` once
+    /// it exits; one that already ended is only made sure of (a `done` one
+    /// still in its grace is stopped now).
     pub async fn user_stop_process(&self, id: ProcessId) -> CoreResult<()> {
-        if self.is_subagent(id) {
-            self.stop_subagent(id).await?;
-        } else {
-            self.stop_process(id).await?;
-        }
         self.jobs.user_stopped(id);
-        Ok(())
+        match self.stop_process(id).await {
+            Err(CoreError::ProcessNotRunning) if self.is_subagent(id) => Ok(()),
+            stopped => stopped,
+        }
     }
 
     /// The user's own start of a process, `process_start`. Nothing else may
     /// come here: it takes back their stop of a job's agent.
     pub async fn user_start_process(&self, id: ProcessId) -> CoreResult<()> {
         self.start_process(id).await?;
-        self.jobs.user_started(id);
+        self.user_goes_on(id);
         Ok(())
     }
 
@@ -769,8 +757,16 @@ impl Orchestrator {
     /// [`Self::user_start_process`].
     pub async fn user_restart_process(&self, id: ProcessId) -> CoreResult<()> {
         self.restart_process(id).await?;
-        self.jobs.user_started(id);
+        self.user_goes_on(id);
         Ok(())
+    }
+
+    /// The user has the agent in `id` go on after they stopped it: it gets what
+    /// waited for that.
+    fn user_goes_on(&self, id: ProcessId) {
+        if let Some(job) = self.jobs.user_started(id) {
+            self.post_to_agent(job, id);
+        }
     }
 
     /// The user takes a process off the list, which stops it. See
@@ -1398,7 +1394,7 @@ impl Orchestrator {
         self.assign_scratchpads(project_id, process_id, &scratchpads);
     }
 
-    /// Close a project, stopping and removing all of its processes.
+    /// The user closes a project, which stops and removes all of its processes.
     pub async fn close_project(&self, id: ProjectId) -> CoreResult<()> {
         let mut agents = Vec::new();
         let removed: Vec<ProcessId> = {
@@ -1432,6 +1428,7 @@ impl Orchestrator {
             ids
         };
         for (pid, agent) in agents {
+            self.jobs.user_stopped(pid);
             self.jobs.agent_removed(pid, &agent);
         }
         for pid in removed {
@@ -3467,6 +3464,7 @@ impl Orchestrator {
         pty.write(bytes)?;
         if starts_turn {
             self.jobs.user_took_over(id);
+            self.user_goes_on(id);
         }
         if is_user_input(bytes) {
             if let Some(p) = self
@@ -7988,7 +7986,7 @@ mod tests {
         assert!(snapshot[0].started_at.is_none());
 
         // The user's stop cancels it without it ever running.
-        orch.stop_subagent(queued.process_id).await.unwrap();
+        orch.user_stop_process(queued.process_id).await.unwrap();
         assert_eq!(
             phase_of(&orch, queued.process_id),
             Some(SubagentPhase::Stopped)
@@ -8175,7 +8173,7 @@ mod tests {
         let crashed = spawn("crash at once").await;
         let stopped = spawn("stop me").await;
         let reported = spawn("report back").await;
-        orch.stop_subagent(stopped).await.unwrap();
+        orch.user_stop_process(stopped).await.unwrap();
         orch.report_subagent_result(reported, "Found it.")
             .await
             .unwrap();
@@ -8326,7 +8324,7 @@ mod tests {
         let promoted = orch.inner.lock().unwrap().subagents.promote(1, Utc::now());
         assert_eq!(promoted, vec![id]);
         // …then the user's stop gets in before the start.
-        orch.stop_subagent(id).await.unwrap();
+        orch.user_stop_process(id).await.unwrap();
         assert_eq!(phase_of(&orch, id), Some(SubagentPhase::Stopped));
         let started = do_start(&orch.inner, &orch.events, orch.supervisor, id, true, None);
         assert!(

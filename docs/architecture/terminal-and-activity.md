@@ -105,8 +105,8 @@ own look at the output decides ([Delivery](jobs.md#delivery)).
 The terminal is a tab of the job's thread. Opened in the work area
 (`layoutStore.openSubagent`, `openSubagentInWorkArea`) it is a `TerminalPane` on a
 synthesized process, exclusive with the focused process, to-do, scratchpad and
-board. The pane shows an "Assistant helper · kind" label, and its stop goes
-through `assistant_subagent_stop`. `CloseWarningModal` lists live helpers (queued
+board. The pane shows an "Assistant helper · kind" label, and its stop is
+`process_stop`. `CloseWarningModal` lists live helpers (queued
 marked) beside processes.
 
 What pings the desktop is in

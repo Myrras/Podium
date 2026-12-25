@@ -1,7 +1,7 @@
 //! Assistant commands: its settings (start at once or ask, on or off,
 //! notifications, the routine check of Slack and Teams, trusted colleagues),
 //! the user's rules, and the agents without a project
-//! (list, stop). Changes stream back as global `assistant:event` events (see
+//! (the list). Changes stream back as global `assistant:event` events (see
 //! `events.rs`). The jobs have commands of their own (`job.rs`).
 
 use tauri::State;
@@ -9,9 +9,7 @@ use tauri::State;
 use uuid::Uuid;
 
 use podium_core::assistant::{AssistantPolling, SweepScope};
-use podium_core::{
-    AutonomyMode, Colleagues, JobId, JobProject, ProcessId, Rule, Rules, SubagentInfo,
-};
+use podium_core::{AutonomyMode, Colleagues, JobId, JobProject, Rule, Rules, SubagentInfo};
 
 use crate::error::IpcError;
 use crate::state::AppState;
@@ -23,17 +21,6 @@ pub async fn assistant_subagents_list(
     state: State<'_, AppState>,
 ) -> Result<Vec<SubagentInfo>, IpcError> {
     Ok(state.orchestrator.helpers())
-}
-
-/// The user stopped one sub-agent from the panel: ungated (it is their own
-/// click); a queued one is cancelled, a running one stopped.
-#[tauri::command]
-pub async fn assistant_subagent_stop(
-    state: State<'_, AppState>,
-    id: ProcessId,
-) -> Result<(), IpcError> {
-    state.orchestrator.stop_subagent(id).await?;
-    Ok(())
 }
 
 /// The user's rules (Settings → Assistant → Rules).

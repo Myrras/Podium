@@ -96,7 +96,7 @@ describe("TerminalPane header actions", () => {
     expect(screen.getByText("fix-login")).toBeVisible();
   });
 
-  it("labels a helper and stops it through its own path", () => {
+  it("labels a helper and stops it like any other agent", () => {
     const proc = process("sub-1", "Repo sweep", {
       kind: "agent",
       adapter: "claude-code",
@@ -111,8 +111,8 @@ describe("TerminalPane header actions", () => {
 
     expect(screen.getByText("Assistant helper · full")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Stop Repo sweep" }));
-    expect(invoke).toHaveBeenCalledWith("assistant_subagent_stop", {
-      id: "sub-1",
+    expect(invoke).toHaveBeenCalledWith("process_stop", {
+      processId: "sub-1",
     });
   });
 

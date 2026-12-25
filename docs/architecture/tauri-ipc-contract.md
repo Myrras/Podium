@@ -36,7 +36,7 @@ maps camelCase JS argument keys to the snake_case Rust parameters.
 | `process_activity`      | –                                           | `Record<ProcessId, OutputActivity>` (`{ quietMs, burstMs, state, waitingFor, stateMs, subagents, shells }` per running process that printed or reported; `state` is `"working" \| "waiting" \| "idle"` or null) |
 | `process_rename`        | `{ processId, name }`                       | `ProcessInfo`     |
 | `process_start`         | `{ processId }`                             | –                 |
-| `process_stop`          | `{ processId }`                             | –                 |
+| `process_stop`          | `{ processId }` (a helper too; queued = cancelled) | –          |
 | `process_restart`       | `{ processId }`                             | –                 |
 | `process_write`         | `{ processId, dataB64 }`                    | –                 |
 | `process_resize`        | `{ processId, cols, rows }`                 | –                 |
@@ -147,7 +147,6 @@ desktop app); its `installCommand` is the config Podium adds.
 | Command                 | Args                                        | Returns           |
 | ----------------------- | ------------------------------------------- | ----------------- |
 | `assistant_subagents_list` | –                                         | `SubagentInfo[]` (oldest first; changes stream as `subagentsChanged`). The [helpers](helpers.md) |
-| `assistant_subagent_stop` | `{ id }` (process id; queued = cancelled) | –   |
 | `rules_list`            | –                                           | `Rules` (`{ rules: Rule[], problem? }`) |
 | `rule_add`              | `{ text, project? }`                        | `Rules`           |
 | `rule_put`              | `{ rule, at }` (change, or bring a removed one back at `at`) | `Rules` |

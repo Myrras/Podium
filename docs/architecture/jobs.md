@@ -378,8 +378,35 @@ in `JobWatchConfig`.
 | `answers` | which question a late answer belongs to, for the wording |
 | `owes` | whether the agent still has to finish with a result or a question, and whether it was told so |
 | `go_on` | it was cut off in its work |
-| `stopped` | the user stopped it, took it off the list or typed `/exit`, at work or with a question open (`JobStore::user_stopped`, only from `user_stop_process`, `user_remove_process` and the watch). A stop of Podium's own (after a result, a restart, allowing changes, tidying up, closing a project, quitting) or of another agent does not count. It ends when the user has the agent go on: they write or answer in the thread (not `Ignore`), reopen the job, or press Resume or Restart themselves (`user_start_process`, `user_restart_process`). A start by Podium or by an agent over MCP does not end it |
+| `stopped` | the user stopped it, at work or with a question open, and did not have it go on since: see [Who stops and starts an agent](#who-stops-and-starts-an-agent) |
 | `asked` | what a question of Podium's own was about. `Resume`, `Prompt` and `Silent` are the ones here; the button of a `Resume` is for Podium and never reaches the agent |
+
+### Who stops and starts an agent
+
+While `stopped` is set Podium does not bring the agent back (`resume_job_agent`,
+`revive`) or give it anything from the thread (`JobStore::wants`), a colleague's
+message waits for the user, whoever wrote it, and nothing goes out to them by
+itself. Every way of the user's own goes through a `user_*` function or a method of
+the job, so a new button only has to call one of those. With a result there it
+does not count: that is tidying up.
+
+| Action | Who | Counts as the user's |
+| ------ | --- | -------------------- |
+| Stop in a helper's terminal or a desk's menu (`process_stop`) | user | stop (`user_stop_process`) |
+| `/exit`, or Ctrl+C or Ctrl+D until it ends, in the terminal | user | stop (the watch) |
+| Remove from the sidebar, Close on a desk (`process_remove`) | user | stop (`user_remove_process`) |
+| Remove a project from Podium (`project_close`) | user | stop, of every agent in it (`close_project`) |
+| Resume, Restart (`process_start`, `process_restart`) | user | start |
+| A turn typed in the terminal | user | start (`user_took_over`) |
+| Write or answer in the thread, `Go on`, reopen, allow changes | user | start |
+| `Ignore`, `Cancel`, *Don't send* on a draft, looking at a result | user | neither: the agent stays as it is |
+| Esc or one Ctrl+C in the terminal | user | neither: only the turn ends |
+| `stop_process`, `restart_process`, `respawn_agent`, `remove_process`, `start_process` | an agent, over MCP | neither |
+| A crash and the restart after it; ending after a result, or 10 minutes after `done`; the new process after allowing changes; tidying up exited agents | Podium | neither |
+| Quitting, and the agents that come back with the project | the user quits, but not this agent | neither: one they had stopped stands there again and is told nothing |
+
+A job cannot be archived or removed, and nothing stops all agents at once but
+closing the project and quitting.
 
 **Bringing it back** (`resume_job_agent`, also behind `job_send` and
 `job_answer`). One lock per job, so two messages cannot start two agents. The
@@ -497,9 +524,8 @@ format or another thread id from the model does not bring it back.
 **A colleague's text waits for the user** (`DispatchNotes.held`) unless they are
 trusted or it is a follow-up of the asker, whom the user let in, for an agent
 that is running on an unfinished job. From anyone it waits once the user
-[allowed changes](#who-asks), and when it would bring back an agent that the user
-stopped at work or with a question open (until they have it go on, see `stopped`
-under [Lifecycle](#lifecycle)):
+[allowed changes](#who-asks), and while the user has the agent
+[stopped](#who-stops-and-starts-an-agent):
 
 | Job | Question | Yes | No |
 | --- | -------- | --- | -- |
