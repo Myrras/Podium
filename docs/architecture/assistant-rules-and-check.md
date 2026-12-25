@@ -23,7 +23,7 @@ What the UI hears comes as `assistant:event`, a `type`-tagged `AssistantEvent`:
 | `subagentsChanged` | the [helpers](helpers.md), as a whole list |
 | `sweeping` | the routine check started or finished; drives the bot only |
 | `sweepFailed` | the check keeps failing, told once |
-| `agentFinished` | an agent on no job ticked its to-do off or called `job_done` |
+| `agentFinished` | an agent on no job ticked its own to-do off (by its caller key; another agent or CLI doing that says nothing) or called `job_done` |
 
 **Older files.** Podium up to 3.6 had a chat and a Responses list. Their files
 (`assistant.json`, `assistant-responses.json`) are left on disk, not read and not
@@ -63,7 +63,7 @@ the frontend's, all behind the "Desktop notifications" setting:
 
 | What | From | Not when |
 | ---- | ---- | -------- |
-| a job needs the user or has its result | `jobStore.ts` | the window is in front |
+| a job needs the user, has its result or has a message to send | `jobStore.ts`, once; also for a job it first hears of after missed events | the window is in front, it is the first list after the window loads, or that new job is `seen` |
 | an agent waits at a prompt | `agentActivityStore.ts`, once per episode | the user views it, or it is on a job (that says so itself), unless the job waits for a colleague |
 | an agent crashed | `noteCrash` in `agentActivityStore.ts`, on `process:status` | the same |
 | an agent without a job finished | `agentFinished` | the user views it; a second one within a minute (its to-do and its result) |

@@ -237,8 +237,6 @@ pub async fn process_stop(
     state: State<'_, AppState>,
     process_id: ProcessId,
 ) -> Result<(), IpcError> {
-    // The user's stop: on one of the assistant's sub-agents it is routed so
-    // the assistant hears of it, like the panel's stop.
     state
         .orchestrator
         .user_stop_process(process_id)

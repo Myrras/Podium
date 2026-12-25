@@ -724,6 +724,41 @@ async fn a_stopped_agent_that_is_started_again_owes_its_result_again() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "Claude Code's status is not read there")]
+async fn an_agent_the_user_stopped_hears_nothing_until_they_have_it_go_on() {
+    let rig = Rig::new(config()).await;
+    let (id, process) = rig.job().await;
+    for (word, types) in [("APPLES", true), ("PEARS", false)] {
+        // A message that has to wait for a prompt when they stop it.
+        rig.says(process, "waiting", Some("approve Bash"));
+        rig.question(id).await;
+        rig.orch.job_send(id, word).await.unwrap();
+        rig.orch.user_stop_process(process).await.unwrap();
+        rig.status_line(id, STOPPED).await;
+        std::fs::remove_file(status_file(process)).unwrap();
+        // Another agent starts it.
+        rig.orch.start_process(process).await.unwrap();
+        let up = |_: &Job| status_file(process).exists().then_some(());
+        rig.until(id, "it is not up", up).await;
+        rig.says(process, "idle", None);
+        // What is told in order would have come before this.
+        let next = rig.orch.deliver(process, ThreadFrom::Podium, "PLUMS").await;
+        assert_eq!(next.unwrap(), Delivery::Typed);
+        let screen = rig.screen(process, "PLUMS^M").await;
+        assert_eq!(count(&screen, word), 0, "{screen}");
+        match types {
+            true => {
+                rig.orch.write_stdin(process, b"hm").await.unwrap();
+                rig.orch.write_stdin(process, b"\r").await.unwrap();
+            }
+            false => rig.orch.user_restart_process(process).await.unwrap(),
+        }
+        rig.screen(process, &format!("{word}^M")).await;
+    }
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "Claude Code's status is not read there")]
 async fn a_result_during_the_nudge_counts() {
     let config = JobWatchConfig {
         nudge_after: SOON,
@@ -817,6 +852,23 @@ fn aged(hours: i64) -> impl Fn(&mut Value) {
         let at = chrono::Utc::now() - chrono::TimeDelta::hours(hours);
         jobs[0]["updatedAt"] = json!(at);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "Claude Code's status is not read there")]
+async fn a_crash_after_the_result_does_not_lose_a_message() {
+    let rig = Rig::new(config()).await;
+    let (id, process) = rig.job().await;
+    // It waits for a prompt while the agent hands in its result.
+    rig.says(process, "waiting", Some("approve Bash"));
+    rig.question(id).await;
+    rig.orch.job_send(id, "And APPLES").await.unwrap();
+    rig.calls(process, "job_done", json!({ "result": "Done." }))
+        .await;
+    rig.crash(process);
+    rig.screen(process, "And APPLES^M").await;
+    rig.state(id, JobState::Working).await;
+    rig.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

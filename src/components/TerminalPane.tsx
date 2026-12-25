@@ -8,7 +8,6 @@ import type { ProcessId, ProcessInfo } from "../ipc/types";
 import { isActive, pillState, statusLabel } from "../lib/processStatus";
 import { focusTerminal } from "../lib/terminalRegistry";
 import { useProcessActivity } from "../lib/useAgentActivity";
-import { useAssistantStore } from "../state/assistantStore";
 import { useProcessStore } from "../state/processStore";
 import { StatusPill } from "./StatusPill";
 import { TerminalView } from "./TerminalView";
@@ -46,7 +45,6 @@ export function TerminalPane({
   const startProcess = useProcessStore((s) => s.startProcess);
   const stopProcess = useProcessStore((s) => s.stopProcess);
   const restartProcess = useProcessStore((s) => s.restartProcess);
-  const stopSubagent = useAssistantStore((s) => s.stopSubagent);
 
   const active = isActive(process.status);
   const isAgent = process.kind.kind === "agent";
@@ -200,7 +198,7 @@ export function TerminalPane({
               className={styles.headerBtn}
               aria-label={`Stop ${process.name}`}
               title="Stop this helper"
-              onClick={() => void stopSubagent(process.id)}
+              onClick={() => void stopProcess(process.id)}
             >
               <StopIcon />
             </button>

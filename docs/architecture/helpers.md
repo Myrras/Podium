@@ -146,10 +146,9 @@ by `fill_slots` is started outside the lock. A stop landing in between ends it
 (`subagent_unstarted`), and `do_start` re-checks the phase under the lock and
 refuses an ended one, so no untracked process is left.
 
-The user stops one with `assistant_subagent_stop`, or IPC `process_stop`, which
-calls `Orchestrator::user_stop_process` and so routes it through
-`stop_subagent`. A queued one stopped is cancelled and never runs. Turning the
-assistant off stops none.
+The user stops one like any other agent, with IPC `process_stop`
+([who stopped it](jobs.md#who-stops-and-starts-an-agent)). A queued one stopped is
+cancelled and never runs. Turning the assistant off stops none.
 
 ## Folder trust
 

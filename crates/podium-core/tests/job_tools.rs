@@ -436,6 +436,55 @@ async fn no_agent_reaches_another_agents_job() {
     rig.orch.shutdown().await;
 }
 
+/// The agents the user is told have finished, with what, since the last call.
+fn finished(
+    events: &mut tokio::sync::broadcast::Receiver<PodiumEvent>,
+) -> Vec<(ProcessId, String)> {
+    let mut told = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let PodiumEvent::AssistantEvent {
+            event: AssistantEvent::AgentFinished { process_id, text },
+        } = event
+        {
+            told.push((process_id, text));
+        }
+    }
+    told
+}
+
+#[cfg_attr(windows, ignore = "the fake agent runs `sleep`")]
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_agent_on_a_todo_has_finished_when_it_ticks_that_off() {
+    let rig = Rig::new(TEST_TIMEOUT).await;
+    let session = rig.session().await;
+    let (agent, key) = rig.spawn().await;
+    let (_, other) = rig.spawn().await;
+    let todo = rig.orch.add_todo(rig.project, "Wire up login", None);
+    let todo = todo.unwrap().id;
+    let loose = rig.orch.add_todo(rig.project, "Unowned", None).unwrap().id;
+    rig.orch.assign_todo(rig.project, todo, agent).unwrap();
+    let mut events = rig.orch.subscribe_events();
+
+    // Another agent, and a CLI that Podium did not start.
+    for (caller, id) in [
+        (Some(other.as_str()), todo),
+        (None, todo),
+        (Some(key.as_str()), loose),
+    ] {
+        let args = json!({ "project_id": rig.project, "todo_id": id });
+        session.call(caller, "complete_todo", args).await.unwrap();
+        assert_eq!(finished(&mut events), []);
+    }
+    let args = json!({ "project_id": rig.project, "todo_id": todo });
+    session
+        .call(Some(&key), "complete_todo", args)
+        .await
+        .unwrap();
+    let told = (agent, "Completed to-do: Wire up login".to_string());
+    assert_eq!(finished(&mut events), [told]);
+    rig.orch.shutdown().await;
+}
+
 #[cfg_attr(windows, ignore = "the fake agent runs `sleep`")]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_without_a_job_that_finished_is_announced_unless_the_user_looks_at_it() {
@@ -444,18 +493,7 @@ async fn an_agent_without_a_job_that_finished_is_announced_unless_the_user_looks
     let (agent, key) = rig.spawn().await;
     let on_job = rig.agent().await;
     let mut events = rig.orch.subscribe_events();
-    let mut told = || {
-        let mut told = Vec::new();
-        while let Ok(event) = events.try_recv() {
-            if let PodiumEvent::AssistantEvent {
-                event: AssistantEvent::AgentFinished { process_id, text },
-            } = event
-            {
-                told.push((process_id, text));
-            }
-        }
-        told
-    };
+    let mut told = || finished(&mut events);
     let done = async |key: &str, result: &str| {
         let result = json!({ "result": result });
         session.call(Some(key), "job_done", result).await

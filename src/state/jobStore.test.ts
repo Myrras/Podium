@@ -50,7 +50,7 @@ const toasts = () => useToastStore.getState().toasts.map((t) => t.message);
 
 beforeEach(() => {
   vi.resetAllMocks();
-  useJobStore.setState({ jobs: {}, order: [], threads: {} });
+  useJobStore.setState({ jobs: {}, order: [], threads: {}, loaded: false });
   useToastStore.setState({ toasts: [] });
 });
 
@@ -218,6 +218,46 @@ describe("jobStore", () => {
       ]);
     });
 
+    it("tells once about a job it first hears of after missed events", async () => {
+      const out = {
+        id: "o",
+        kind: "answer" as const,
+        text: "Yes",
+        state: "draft" as const,
+        at: "2026-01-01T00:00:00Z",
+      };
+      const ready = { state: "ready" as const };
+      const jobs = [
+        job("a"),
+        job("b"),
+        job("asks", asks),
+        job("ready", ready),
+        job("sends", { ...ready, outgoing: [out] }),
+        job("works"),
+        // Seen before the events went missing.
+        job("asks-seen", { ...asks, seen: true }),
+        job("ready-seen", { ...ready, seen: true }),
+        job("sends-seen", { ...ready, outgoing: [out], seen: true }),
+      ];
+      mocked.jobsList.mockResolvedValue(jobs);
+      await store().load();
+      await store().load();
+      store().applyJobs(jobs);
+      const told = [
+        ["Needs you", "Job asks: Which one?"],
+        ["Result ready", "Job ready"],
+        ["Needs you", "Job sends: Yes"],
+      ];
+      expect(pings()).toEqual(told);
+
+      // The window loads again, and the list comes in as an event or an answer.
+      for (const first of [() => store().applyJobs(jobs), store().load]) {
+        useJobStore.setState({ jobs: {}, order: [], loaded: false });
+        await first();
+      }
+      expect(pings()).toEqual(told);
+    });
+
     it("is quiet in front of the window, with the setting off, and at startup", () => {
       focus(true);
       store().applyJobs([job("a", asks), job("b")]);
@@ -225,7 +265,7 @@ describe("jobStore", () => {
       useAssistantStore.setState({ proactive: false });
       store().applyJobs([job("a", asks), job("b", asks)]);
       useAssistantStore.setState({ proactive: true });
-      useJobStore.setState({ jobs: {}, order: [] });
+      useJobStore.setState({ jobs: {}, order: [], loaded: false });
       store().applyJobs([job("a", asks), job("b", { state: "ready" })]);
       expect(pings()).toEqual([]);
     });

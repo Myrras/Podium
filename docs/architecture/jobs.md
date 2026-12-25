@@ -31,7 +31,8 @@ in `src/ipc/jobs.ts`.
   `sync_job_projects` matches jobs to the open projects by `root` on every
   open, close and `set_jobs_path`; this does not touch `updatedAt` or the order.
 - `agent`: no `processId` = not running; `sessionId` is what resumes it.
-- `question`: at most one is open; a new one replaces it. Asking also adds its
+- `question`: at most one is open; a new one replaces it, except the one about a
+  colleague's [held text](#intake). Asking also adds its
   text to the thread as an `agent` entry. Its `id` is minted by the store, and an
   answer names it, so a late click cannot answer a newer question. `to` is `you`
   or `colleague`; `options` with the index `recommended`; `terminal` means that
@@ -266,9 +267,13 @@ request.
 - On load every `agent.processId` and `project.id` is cleared, because both are
   new each run.
 - Caps: 200 jobs (the oldest `done` goes first; a job that is not done is never
-  dropped, so the list can grow past it), 200 entries per thread (the first,
-  the request, always stays), 16 KiB per entry, 6 options of 80 characters,
+  dropped, so the list can grow past it), 200 entries per thread, 16 KiB per entry, 6 options of 80 characters,
   2000 characters per question, 200 for a status line or name.
+- A thread at its cap (`trim`) never loses the request, what is `held` or
+  `unheard`, or the entry of an open question or a draft. With more of those than
+  fit it goes over the cap. While 200 entries wait, no more of a colleague's come
+  in (they stay unread in Slack or Teams, and a next check brings them), so a
+  thread stays under about twice the cap.
 - Text from anyone but the user is untrusted: control characters except newline
   and tab are stripped on the way in. What the user typed is kept as is.
 - Job text is never logged.
@@ -336,7 +341,8 @@ call fails the agent starts with what fits. The thread says once how many were l
 out.
 
 **The agent's prompt** starts with the user's exact words. Podium's part follows
-under a label: later messages (24 KiB, the newest first), attachment paths, the
+under a label: later messages (24 KiB, the newest first; what did not fit and the
+agent still has to get is typed once it runs), attachment paths, the
 rules, and how to report back. An agent that takes over from another also gets what
 that one wrote. Two exceptions put the label or a heading first: a
 colleague's request, which stands between lines with the job's id so it cannot
@@ -378,8 +384,35 @@ in `JobWatchConfig`.
 | `answers` | which question a late answer belongs to, for the wording |
 | `owes` | whether the agent still has to finish with a result or a question, and whether it was told so |
 | `go_on` | it was cut off in its work |
-| `stopped` | the user stopped it, took it off the list or typed `/exit`, at work or with a question open (`JobStore::user_stopped`, only from `user_stop_process`, `user_remove_process` and the watch). A stop of Podium's own (after a result, a restart, allowing changes, tidying up, closing a project, quitting) or of another agent does not count. It ends when the user has the agent go on: they write or answer in the thread (not `Ignore`), reopen the job, or press Resume or Restart themselves (`user_start_process`, `user_restart_process`). A start by Podium or by an agent over MCP does not end it |
+| `stopped` | the user stopped it, at work or with a question open, and did not have it go on since: see [Who stops and starts an agent](#who-stops-and-starts-an-agent) |
 | `asked` | what a question of Podium's own was about. `Resume`, `Prompt` and `Silent` are the ones here; the button of a `Resume` is for Podium and never reaches the agent |
+
+### Who stops and starts an agent
+
+While `stopped` is set Podium does not bring the agent back (`resume_job_agent`,
+`revive`) or give it anything from the thread (`JobStore::wants`), a colleague's
+message waits for the user, whoever wrote it, and nothing goes out to them by
+itself. Every way of the user's own goes through a `user_*` function or a method of
+the job, so a new button only has to call one of those. With a result there it
+does not count: that is tidying up.
+
+| Action | Who | Counts as the user's |
+| ------ | --- | -------------------- |
+| Stop in a helper's terminal or a desk's menu (`process_stop`) | user | stop (`user_stop_process`) |
+| `/exit`, or Ctrl+C or Ctrl+D until it ends, in the terminal | user | stop (the watch) |
+| Remove from the sidebar, Close on a desk (`process_remove`) | user | stop (`user_remove_process`) |
+| Remove a project from Podium (`project_close`) | user | stop, of every agent in it (`close_project`) |
+| Resume, Restart (`process_start`, `process_restart`) | user | start |
+| A turn typed in the terminal | user | start (`user_took_over`) |
+| Write or answer in the thread, `Go on`, reopen, allow changes | user | start |
+| `Ignore`, `Cancel`, *Don't send* on a draft, looking at a result | user | neither: the agent stays as it is |
+| Esc or one Ctrl+C in the terminal | user | neither: only the turn ends |
+| `stop_process`, `restart_process`, `respawn_agent`, `remove_process`, `start_process` | an agent, over MCP | neither |
+| A crash and the restart after it; ending after a result, or 10 minutes after `done`; the new process after allowing changes; tidying up exited agents | Podium | neither |
+| Quitting, and the agents that come back with the project | the user quits, but not this agent | neither: one they had stopped stands there again and is told nothing |
+
+A job cannot be archived or removed, and nothing stops all agents at once but
+closing the project and quitting.
 
 **Bringing it back** (`resume_job_agent`, also behind `job_send` and
 `job_answer`). One lock per job, so two messages cannot start two agents. The
@@ -415,7 +448,7 @@ job has nothing unheard: its agent comes back and waits.
 | ---- | ---- |
 | it waits in its terminal | a question with `terminal: true` and no options. It goes by itself with the prompt, leaves nothing in the thread, never replaces an open question, and is not asked about the agent the user looks at |
 | idle for 20 s, still owing a result | one message to finish with `job_done` or `job_ask`; after another 20 s the terminal question "The agent stopped without a result." Once per message. Not after the user started a turn in the terminal, and not while a helper or shell of it runs |
-| exit nobody asked for, at work | resumed once ("Restarted after a crash") and told to go on; a second one within 10 minutes asks `Try again` |
+| exit nobody asked for, at work or with a message it did not get | resumed once ("Restarted after a crash") and told to go on; a second one within 10 minutes asks `Try again` |
 | stopped on request, or `/exit` | the status line "The agent is stopped. Write something to go on.", and nothing is owed any more |
 | it runs while the job says that | whoever started it: that line goes and it owes a result again (`runs_again`). Not on a `ready` or `done` job, which never says so |
 | `done` for 10 minutes and idle that long | its process goes, the session stays with the job. Not with a draft or message waiting, or on screen. An office agent already ends with its result |
@@ -497,9 +530,8 @@ format or another thread id from the model does not bring it back.
 **A colleague's text waits for the user** (`DispatchNotes.held`) unless they are
 trusted or it is a follow-up of the asker, whom the user let in, for an agent
 that is running on an unfinished job. From anyone it waits once the user
-[allowed changes](#who-asks), and when it would bring back an agent that the user
-stopped at work or with a question open (until they have it go on, see `stopped`
-under [Lifecycle](#lifecycle)):
+[allowed changes](#who-asks), and while the user has the agent
+[stopped](#who-stops-and-starts-an-agent):
 
 | Job | Question | Yes | No |
 | --- | -------- | --- | -- |
@@ -508,6 +540,11 @@ under [Lifecycle](#lifecycle)):
 | finished | `Go on` / `Ignore` | the same agent, else the dispatcher | `done` |
 | agent not running, or changes allowed | `Go on` / `Ignore` | the agent gets it, and comes back for it | as it was |
 
+- **The rule**: what a colleague wrote is always in exactly one place: `held` with
+  the question about it open, `unheard`, with the agent, or refused by the user
+  (also by cancelling or answering it there). `jobs/colleague_messages.rs` checks
+  that after every step of random walks over what can happen to a job: add a new
+  way to change one there too.
 - The question quotes everything that is held, and says "… (more in the thread)"
   where it was cut. The thread leaves the quote out when the entry right above
   the question is exactly that text (`withoutQuote`). New text means a new question, so a click on the old one is
@@ -518,7 +555,9 @@ under [Lifecycle](#lifecycle)):
 - What the user refused moves to `DispatchNotes.refused`. **Anything that builds
   a prompt from a thread must skip entries for which `DispatchNotes::withheld`
   is true.**
-- A question of the agent's own that was open is put back afterwards.
+- A question of the agent's own that was open, or that it asks meanwhile, comes
+  after it (`Asked::Colleague.before`). One of the dispatcher's own does not open
+  while a text is held: it asks that again.
 - An agent that finishes meanwhile leaves the question open.
 
 **After a broken `jobs.json` or `agents.json`** the check finds the messages of
@@ -560,8 +599,9 @@ colleague:
   does not read as the user's.
 - 4000 characters per message, 30 new messages per check (the rest comes with the
   next), 200 unfinished jobs from colleagues (above that a message makes no job;
-  one warning per check), 3 router calls at a time. A full thread loses the
-  colleague's oldest entries first, and they never push out the user's.
+  one warning per check), 200 messages that wait on one job (the same), 3 router
+  calls at a time. A full [thread](#store) loses the colleague's oldest entries
+  first that nobody has to see any more, and they never push out the user's.
 - `askerOf` marks a name that passes for someone else's ([Shape](#shape)).
 
 What code cannot see: a message can talk the checking model into another

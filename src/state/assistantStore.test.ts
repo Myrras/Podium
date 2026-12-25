@@ -23,7 +23,6 @@ vi.mock("../ipc/commands", () => ({
   ),
   assistantEnabledSet: vi.fn((enabled: boolean) => Promise.resolve(enabled)),
   assistantSubagentsList: vi.fn(() => Promise.resolve([])),
-  assistantSubagentStop: vi.fn(() => Promise.resolve()),
   toIpcError: (e: unknown) => {
     if (typeof e === "object" && e !== null && "kind" in e && "message" in e) {
       return e as { kind: string; message: string };
@@ -38,7 +37,6 @@ import {
   assistantPollingSet,
   assistantProactivityGet,
   assistantProactivitySet,
-  assistantSubagentStop,
   assistantSubagentsList,
 } from "../ipc/commands";
 import type { ProcessInfo, SubagentInfo } from "../ipc/types";
@@ -214,8 +212,6 @@ describe("assistantStore — helpers", () => {
   beforeEach(() => {
     vi.mocked(assistantSubagentsList).mockReset();
     vi.mocked(assistantSubagentsList).mockResolvedValue([]);
-    vi.mocked(assistantSubagentStop).mockReset();
-    vi.mocked(assistantSubagentStop).mockResolvedValue(undefined);
     useAssistantStore.setState({ subagents: [] });
     useLayoutStore.setState({ openSubagent: null });
   });
@@ -262,18 +258,6 @@ describe("assistantStore — helpers", () => {
     );
     useAssistantStore.getState().applySubagentStatus("sub-1", exited);
     expect(useAssistantStore.getState().subagents[0].status).toEqual(exited);
-  });
-
-  it("stops a helper through the IPC and reports a failure", async () => {
-    await useAssistantStore.getState().stopSubagent("sub-1");
-    expect(assistantSubagentStop).toHaveBeenCalledWith("sub-1");
-
-    vi.mocked(assistantSubagentStop).mockRejectedValueOnce({
-      kind: "processNotFound",
-      message: "process not found",
-    });
-    await useAssistantStore.getState().stopSubagent("sub-9");
-    expect(toasts()).toEqual(["process not found"]);
   });
 
   it("closes the open helper terminal once its row drops off", () => {

@@ -82,9 +82,17 @@ impl Orchestrator {
     /// What goes wrong becomes a question on the job: the message this may be
     /// called for is stored, and goes out once the agent is back.
     pub(crate) async fn resume_job_agent(&self, id: JobId) -> CoreResult<()> {
-        let job = self.jobs.get(id)?.summary;
+        let Job {
+            summary: job,
+            dispatch,
+            ..
+        } = self.jobs.get(id)?;
         if job.agent.is_none() {
             return self.dispatch_reply(id).await;
+        }
+        // What is stored waits until the user has it go on.
+        if dispatch.stopped {
+            return Ok(());
         }
         // Before the job is locked: opening a project brings agents back too.
         let closed = |p: &JobProject| p.id.is_none() && Path::new(&p.root).is_dir();
@@ -97,9 +105,12 @@ impl Orchestrator {
     }
 
     /// [`Self::resume_job_agent`] for a job with an agent, in the projects
-    /// that are open.
+    /// that are open. Not an agent that the user stopped.
     async fn revive(&self, id: JobId) -> CoreResult<()> {
         let _reviving = self.reviving(id).await;
+        if self.jobs.get(id)?.dispatch.stopped {
+            return Ok(());
+        }
         match self.bring_back(id).await {
             Ok(process) => {
                 self.post_to_agent(id, process);
@@ -556,7 +567,8 @@ impl Watch {
                         if left {
                             orch.jobs.user_stopped(process);
                         }
-                        let on_request = stopped || left;
+                        // Nor does Podium pick up one that the user had stopped.
+                        let on_request = stopped || left || notes.stopped;
                         self.on_exit(orch, &job, &notes, on_request);
                         // An office agent goes after its result, also when a
                         // message for it was still waiting.
@@ -622,10 +634,13 @@ impl Watch {
             return orch.jobs.agent_stopped(id);
         }
         orch.jobs.cut_off(id);
-        // Waiting for an answer, or finished: what the user writes brings it
-        // back.
-        let job = orch.jobs.get(id);
-        if !job.is_ok_and(|job| at_work(&job.summary, &job.dispatch)) {
+        // Waiting for an answer, or finished with everything it was told: what
+        // the user writes brings it back.
+        let goes_on = |job: Job| {
+            let finished = matches!(job.summary.state, JobState::Ready | JobState::Done);
+            at_work(&job.summary, &job.dispatch) || (finished && !job.dispatch.unheard.is_empty())
+        };
+        if !orch.jobs.get(id).is_ok_and(goes_on) {
             return;
         }
         let window = self.config.crash_window;
@@ -1017,11 +1032,6 @@ mod tests {
         assert!(!rig.job(id).dispatch.stopped, "stopped by an agent");
         assert_eq!(trusted("And APPLES").await, None);
         rig.running(id).await;
-        rig.orch.close_project(rig.project).await.unwrap();
-        assert!(!rig.job(id).dispatch.stopped, "closed");
-        assert_eq!(trusted("And PEARS").await, None);
-
-        let (process, _) = rig.running(id).await;
         rig.orch.user_stop_process(process).await.unwrap();
         assert!(rig.job(id).dispatch.stopped);
         rig.orch.wait_until_stopped(process).await.unwrap();
@@ -1036,6 +1046,8 @@ mod tests {
         rig.until(id, |job| job.summary.status_line.is_empty())
             .await;
         assert!(rig.job(id).dispatch.stopped, "started by an agent");
+        assert!(trusted("And GRAPES").await.is_some());
+        rig.press(id, "Ignore").await;
         for again in ["Restart", "Resume", "a message"] {
             rig.orch.user_stop_process(process).await.unwrap();
             rig.orch.wait_until_stopped(process).await.unwrap();
@@ -1049,12 +1061,70 @@ mod tests {
         }
         rig.orch.shutdown().await;
 
-        // Taking it off the list is a stop as well.
-        let rig = Rig::new().await;
-        let (id, process) = rig.working().await;
-        rig.orch.user_remove_process(process).await.unwrap();
-        assert!(rig.job(id).dispatch.stopped);
-        rig.orch.shutdown().await;
+        // Taking it off the list is a stop as well, and so is closing its
+        // project: no message opens that again.
+        for closes in [false, true] {
+            let rig = Rig::new().await;
+            let (id, process) = rig.working().await;
+            match closes {
+                true => rig.orch.close_project(rig.project).await.unwrap(),
+                false => rig.orch.user_remove_process(process).await.unwrap(),
+            }
+            assert!(rig.job(id).dispatch.stopped);
+            let said = rig.orch.job_colleague_reply(id, "And PEARS", vec![], true);
+            said.await.unwrap();
+            assert!(rig.job(id).summary.question.is_some());
+            assert_eq!(rig.orch.list_projects().len(), usize::from(!closes));
+            rig.orch.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
+    async fn an_agent_the_user_stopped_gets_no_work_from_a_new_run() {
+        for asks in [false, true] {
+            let mut rig = Rig::new().await;
+            let (id, process) = rig.working().await;
+            // One text the agent did not get yet, and maybe one that waits.
+            let trusted = async |text: &str| {
+                let said = rig.orch.job_colleague_reply(id, text, vec![], true);
+                said.await.unwrap();
+            };
+            if asks {
+                rig.theirs(id, "And APPLES").await;
+                let someone = crate::jobs::Heard {
+                    id: "2".to_string(),
+                    at: Utc::now(),
+                    sender: "U-Eve".to_string(),
+                };
+                let said = rig
+                    .orch
+                    .job_colleague_reply(id, "And FIGS", vec![someone], false);
+                said.await.unwrap();
+                assert!(rig.job(id).summary.question.is_some());
+            } else {
+                trusted("And APPLES").await;
+            }
+            assert_eq!(rig.job(id).dispatch.unheard.len(), 1);
+            rig.orch.user_stop_process(process).await.unwrap();
+            rig.orch.wait_until_stopped(process).await.unwrap();
+            rig.restart().await;
+
+            // It stands there again, and is told nothing.
+            let (process, _) = rig.running(id).await;
+            let job = rig.job(id);
+            assert!(!job.dispatch.go_on && job.dispatch.stopped, "{job:?}");
+            assert_eq!(job.dispatch.unheard.len(), 1);
+            {
+                let inner = rig.orch.inner.lock().unwrap();
+                assert!(inner.processes[&process].mail.is_quiet());
+            }
+            rig.orch.job_send(id, "Go on").await.unwrap();
+            let screen = rig.told(process, "Go on^M").await;
+            assert!(screen.contains("> And APPLES"), "{screen}");
+            assert!(!screen.contains(CUT_OFF) && !screen.contains("FIGS"));
+            rig.orch.shutdown().await;
+        }
     }
 
     #[tokio::test]
@@ -1105,6 +1175,36 @@ mod tests {
         rig.press(id, "Go on").await;
         let screen = rig.told(next, "Go on^M").await;
         assert!(screen.contains("> And PEARS") && !screen.contains("APPLES"));
+        rig.orch.shutdown().await;
+    }
+
+    #[tokio::test]
+    #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
+    async fn what_is_not_in_the_prompt_of_a_new_agent_is_still_to_come() {
+        let rig = Rig::new().await;
+        let (id, process) = rig.working().await;
+        rig.stop(id, process).await;
+        for n in 0..6 {
+            rig.theirs(id, &format!("{n}: {}", "x".repeat(5000))).await;
+        }
+        let before = rig.job(id);
+        let held = before.dispatch.held.clone();
+        let question = before.summary.question.clone().unwrap().id;
+        let place = Place::Project(before.summary.project.clone().unwrap());
+        let start = async |job: &Job| {
+            let open = rig.orch.open_projects();
+            let started = rig.orch.spawn_job_agent(job, &place, &open).await;
+            started.unwrap();
+            rig.job(id).dispatch.unheard
+        };
+        // The user lets them through while a new agent starts without them.
+        let answered = rig.orch.jobs.answer(id, question, GO_ON, false);
+        answered.unwrap();
+        assert_eq!(start(&before).await[..6], held);
+        // The next one gets them, as far as they fit.
+        assert_eq!(start(&rig.job(id)).await, held[..2]);
+        let prompt = rig.cli.prompts.lock().unwrap().last().unwrap().clone();
+        assert!(!prompt.contains("1: xx") && prompt.contains("2: xx"));
         rig.orch.shutdown().await;
     }
 

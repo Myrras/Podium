@@ -15,7 +15,6 @@ import {
   assistantEnabledSet,
   assistantProactivityGet,
   assistantProactivitySet,
-  assistantSubagentStop,
   assistantSubagentsList,
   toIpcError,
 } from "../ipc/commands";
@@ -106,8 +105,6 @@ interface AssistantState {
   sweeping: boolean;
   /** Load the helpers (on app start). */
   loadSubagents: () => Promise<void>;
-  /** Stop (or cancel, while queued) one helper — no confirm, the user's click. */
-  stopSubagent: (id: ProcessId) => Promise<void>;
   /** Event applier for `process:status` on a helper's process. */
   applySubagentStatus: (id: ProcessId, status: ProcessStatus) => void;
   /** Drop the ended rows past their `expiresAt` (driven by its own timer). */
@@ -168,14 +165,6 @@ export const useAssistantStore = create<AssistantState>((set, get) => ({
         set({ subagents });
     } catch {
       // An empty list is a fine fallback; the next snapshot corrects it.
-    }
-  },
-  stopSubagent: async (id) => {
-    try {
-      // The phase change arrives as a `subagentsChanged` snapshot.
-      await assistantSubagentStop(id);
-    } catch (e) {
-      toastError("Could not stop the agent", toIpcError(e).message);
     }
   },
   applySubagentStatus: (id, status) => {

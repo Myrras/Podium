@@ -777,6 +777,7 @@ impl PodiumTools {
     pub async fn complete_todo(
         &self,
         Parameters(p): Parameters<CompleteTodoParams>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         let project_id = parse_project_id(&p.project_id)?;
         let todo_id = parse_todo_id(&p.todo_id)?;
@@ -784,7 +785,10 @@ impl PodiumTools {
             .orchestrator
             .set_todo_done(project_id, todo_id, true)
             .map_err(core_error)?;
-        if let Some(agent) = self.orchestrator.agent_for_todo(todo_id) {
+        // Another agent, or a CLI outside Podium, can tick it off just as well.
+        let caller = self.calling_process(&context);
+        let agent = self.orchestrator.agent_for_todo(todo_id);
+        if let Some(agent) = agent.filter(|agent| caller == Some(*agent)) {
             self.orchestrator
                 .agent_finished(agent, &format!("Completed to-do: {}", info.text));
         }
