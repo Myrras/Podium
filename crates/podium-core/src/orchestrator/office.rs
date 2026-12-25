@@ -679,6 +679,52 @@ pub(super) mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     #[cfg_attr(windows, ignore = "the fake CLIs are POSIX shell")]
+    async fn a_job_says_why_the_agent_that_waited_in_line_is_not_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let rig = open(dir.path()).await;
+        rig.orch.watch_jobs(crate::JobWatchConfig {
+            tick: Duration::from_millis(5),
+            ..Default::default()
+        });
+        let first = rig.job("lookup", "Sample notes").await;
+        let next = rig.job("lookup", "Sample script").await;
+        let last = rig.job("lookup", "Sample export").await;
+        assert_eq!(last.status_line, WAITING_IN_LINE);
+
+        // The user stops the last one, still in line.
+        rig.orch
+            .user_stop_process(rig.process(last.id))
+            .await
+            .unwrap();
+        until("the job to say it", || {
+            (rig.summary(last.id).status_line == crate::jobs::STOPPED).then_some(())
+        })
+        .await;
+        assert_eq!(rig.summary(last.id).question, None);
+
+        // The other one gets its turn, and no terminal takes this command.
+        {
+            let mut inner = rig.orch.inner.lock().unwrap();
+            let p = inner.processes.get_mut(&rig.process(next.id)).unwrap();
+            p.spec.command.push('\0');
+        }
+        let process = rig.process(first.id);
+        rig.argv(process).await;
+        rig.orch.user_stop_process(process).await.unwrap();
+        let question = until("a question", || rig.summary(next.id).question).await;
+        assert_eq!(question.options, ["Try again"]);
+        let started = "The agent could not start: ";
+        assert!(question.text.starts_with(started), "{question:?}");
+        let again = rig.orch.job_answer(next.id, question.id, "Try again");
+        again.await.unwrap();
+        rig.argv(rig.process(next.id)).await;
+        let job = rig.summary(next.id);
+        assert_eq!((job.state, job.question), (JobState::Working, None));
+        rig.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[cfg_attr(windows, ignore = "the fake CLIs are POSIX shell")]
     async fn a_crash_or_a_stop_ends_it_and_a_lost_session_is_not_tried_again() {
         let dir = tempfile::tempdir().unwrap();
         let rig = open(dir.path()).await;

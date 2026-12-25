@@ -15,7 +15,7 @@ when it merges.
 - Jobs: the assistant panel is now your list of jobs. Type what needs doing; Podium finds the project and starts an agent there by itself. It asks when it is not sure, or when a colleague you do not trust is asking. Answer its questions, follow its thread and reopen it when it is done.
 - The agent on a job posts what it is doing, asks you its questions and hands in its result in the job's thread. A job without a project works the same way with a helper, at most four at once; the others wait in line.
 - What you write to an agent in a job's thread is typed into its terminal once it is free: not over your unsent draft or an open menu.
-- A job keeps its agent: it comes back on its conversation after a crash, a stop or a restart of Podium, and hears what you wrote meanwhile. One that you stopped yourself waits until you write to it or start it. The job says when its agent waits in its terminal or stopped without a result.
+- A job keeps its agent: it comes back on its conversation after a crash, a stop or a restart of Podium, and hears what you wrote meanwhile. One that you stopped yourself waits until you write to it or start it. The job says when its agent waits in its terminal, stopped without a result or could not start.
 - Agents on jobs that change the same files are told about each other, and can see the other jobs in their project and leave each other a note (`job_list`, `job_handover`). The thread names the other job; on the Floor a line links the two desks.
 - An agent on a job makes its own git worktree when needed, without asking.
 - Trust a colleague from the question about their request or under Settings → Assistant → Colleagues: what they ask then starts at once.

@@ -371,6 +371,7 @@ pub struct Orchestrator {
     dispatcher: dispatch::Dispatcher,
     /// Which jobs are getting their agent back right now.
     reviving: lifecycle::Reviving,
+    waking: lifecycle::Waking,
     /// What is on its way to a colleague.
     outbox: outbox::Outbox,
     /// Global, cross-project agent settings (command override + default args
@@ -425,6 +426,7 @@ impl Orchestrator {
             answer_waiters: Mutex::default(),
             dispatcher: dispatch::Dispatcher::default(),
             reviving: Mutex::default(),
+            waking: lifecycle::Waking::default(),
             outbox: outbox::Outbox::default(),
             events,
             supervisor,
@@ -2696,10 +2698,11 @@ impl Orchestrator {
         );
         match &started {
             // The quit began between the insert and the start: drop the row,
-            // which would otherwise linger as never started. A sub-agent that
-            // could not start is not kept either: the caller gets the error,
-            // and its slot goes to the next one.
-            Err(e) if subagent.is_some() || matches!(e, CoreError::ShuttingDown) => {
+            // which would otherwise linger as never started. The agent of a job
+            // that could not start is not kept either: the caller gets the
+            // error, the job would not know it, and a helper's slot goes to the
+            // next one.
+            Err(e) if job.is_some() || matches!(e, CoreError::ShuttingDown) => {
                 let _ = self.remove_process_row(process_id);
                 if subagent.is_some() {
                     self.hub().fill_slots().await;

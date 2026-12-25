@@ -329,9 +329,9 @@ place.
   or "remember agent sessions" is off. If the conversation is gone, a new agent
   takes over with the whole thread, in the worktree of the first one if that is
   still there. The job says so when the agent waits in its
-  terminal, and when it stopped without a result (not for Windows, WSL and Auggie
-  agents). The agent of a finished job leaves after 10 minutes; a message brings
-  it back.
+  terminal, when it could not start, and when it stopped without a result (that
+  last one not for Windows, WSL and Auggie agents). The agent of a finished job
+  leaves after 10 minutes; a message brings it back.
 - **Jobs in the same files** — in a git repository an agent on your job makes its
   own worktree, without asking, when "suggest worktree" is on or another agent
   runs in that project. Agents that still change the same files are told about

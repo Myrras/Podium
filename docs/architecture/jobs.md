@@ -394,7 +394,10 @@ While `stopped` is set Podium does not bring the agent back (`resume_job_agent`,
 message waits for the user, whoever wrote it, and nothing goes out to them by
 itself. Every way of the user's own goes through a `user_*` function or a method of
 the job, so a new button only has to call one of those. With a result there it
-does not count: that is tidying up.
+does not count: that is tidying up. A stop is noted while the agent is still in
+the list and under its lock (`user_stops`): the watch takes an agent that is gone
+off its job, which nobody finds by that process any more. An agent whose job does
+not name it yet (it was started a moment ago) counts as well.
 
 | Action | Who | Counts as the user's |
 | ------ | --- | -------------------- |
@@ -451,7 +454,18 @@ job has nothing unheard: its agent comes back and waits.
 | exit nobody asked for, at work or with a message it did not get | resumed once ("Restarted after a crash") and told to go on; a second one within 10 minutes asks `Try again` |
 | stopped on request, or `/exit` | the status line "The agent is stopped. Write something to go on.", and nothing is owed any more |
 | it runs while the job says that | whoever started it: that line goes and it owes a result again (`runs_again`). Not on a `ready` or `done` job, which never says so |
+| at work without an agent (below) | what is wrong |
 | `done` for 10 minutes and idle that long | its process goes, the session stays with the job. Not with a draft or message waiting, or on screen. An office agent already ends with its result |
+
+**A job that says "Working" has an agent** that runs, waits in line, or is being
+started right now (`on_its_way`). `Watch::on_alone` keeps that rule for every way
+to lose one: a job that breaks it for a whole tick gets a question with the error
+and `Try again` when its agent could not start, one with `Go on` when it was cut
+off, and else the line "The agent is stopped…". With a question open to a
+colleague the error goes in the thread, with that same line. An agent of an
+earlier run gets `project_wait` (a minute) to come back with its project. The test
+`a_job_says_working_only_with_an_agent_that_is_there_or_on_its_way` goes through
+every state of a process and a helper: add a new one there.
 
 A prompt is read as in [Delivery](#delivery): what Claude Code reports, else what
 the UI or the output shows.

@@ -144,7 +144,9 @@ An exit without a result is `failed`, and an exit Podium caused is `stopped`; wh
 the job makes of either is in [Office](jobs.md#office). A queued one handed a slot
 by `fill_slots` is started outside the lock. A stop landing in between ends it
 (`subagent_unstarted`), and `do_start` re-checks the phase under the lock and
-refuses an ended one, so no untracked process is left.
+refuses an ended one, so no untracked process is left. One that cannot start is
+`failed` with the error. In both cases the watch has the job
+[say so](jobs.md#lifecycle).
 
 The user stops one like any other agent, with IPC `process_stop`
 ([who stopped it](jobs.md#who-stops-and-starts-an-agent)). A queued one stopped is
