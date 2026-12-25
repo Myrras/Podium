@@ -732,6 +732,10 @@ gone is not restored.
 Known limits: a shell alias or function called `claude` that adds flags is outside
 Podium's control; the user's own deny rules do not load.
 
+A choice of the user's (December 2026): it reads in the project folder itself, not
+in a clean copy, so uncommitted work and files git ignores are there as well, and
+can end up in what goes to a trusted colleague by itself.
+
 **Seen by others.** Its agent is named after the title of their request, and its
 terminal is about it. So over MCP it is "A colleague's request" to everyone, in
 a process and in the agent a to-do or scratchpad is assigned to
