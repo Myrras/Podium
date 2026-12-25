@@ -10,7 +10,7 @@ of `agents.json` (`AssistantSettings`, `assistant.rs`).
 | ------- | ------- |
 | `enabled` | default on. Off: the routine check does not run and no message goes to a job's agent by itself. A job the user types still runs, and agents at work go on |
 | `autonomy` | whether an agent starts on a job at once (`full`) or the job asks first (`propose-all`); one that only looks something up always starts. `confirm-destructive`, the default, does the same as `full`: an older Podium asked before the assistant stopped or removed something, and its files still say it. The UI shows the two choices |
-| `proactive` | default on: "Desktop notifications" ([Notifications](#notifications)) |
+| `desktopNotifications` | default on: "Desktop notifications" ([Notifications](#notifications)). 3.6's `proactive` was another switch ("Let the assistant speak first") and is not read |
 | `pollIntervalMinutes`, `sweepScope` | the [External sweep](#external-sweep) |
 | `colleagues` | whose requests start without asking ([Who asks](jobs.md#who-asks)) |
 | `onItText` | what a trusted colleague reads when an agent starts ([Outbox](jobs.md#outbox)) |
@@ -59,12 +59,14 @@ files are for the user only (0600), like `jobs.json`.
 ## Notifications
 
 Desktop notifications (toast, system notification and sound; `lib/notify.ts`) are
-the frontend's, all behind the "Desktop notifications" setting:
+the frontend's, all behind the "Desktop notifications" setting. With it off, the
+toast for a process that waits at a prompt stays, also on a job; its sound and
+system notification do not:
 
 | What | From | Not when |
 | ---- | ---- | -------- |
 | a job needs the user, has its result or has a message to send | `jobStore.ts`, once; also for a job it first hears of after missed events | the window is in front, it is the first list after the window loads, or that new job is `seen` |
-| an agent waits at a prompt | `agentActivityStore.ts`, once per episode | the user views it, or it is on a job (that says so itself), unless the job waits for a colleague |
+| a process waits at a prompt | `agentActivityStore.ts`, once per episode | the user views it, or notifications are on and it is on a job (that says so itself), unless the job waits for a colleague |
 | an agent crashed | `noteCrash` in `agentActivityStore.ts`, on `process:status` | the same |
 | an agent without a job finished | `agentFinished` | the user views it; a second one within a minute (its to-do and its result) |
 | the check keeps failing | `sweepFailed` | never: with notifications off it is a toast in the window |
@@ -200,5 +202,5 @@ On hand-off (re-checking enabled and the poll settings, and dropping entries of 
 source switched off since) `Orchestrator::take_in_messages` puts them on jobs: see
 [Intake](jobs.md#intake). Lists that changed while the sweep ran make it partial.
 With nothing
-to read or a zero interval no sweep runs at all; the `proactive` setting does not
+to read or a zero interval no sweep runs at all; the `desktopNotifications` setting does not
 affect it.

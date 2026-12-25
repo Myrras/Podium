@@ -737,13 +737,13 @@ export function assistantEnabledSet(enabled: boolean): Promise<boolean> {
 }
 
 /** Whether desktop notifications are on. */
-export function assistantProactivityGet(): Promise<boolean> {
-  return invoke("assistant_proactivity_get");
+export function assistantNotificationsGet(): Promise<boolean> {
+  return invoke("assistant_notifications_get");
 }
 
 /** Turn them on or off; returns what was stored. */
-export function assistantProactivitySet(enabled: boolean): Promise<boolean> {
-  return invoke("assistant_proactivity_set", { enabled });
+export function assistantNotificationsSet(enabled: boolean): Promise<boolean> {
+  return invoke("assistant_notifications_set", { enabled });
 }
 
 /** Settings for the proactive external-source (Slack/Teams) polling sweep. */

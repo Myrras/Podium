@@ -9,7 +9,7 @@
 //! the check keeps failing. One sweep runs at a time: a tick while one still
 //! runs is skipped.
 //!
-//! It runs whenever the assistant is on; the `proactive` setting only gates
+//! It runs whenever the assistant is on; the `desktop_notifications` setting only gates
 //! desktop notifications (the frontend's call). The poll settings are read on
 //! every tick, so a changed interval or source applies without a restart.
 //!

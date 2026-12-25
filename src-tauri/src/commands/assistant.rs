@@ -92,17 +92,17 @@ pub async fn assistant_enabled_set(
 
 /// Whether Podium sends desktop notifications.
 #[tauri::command]
-pub async fn assistant_proactivity_get(state: State<'_, AppState>) -> Result<bool, IpcError> {
-    Ok(state.orchestrator.assistant_proactivity())
+pub async fn assistant_notifications_get(state: State<'_, AppState>) -> Result<bool, IpcError> {
+    Ok(state.orchestrator.desktop_notifications())
 }
 
 /// Turn those on or off; returns what was stored.
 #[tauri::command]
-pub async fn assistant_proactivity_set(
+pub async fn assistant_notifications_set(
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<bool, IpcError> {
-    Ok(state.orchestrator.set_assistant_proactivity(enabled)?)
+    Ok(state.orchestrator.set_desktop_notifications(enabled)?)
 }
 
 /// How often the assistant sweeps the user's external sources, and which of

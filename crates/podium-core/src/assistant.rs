@@ -40,9 +40,11 @@ pub struct AssistantSettings {
     /// by itself. Defaults to on — also for an `agents.json` written before this field existed.
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// Whether Podium sends desktop notifications. Defaults to on — also for an `agents.json` written before this field existed.
+    /// Whether Podium sends system notifications and plays their sound. On by
+    /// default, also over an older file: 3.6's `proactive` ("Let the
+    /// assistant speak first") is another switch and is not read.
     #[serde(default = "default_true")]
-    pub proactive: bool,
+    pub desktop_notifications: bool,
     /// How often (in minutes) the slow lane sweeps the enabled external
     /// sources; **0 turns it off**. Defaults to 5, also for an
     /// `agents.json` written before this field existed, and never less
@@ -90,7 +92,7 @@ impl Default for AssistantSettings {
         Self {
             autonomy: AutonomyMode::default(),
             enabled: true,
-            proactive: true,
+            desktop_notifications: true,
             poll_interval_minutes: DEFAULT_POLL_INTERVAL_MINUTES,
             sweep_scope: SweepScope::default(),
             colleagues: Vec::new(),
@@ -142,7 +144,7 @@ pub struct AssistantPolling {
 
 impl AssistantPolling {
     /// Whether the sweep should run at all: an interval and something to look
-    /// at. (`proactive` only gates desktop notifications, not the sweep.)
+    /// at. (`desktop_notifications` does not gate the sweep.)
     pub fn is_active(&self) -> bool {
         self.interval_minutes > 0 && (self.scans_slack() || self.scans_teams())
     }
@@ -485,14 +487,21 @@ mod tests {
     }
 
     #[test]
-    fn proactivity_defaults_to_on_including_for_older_settings_files() {
-        assert!(AssistantSettings::default().proactive);
-        // An `agents.json` written before the field existed must not read as
-        // "the user switched notifications off".
-        let legacy: AssistantSettings =
-            serde_json::from_str(r#"{"autonomy":"full"}"#).expect("legacy settings");
-        assert!(legacy.proactive);
-        assert_eq!(legacy.autonomy, AutonomyMode::Full);
+    fn desktop_notifications_are_on_also_over_an_older_settings_file() {
+        assert!(AssistantSettings::default().desktop_notifications);
+        // Neither a file without the field nor one with 3.6's switch off says
+        // that the user turned the notifications off.
+        for older in [
+            r#"{"autonomy":"full"}"#,
+            r#"{"autonomy":"full","proactive":false}"#,
+        ] {
+            let settings: AssistantSettings = serde_json::from_str(older).expect("older");
+            assert!(settings.desktop_notifications, "{older}");
+            assert_eq!(settings.autonomy, AutonomyMode::Full);
+        }
+        let off: AssistantSettings =
+            serde_json::from_str(r#"{"desktopNotifications":false}"#).expect("settings");
+        assert!(!off.desktop_notifications);
     }
 
     #[test]

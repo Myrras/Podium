@@ -753,6 +753,12 @@ const JOB_ALLOW_RULES: &[&str] = &[
 /// do without asking: merging a PR/MR, and making a tag or a release. `ask`
 /// also holds in `bypassPermissions`, and shows on the job as a question.
 /// Force pushing and pushing a tag are in [`PUSH_DENY_RULES`].
+///
+/// Through the API only what merges is asked, not every command with "merge"
+/// in it: reading merge requests is daily work. A path counts when it ends
+/// there: nothing, a space, `?` (also as `\?`), a quote or a `/` follows it.
+/// A GraphQL query from a file cannot be read, so the file's name has to do.
+/// A tag can have any name, so listing them cannot be told from making one.
 // shortcut: like the rules above these match the command's text, so another
 // spelling (`git -C dir tag`, a script) gets past them. A PreToolUse hook is
 // the way up.
@@ -760,8 +766,40 @@ const JOB_ASK_RULES: &[&str] = &[
     "Bash(gh pr merge*)",
     "Bash(glab mr merge*)",
     "Bash(glab mr accept*)",
-    "Bash(gh api*merge*)",
-    "Bash(glab api*merge*)",
+    "Bash(gh api*/merge)",
+    "Bash(gh api*/merge *)",
+    "Bash(gh api*/merge?*)",
+    "Bash(gh api*/merge'*)",
+    "Bash(gh api*/merge\"*)",
+    "Bash(gh api*/merge/*)",
+    r"Bash(gh api*/merge\\\\*)",
+    "Bash(gh api*/merges)",
+    "Bash(gh api*/merges *)",
+    "Bash(gh api*/merges?*)",
+    "Bash(gh api*/merges'*)",
+    "Bash(gh api*/merges\"*)",
+    "Bash(gh api*/merges/*)",
+    r"Bash(gh api*/merges\\\\*)",
+    "Bash(gh api*/merge-upstream*)",
+    "Bash(gh api*mergePullRequest*)",
+    "Bash(gh api*enablePullRequestAutoMerge*)",
+    "Bash(gh api*mergeBranch*)",
+    "Bash(gh api*enqueuePullRequest*)",
+    "Bash(gh api*query=@*merge*)",
+    "Bash(gh api*--input*merge*)",
+    "Bash(glab api*/merge)",
+    "Bash(glab api*/merge *)",
+    "Bash(glab api*/merge?*)",
+    "Bash(glab api*/merge'*)",
+    "Bash(glab api*/merge\"*)",
+    "Bash(glab api*/merge/*)",
+    r"Bash(glab api*/merge\\\\*)",
+    // GitLab also takes the format as an extension.
+    "Bash(glab api*/merge.*)",
+    "Bash(glab api*/merge_trains/merge_requests/*)",
+    "Bash(glab api*mergeRequestAccept*)",
+    "Bash(glab api*query=@*merge*)",
+    "Bash(glab api*--input*merge*)",
     "Bash(git tag *)",
     "Bash(gh release create*)",
     "Bash(glab release create*)",
@@ -1049,6 +1087,9 @@ fn identity_prompt(ctx: &AgentLaunchCtx) -> String {
         ctx.process_id, ctx.project_id
     );
     prompt.push_str(JOBS_NOTE);
+    if ctx.on_job {
+        prompt.push_str(TAGS_NOTE);
+    }
     if !ctx.named {
         prompt.push_str(
             " This session has only a placeholder name: as your first action \
@@ -1122,6 +1163,10 @@ const JOBS_NOTE: &str = " When you have finished your work, call the podium job_
      in the terminal. Messages typed into this session while you work come from \
      the user, unless they start with a label saying otherwise.";
 
+/// What an agent on a job is told about [`JOB_ASK_RULES`] in the way of reading.
+const TAGS_NOTE: &str = " `git tag` asks the user, so read tags with \
+     `git for-each-ref refs/tags` or `git describe --tags`.";
+
 /// The identity of a helper: it belongs to no project, works on one job and
 /// hands the result in with `job_done`, the call Podium waits for to mark it
 /// done. Its project id is deliberately not mentioned: that scope is Podium's
@@ -1141,6 +1186,10 @@ fn subagent_identity_prompt(ctx: &AgentLaunchCtx, kind: SubagentKind) -> String 
              need it, say so as follow-up in your result."
         }
     };
+    let tags = match kind {
+        SubagentKind::Full => TAGS_NOTE,
+        SubagentKind::Lookup => "",
+    };
     format!(
         "You run as a Podium-managed agent on one job: a request with its \
          own thread, which the user reads. Your process_id is {}. You \
@@ -1159,7 +1208,7 @@ fn subagent_identity_prompt(ctx: &AgentLaunchCtx, kind: SubagentKind) -> String 
          after job_done and brings it back when someone writes on the job \
          again. Messages typed into this session come from the user, unless \
          they start with a label saying otherwise. Never start agents \
-         yourself (no spawn_agent). {rights}",
+         yourself (no spawn_agent). {rights}{tags}",
         ctx.process_id
     )
 }
@@ -2087,6 +2136,46 @@ mod tests {
         assert!(JOBS_NOTE.split_whitespace().count() < 120);
     }
 
+    /// `git tag` is asked on a job, so its agent is told how to read them.
+    #[test]
+    fn an_agent_on_a_job_is_told_how_to_read_tags() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mcp = test_mcp(&dir);
+        let identity = |kind, on_job| {
+            let ctx = AgentLaunchCtx {
+                project_id: ProjectId::new(),
+                process_id: ProcessId::new(),
+                project_root: Path::new("/tmp"),
+                wsl: None,
+                prompt: None,
+                extra_args: &[],
+                command_override: None,
+                mcp: Some(&mcp),
+                named: true,
+                worktree: false,
+                worktree_name: None,
+                suggest_worktree: false,
+                subagent: kind,
+                on_job,
+                only_reads: false,
+                job_files: &[],
+                caller_key: None,
+            };
+            let plan = CLAUDE_CODE.build_launch(&ctx).expect("build_launch");
+            value_after(&split_command(&plan.command), "--append-system-prompt")
+        };
+        for (kind, on_job, told) in [
+            (None, true, true),
+            (None, false, false),
+            (Some(SubagentKind::Full), true, true),
+            (Some(SubagentKind::Lookup), true, false),
+        ] {
+            let blurb = identity(kind, on_job);
+            let reads = blurb.contains("`git for-each-ref refs/tags` or `git describe --tags`");
+            assert_eq!(reads, told, "{kind:?} {on_job}: {blurb}");
+        }
+    }
+
     /// A Claude Code launch for a helper.
     fn subagent_tokens(
         kind: SubagentKind,
@@ -2581,7 +2670,43 @@ mod tests {
             "glab mr merge 12",
             "glab mr accept 12",
             "gh api -X PUT repos/example/shop/pulls/12/merge",
+            "gh api repos/example/shop/pulls/12/merge -X PUT",
+            "gh api --method=PUT /repos/example/shop/pulls/12/merge",
+            "gh api repos/{owner}/{repo}/pulls/12/merge -f merge_method=squash",
+            "gh api --method PUT https://api.github.com/repos/example/shop/pulls/12/merge -f a=b",
+            "gh api 'repos/example/shop/pulls/12/merge' -X PUT",
+            "gh api -X PUT \"repos/example/shop/pulls/12/merge\"",
+            "gh api -X PUT repos/example/shop/pulls/12/merge?merge_method=squash",
+            "gh api -X PUT repos/example/shop/pulls/12/merge/",
+            r"gh api -X PUT repos/example/shop/pulls/12/merge\?merge_method=squash",
+            "gh api repos/example/shop/merges -f base=main -f head=topic",
+            "gh api -f base=main -f head=topic repos/example/shop/merges",
+            "gh api 'repos/example/shop/merges' -f base=main",
+            "gh api \"repos/example/shop/merges\" -f base=main",
+            "gh api repos/example/shop/merges?x=1 -f base=main",
+            "gh api repos/example/shop/merges/ -f base=main",
+            r"gh api repos/example/shop/merges\?x=1 -f base=main",
+            "gh api repos/example/shop/merge-upstream -f branch=main",
+            "gh api graphql -f query='mutation { mergePullRequest(input: {}) { id } }'",
+            "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { id } }'",
+            "gh api graphql -f query='mutation { mergeBranch(input: {}) { id } }'",
+            "gh api graphql -f query='mutation { enqueuePullRequest(input: {}) { id } }'",
+            "gh api graphql -F query=@merge.graphql",
+            "gh api graphql --input merge.json",
             "glab api -X PUT projects/1/merge_requests/12/merge",
+            "glab api projects/a%2Fshop/merge_requests/12/merge --method PUT -f squash=true",
+            "glab api --method=PUT /projects/1/merge_requests/12/merge -f merge_when_pipeline_succeeds=true",
+            "glab api -X PUT https://gitlab.example.com/api/v4/projects/1/merge_requests/12/merge",
+            "glab api -X PUT projects/1/merge_requests/12/merge?merge_when_pipeline_succeeds=true",
+            "glab api -X PUT 'projects/1/merge_requests/12/merge'",
+            "glab api -X PUT \"projects/1/merge_requests/12/merge\"",
+            "glab api -X PUT projects/1/merge_requests/12/merge/",
+            "glab api -X PUT projects/1/merge_requests/12/merge.json",
+            r"glab api -X PUT projects/1/merge_requests/12/merge\?squash=true",
+            "glab api -X POST projects/1/merge_trains/merge_requests/12",
+            "glab api graphql -f query='mutation { mergeRequestAccept(input: {}) { errors } }'",
+            "glab api graphql -F query=@merge.graphql",
+            "glab api graphql --input=merge.json",
             "git tag v1.0",
             "git tag -a v1.0 -m x",
             "gh release create v1.0",
@@ -2595,6 +2720,32 @@ mod tests {
                 must_ask.iter().any(|cmd| bash_rule_matches(&rule, cmd)),
                 "{rule}"
             );
+            // `--disallowedTools` gets them as one list.
+            assert!(!rule.contains(','), "{rule}");
+        }
+        for cmd in [
+            "glab api projects/1/merge_requests",
+            "glab api projects/1/merge_requests?state=opened",
+            "glab api 'projects/1/merge_requests?state=merged&order_by=merged_at'",
+            "glab api projects/1/merge_requests/12",
+            "glab api projects/1/merge_requests/12/notes",
+            "glab api projects/1/merge_requests/12/approvals",
+            "glab api projects/1/merge_requests/12/merge_ref",
+            "glab api projects/1/merge_trains",
+            "glab api projects/1 --jq .merge_method",
+            "gh api repos/example/shop/pulls --jq '.[].merged_at'",
+            "gh api 'repos/example/shop/pulls?state=closed' --jq 'map(select(.merged_at))'",
+            "gh api repos/example/shop/pulls/12/reviews",
+            "gh api repos/example/shop --jq .allow_squash_merge",
+            "gh api graphql -f query='query { pullRequests(states: MERGED) { mergedAt } }'",
+            "gh api search/issues?q=author:@me+is:merged",
+            "gh pr view 12 --json mergedAt",
+            "glab mr list --merged",
+            "git log --merges",
+            "git for-each-ref refs/tags",
+            "git describe --tags",
+        ] {
+            assert!(!hits("ask", cmd), "asked: {cmd}");
         }
         for cmd in [
             "git push --force",

@@ -90,7 +90,10 @@ fn a_data_folder_of_3_6_keeps_its_settings_and_its_memory() {
     assert_eq!(settings.remove_exited_agents_after_minutes, 30);
     assert_eq!(settings.assistant.autonomy, AutonomyMode::ProposeAll);
     assert!(!settings.assistant.enabled);
-    assert!(!settings.assistant.proactive);
+    // 3.6's "Let the assistant speak first" is another switch: the alerts stay on.
+    let assistant = serde_json::to_value(&settings.assistant).unwrap();
+    assert_eq!(assistant["desktopNotifications"], true, "{assistant}");
+    assert!(assistant.get("proactive").is_none(), "{assistant}");
     assert_eq!(settings.assistant.poll_interval_minutes, 60);
     assert_eq!(settings.issues.setups[0].name, "Work");
     assert_eq!(settings.issues.projects.len(), 1);

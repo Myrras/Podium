@@ -19,8 +19,8 @@ const notifyAssistant = vi.fn();
 vi.mock("../lib/notify", () => ({
   notifyAssistant: (title: string, body: string) =>
     notifyAssistant(title, body),
-  notifyAgentWaiting: (name: string, isAgent?: boolean) =>
-    notifyAgentWaiting(name, isAgent),
+  notifyAgentWaiting: (name: string, isAgent: boolean, desktop: boolean) =>
+    notifyAgentWaiting(name, isAgent, desktop),
 }));
 
 const processReportWaiting = vi.fn<(id: string) => Promise<void>>();
@@ -171,7 +171,7 @@ describe("agentActivityStore", () => {
     expect(useAgentActivityStore.getState().activity).toEqual({
       "sub-1": "waiting",
     });
-    expect(notifyAgentWaiting).toHaveBeenCalledWith("Repo sweep", true);
+    expect(notifyAgentWaiting).toHaveBeenCalledWith("Repo sweep", true, true);
     // Reported like any agent, so its job hears of it at once.
     expect(processReportWaiting).toHaveBeenCalledWith("sub-1");
   });
@@ -285,7 +285,7 @@ describe("agentActivityStore", () => {
     tick();
     expect(useAgentActivityStore.getState().activity.a1).toBe("waiting");
     expect(notifyAgentWaiting).toHaveBeenCalledOnce();
-    expect(notifyAgentWaiting).toHaveBeenCalledWith("claude", true);
+    expect(notifyAgentWaiting).toHaveBeenCalledWith("claude", true, true);
 
     // The assistant is told too, so it can say what the agent is asking for
     // instead of waiting out the watcher's silence timer.
@@ -317,7 +317,7 @@ describe("agentActivityStore", () => {
 
     tick();
     expect(useAgentActivityStore.getState().activity.t1).toBe("waiting");
-    expect(notifyAgentWaiting).toHaveBeenCalledWith("shell", false);
+    expect(notifyAgentWaiting).toHaveBeenCalledWith("shell", false, true);
     // Only agents are reported to the assistant — it reasons about those.
     expect(processReportWaiting).not.toHaveBeenCalled();
   });
@@ -397,13 +397,34 @@ describe("agentActivityStore", () => {
     expect(notifyAgentWaiting).toHaveBeenCalledTimes(1);
   });
 
-  it("does not notify an agent waiting when desktop notifications are off", () => {
+  it("still says in the window that an agent waits with notifications off", () => {
     viewport.mockReturnValue("Do you want to proceed?\n❯ 1. Yes");
-    useAssistantStore.setState({ proactive: false });
+    useAssistantStore.setState({ desktopNotifications: false });
+    // Its job says nothing then, so it does not stand in for the toast.
+    useJobStore.getState().applyJobs([
+      {
+        id: "job-1",
+        title: "Fix the sample export",
+        state: "working",
+        origin: { type: "you" },
+        agent: { name: "Export", processId: "a1" },
+        statusLine: "",
+        attachments: [],
+        linked: [],
+        seen: true,
+        createdAt: "2026-01-01T10:00:00Z",
+        updatedAt: "2026-01-01T10:00:00Z",
+      },
+    ]);
     seed([proc("a1", AGENT, RUNNING)]);
     tick();
-    useAssistantStore.setState({ proactive: true });
-    expect(notifyAgentWaiting).not.toHaveBeenCalled();
+    useAssistantStore.setState({ desktopNotifications: true });
+    useJobStore.getState().applyJobs([]);
+    expect(notifyAgentWaiting).toHaveBeenCalledExactlyOnceWith(
+      "a1",
+      true,
+      false,
+    );
   });
 
   it("viewing the prompt before any ping also acknowledges the episode", () => {
@@ -493,7 +514,7 @@ describe("agentActivityStore", () => {
         activity: "waiting",
         waitingFor: "permission",
       });
-      expect(notifyAgentWaiting).toHaveBeenCalledWith("claude", true);
+      expect(notifyAgentWaiting).toHaveBeenCalledWith("claude", true, true);
       expect(processReportWaiting).toHaveBeenCalledWith("a1");
 
       tick({ a1: waiting });
@@ -625,9 +646,9 @@ describe("agentActivityStore", () => {
       useProcessStore.setState({ activeProcessId: "a1" });
       noteCrash("a1", CRASHED);
       vi.mocked(document.hasFocus).mockReturnValue(false);
-      useAssistantStore.setState({ proactive: false });
+      useAssistantStore.setState({ desktopNotifications: false });
       noteCrash("a1", CRASHED);
-      useAssistantStore.setState({ proactive: true });
+      useAssistantStore.setState({ desktopNotifications: true });
       expect(notifyAssistant).not.toHaveBeenCalled();
     });
 
