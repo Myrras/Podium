@@ -242,7 +242,9 @@ a job is often one long turn. Git runs on a blocking thread and only reads.
   never starts one, again only when a file is added. One whose job is `ready` gets none: it would start working
   again. What was told is kept in memory, so once more after a restart. An agent
   on a colleague's job reads "another job", without the title or the tools; the
-  title of a colleague's job is "A colleague's request", as in `job_list`.
+  title of a colleague's job is "A colleague's request", as in `job_list`, which
+  shows no status line and no files for it either: its agent wrote those after
+  reading what they asked. A message names only files that both agents changed.
 - **Gone**: the links are set anew on every check and drop at once when a
   job is `done` or the agent of one at work stops. They keep a job's place in the
   list (`JobStore::set_links`) and are cleared on load.
