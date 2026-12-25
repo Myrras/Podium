@@ -61,7 +61,8 @@ impl Waking {
 }
 
 const RESTARTED: &str = "Restarted after a crash";
-const NEW_AGENT: &str = "The agent's session could not be picked up again, so a new agent took \
+pub(super) const NEW_AGENT: &str =
+    "The agent's session could not be picked up again, so a new agent took \
      over with this whole thread.";
 
 /// A job left at work for longer than this is not picked up unasked.
@@ -1783,6 +1784,77 @@ mod tests {
         assert!(!prompt.contains("the git worktree at"), "{prompt}");
         assert_eq!(rig.job(id).dispatch.worktree, OwnWorktree::Due);
         rig.orch.shutdown().await;
+    }
+
+    /// Started again by hand without a session to go on with, on its own row.
+    #[tokio::test]
+    #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
+    async fn a_restart_by_hand_without_a_session_starts_with_the_thread() {
+        for restarts in [true, false] {
+            let rig = Rig::new().await;
+            let root = rig.dir.path().join("webshop");
+            let git = std::process::Command::new("git")
+                .args(["init", "--quiet"])
+                .arg(&root)
+                .status();
+            assert!(git.unwrap().success());
+            let origin = JobOrigin::You;
+            let job = rig
+                .orch
+                .job_create("Fix the footer", Some(rig.project), origin, vec![]);
+            let id = job.await.unwrap().id;
+            let (process, _) = rig.running(id).await;
+            rig.told(process, "worktree>").await;
+            rig.orch.job_send(id, "And PEARS").await.unwrap();
+            rig.told(process, "And PEARS^M").await;
+            rig.cli.stored.store(false, Ordering::SeqCst);
+            let again = async || match restarts {
+                true => rig.orch.user_restart_process(process).await.unwrap(),
+                false => {
+                    rig.orch.stop_process(process).await.unwrap();
+                    rig.orch.wait_until_stopped(process).await.unwrap();
+                    rig.orch.user_start_process(process).await.unwrap();
+                }
+            };
+
+            // It made no worktree yet, so it is still told to.
+            again().await;
+            let session = || rig.job(id).summary.agent.unwrap().session_id.unwrap();
+            let line = format!("--session-id {} worktree>", session());
+            let screen = rig.told(process, &line).await;
+            let (_, second) = screen.rsplit_once("<Fix the footer").unwrap();
+            assert!(second.contains("And PEARS"), "{second}");
+            assert!(!second.contains("nothing to do now"), "{second}");
+            assert!(!second.contains("the git worktree at"), "{second}");
+
+            let made = root.join(".podium/worktrees/footer");
+            std::fs::create_dir_all(&made).unwrap();
+            rig.orch.note_worktree(process, made.clone());
+            again().await;
+            let screen = rig
+                .told(process, &format!("--session-id {}>", session()))
+                .await;
+            let (_, third) = screen.rsplit_once("<Fix the footer").unwrap();
+            assert!(third.contains("the git worktree at"), "{third}");
+            let job = rig.job(id);
+            assert_eq!(job.summary.state, JobState::Working);
+            assert_eq!(job.dispatch.owes, Owes::Result);
+            assert_eq!(rig.orch.worktree_of(process), Some(made));
+            let news = job.thread.iter().filter(|e| e.text == NEW_AGENT);
+            assert_eq!(news.count(), 2);
+
+            // Handed in: there is nothing to do over again.
+            rig.orch.jobs.finish(id, "It works", None).unwrap();
+            again().await;
+            let screen = rig
+                .told(process, &format!("--session-id {}>", session()))
+                .await;
+            let (_, fourth) = screen.rsplit_once("<Fix the footer").unwrap();
+            assert!(fourth.contains("nothing to do now"), "{fourth}");
+            assert_eq!(rig.job(id).summary.state, JobState::Ready);
+            assert_eq!(rig.orch.list_processes(None).len(), 1);
+            rig.orch.shutdown().await;
+        }
     }
 
     #[tokio::test]

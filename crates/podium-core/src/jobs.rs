@@ -1468,8 +1468,9 @@ impl JobStore {
                 job.summary.status_line.clear();
             }
             if !knows.is_empty() {
+                let at_work = at_work(&job.summary, &job.dispatch);
                 let notes = &mut job.dispatch;
-                if notes.has_work() {
+                if at_work || notes.has_work() {
                     notes.owes = Owes::Result;
                 }
                 notes.go_on = false;

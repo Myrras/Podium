@@ -460,7 +460,10 @@ that out (`RestartCommands::resume_on_job`, also for a restart by hand).
 `create_worktree` makes it `Made`. Every start in a project is built by `job_spawn`:
 the name, colour and worktree of the job, and never an offer of a worktree in the
 terminal. Its rights, files, model and effort follow in `spawn_agent_core`. The one
-exception is a restart on the same row, which runs the line it had.
+exception is a restart on the same row, which runs the line it had. By hand and
+without a session to go on with, that line starts with the whole thread instead of
+the first prompt (`tell_thread`), and leaves the worktree to make out when the one
+that was made is still there; the thread says that a new agent took over.
 A new agent goes through `spawn_job_agent`, so by
 the rules for any new one, with one exception: while the worktree of the one before
 it is still there, it is not told to make one but to look at what is in that folder
@@ -517,6 +520,9 @@ and the agent of a `done` job stays away.
 
 What is left open:
 
+- An agent without sessions (Auggie, or one whose own arguments pick the session)
+  does run its first line again when it is restarted by hand. A message on the job
+  gives it the whole thread.
 - An agent that reports no state (Windows, WSL, Auggie) is not told that it
   stopped without a result: it may sit at a prompt nobody saw, and the Enter would
   answer that.

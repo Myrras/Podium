@@ -24,7 +24,9 @@ use crate::error::{CoreError, CoreResult};
 use crate::events::{EventBus, PodiumEvent};
 use crate::ids::{CommentId, JobId, LinkId, TodoId};
 use crate::ids::{ProcessId, ProjectId, ScratchpadId};
-use crate::jobs::{defuse, JobAgent, JobOrigin, JobState, JobStore, Owes, OwnWorktree, Place};
+use crate::jobs::{
+    defuse, JobAgent, JobOrigin, JobState, JobStore, Owes, OwnWorktree, Place, ThreadFrom,
+};
 use crate::platform::WslBackend;
 use crate::process::pty::{ExitCallback, PtyProcess, TermChunk};
 use crate::process::scrollback::{OutputActivity, ScrollbackBuffer};
@@ -3309,12 +3311,18 @@ impl Orchestrator {
                 _ => None,
             }
         };
+        let mut told = None;
         let relaunch = match restart {
-            Some((adapter, session, wsl)) => {
+            Some((adapter, mut session, wsl)) => {
                 let stored = self.session_stored(&adapter, &session.id, wsl).await;
+                let stored = stored && !session.resume_failed;
                 // Nothing about a worktree for the agent of a job, unless it
                 // still has to make it.
                 let job = self.jobs.by_process(id).and_then(|j| self.jobs.get(j).ok());
+                if let Some(job) = job.as_ref().filter(|_| !stored) {
+                    let knows = self.tell_thread(job, &mut session.commands, wsl)?;
+                    told = Some((job.summary.id, knows));
+                }
                 let settled = job.is_some_and(|j| j.dispatch.worktree != OwnWorktree::Due);
                 Some(restart_launch(&session, stored, settled))
             }
@@ -3328,7 +3336,12 @@ impl Orchestrator {
             true,
             relaunch,
             job.map(|job| (&*self.jobs, job)),
-        )
+        )?;
+        if let Some((job, knows)) = told {
+            self.link_agent(job, id, &knows);
+            self.job_add_entry(job, ThreadFrom::Podium, lifecycle::NEW_AGENT)?;
+        }
+        Ok(())
     }
 
     /// Stop a stuck agent and put a fresh one on the same work, with the

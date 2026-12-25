@@ -16,13 +16,14 @@ use uuid::Uuid;
 
 use super::office::{OnJob, WAITING_IN_LINE};
 use super::{AgentSpawn, Orchestrator, LOCK_POISONED};
+use crate::agent::RestartCommands;
 use crate::assistant::{attachment_problem, Attachment, AutonomyMode, MAX_ATTACHMENTS};
 use crate::error::{CoreError, CoreResult};
 use crate::ids::{JobId, ProjectId, TodoId};
 use crate::jobs::{
-    always_for, defuse, one_line, Asked, DispatchNotes, Job, JobAgent, JobOrigin, JobProject,
-    JobState, JobSummary, Owes, OwnWorktree, Place, QuestionTo, ThreadEntry, ThreadFrom, CANCEL,
-    GO_ON, IGNORE, MAX_OPTIONS, MAX_OPTION_CHARS, START,
+    always_for, at_work, defuse, one_line, Asked, DispatchNotes, Job, JobAgent, JobOrigin,
+    JobProject, JobState, JobSummary, Owes, OwnWorktree, Place, QuestionTo, ThreadEntry,
+    ThreadFrom, CANCEL, GO_ON, IGNORE, MAX_OPTIONS, MAX_OPTION_CHARS, START,
 };
 use crate::router::{self, Choice, Routed, RouterConfig, Said};
 use crate::subagent::{SubagentKind, SubagentPhase};
@@ -646,6 +647,37 @@ impl Orchestrator {
             self.note_left_out(id, left_out)?;
         }
         Ok(())
+    }
+
+    /// Have a new session on the row of the agent of `job` start with the thread
+    /// so far, not with what the first one was told, and in the worktree that
+    /// one made. Returns what it knows then.
+    pub(super) fn tell_thread(
+        &self,
+        job: &Job,
+        commands: &mut RestartCommands,
+        wsl: Option<&crate::platform::WslBackend>,
+    ) -> CoreResult<Vec<ThreadEntry>> {
+        let mut job = job.clone();
+        // Its stop took that off the job.
+        if at_work(&job.summary, &job.dispatch) {
+            job.dispatch.owes = Owes::Result;
+        }
+        let root = job.summary.project.as_ref().map(|p| p.root.as_str());
+        let (prompt, (_, unread)) = self.job_prompt(&job, &self.open_projects(), wsl, root);
+        commands.prompt = Some(crate::platform::quote_arg_in(wsl, &prompt)?);
+        if made_worktree(&job).is_some() {
+            if let Some(tail) = commands.tail_on_job.take() {
+                commands.tail = tail;
+            }
+        }
+        let Job {
+            mut thread,
+            dispatch,
+            ..
+        } = job;
+        thread.retain(|e| !dispatch.withheld(e.id) && !unread.contains(&e.id));
+        Ok(thread)
     }
 
     /// Say in the thread that not every rule reached the agent, once.
