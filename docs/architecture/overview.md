@@ -47,8 +47,9 @@ podium/
 └─ src/                        # React + Vite frontend
    ├─ components/              # Sidebar, ProcessRow, TodoSubsection, TerminalPane/View, StatusDot, modals, …
    │  ├─ jobs/                 # job list, card, thread, composer and question (assistant panel)
+   │  ├─ routines/             # the routines screen: list, form, tool picker, summary
    │  └─ floor/                # Floor mode: map, rooms, desks with their jobs and the lines between them, front desk with its tray and paper flight
-   ├─ state/                   # Zustand stores (project, process, todo, job, layout, settings, theme, toast)
+   ├─ state/                   # Zustand stores (project, process, todo, job, routine, layout, settings, theme, toast)
    ├─ lib/                     # terminalRegistry, termProtocol, useAgentActivity, jobs (grouping, who asked), motion, …
    └─ ipc/                     # typed command wrappers + event listeners + hand-written types
 ```

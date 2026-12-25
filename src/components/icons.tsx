@@ -46,6 +46,7 @@ import {
   Play,
   Square,
   CircleStop,
+  Repeat,
   RotateCw,
   Plus,
   Folder,
@@ -122,6 +123,7 @@ export const StopIcon = icon(Square);
 // The floor modal's Stop: next to the header text a hollow square read as a checkbox.
 export const CircleStopIcon = icon(CircleStop);
 export const RestartIcon = icon(RotateCw);
+export const RoutineIcon = icon(Repeat);
 export const CheckIcon = icon(Check);
 export const CopyIcon = icon(Copy);
 export const CaretIcon = icon(ChevronRight); // rotates 90° on expand (CSS)

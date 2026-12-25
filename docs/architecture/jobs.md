@@ -859,3 +859,29 @@ and an error only for what never will.
 
 A tool added to `mcp/job_tools.rs` belongs in `JOB_TOOLS` or
 `PROJECT_JOB_TOOLS`. The lookup route has only those in `JOB_TOOLS`.
+
+## Routines screen
+
+A routine makes jobs by itself or with Run now; `JobSummary.routine` says which
+one a job is a run of. The screen is one `Modal` (`RoutinesModal`, mounted in
+`App.tsx`, so both modes have the same one). `RoutinesButton` opens it, in the
+assistant panel's header and on the front desk beside the tray; `RoutineLink` on
+a job's card and thread opens one routine. The panel itself is too narrow for
+servers with 85 tools.
+
+- **State.** `src/state/routineStore.ts` follows `routines:changed`, like the
+  jobs, and holds what is open (`at`). Its commands reject; the screen shows the
+  refusal beside the button. `showJob` (`src/lib/showJob.ts`) opens a job in
+  either mode; the panel takes it from `jobStore.wanted`.
+- **How it went** (`lastRun`): a run that waits, still goes or failed stays in
+  view when later ones were skipped.
+- **Form.** The draft (`routine:<id|new>`) holds the fields of every kind of
+  schedule. Saving one with a new schedule switches it on; one that was off stays
+  off. Esc goes back to the list, there it closes the dialog.
+- **Tools.** `useInventory` asks the chosen place and drops an answer for a place
+  that is no longer chosen. A chosen tool the inventory does not have stays
+  chosen, is named with the reason, and only goes when the user takes it away,
+  also after a change of place. A stored routine has names only: which tools read
+  is known from the inventory, and without it nothing is said to only read.
+- `RoutineSummary` shows a whole routine as plain text, to read before saying yes
+  to it.
