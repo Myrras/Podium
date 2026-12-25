@@ -65,7 +65,7 @@ subscription stays mounted in App. `Floor` calls `floorStore.reset()` on unmount
   `useSyncExternalStore` over `subscribeRooms`, which skips layout-store
   changes that leave `floorPositions` and `floorDeskOrder` alone.
   `grown` tracks which rooms grew at the latest size change, for `layoutRooms`.
-- `camera.ts`: `jumpTo("all" | projectId)` (animated), `zoomBy`, `showAgent`.
+- `camera.ts`: `jumpTo("all" | projectId)` (animated), `zoomBy`.
 - `startAgent.ts`: `startAgentIn` for the nameplate +. As assistant context it
   attaches one project at most (`setSelectedProject`); × on its chip detaches
   it in the selection store.
