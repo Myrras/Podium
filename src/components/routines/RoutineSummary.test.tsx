@@ -19,6 +19,7 @@ describe("RoutineSummary", () => {
   it("names every tool, those that only read apart", () => {
     render(
       <RoutineSummary
+        others={[]}
         fields={routine({
           prompt: "<b>Look</b>\n[here](https://example.com)",
           tools: { ...NONE, mcp, files: "read" },
@@ -45,7 +46,12 @@ describe("RoutineSummary", () => {
   });
 
   it("never passes a tool off as one that reads when it does not know", () => {
-    render(<RoutineSummary fields={routine({ tools: { ...NONE, mcp } })} />);
+    render(
+      <RoutineSummary
+        others={[]}
+        fields={routine({ tools: { ...NONE, mcp } })}
+      />,
+    );
     expect(screen.queryByText("Only reads")).toBeNull();
     expect(beside("May change or send, not known")).toHaveTextContent(
       "get_rows",
@@ -55,7 +61,10 @@ describe("RoutineSummary", () => {
 
   it("says what a shell means, and when it has no tools", () => {
     render(
-      <RoutineSummary fields={routine({ tools: { ...NONE, shell: true } })} />,
+      <RoutineSummary
+        others={[]}
+        fields={routine({ tools: { ...NONE, shell: true } })}
+      />,
     );
     expect(beside("Tools")).toHaveTextContent("None");
     expect(beside("Shell")).toHaveTextContent(/get around this list/);

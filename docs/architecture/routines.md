@@ -41,7 +41,12 @@ only way in. No MCP tool changes one, an agent can only
    data, and the prompt that it is only for reading. The lock cannot hold it to that. A tool the routine already has, whose server is only away, may stay.
    A prompt written by an agent is cleaned and defused like other text of theirs:
    an `@` in it brings no file along.
-4. **The card** (`RoutineDraftCard`) shows all of it, with what changes. Only its
+4. **The card** (`RoutineDraftCard`) shows all of it, with what changes. A
+   repository chooses its own name, so what moves is told by the folder, and a
+   project shows it when an open project, the other side of the change or the
+   Front office has the same name (`placeName`; also in the form and the list).
+   `place: "Front office"` is always the office. The buttons of a card that comes
+   up in an open thread are off for a second. Only its
    button calls `routine_draft_accept { jobId, draftId, fields? }`; `fields` when
    the user changed it in the form first.
 

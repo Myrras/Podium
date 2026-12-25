@@ -7,6 +7,7 @@ import type { InventoryTool, RoutineFields } from "../../ipc/routines";
 import {
   FILES,
   modelName,
+  type NamedFolder,
   NO_ASKING,
   placeName,
   runsQuery,
@@ -25,9 +26,11 @@ interface Props {
    * is not among them is shown as not known to only read.
    */
   tools?: InventoryTool[];
+  /** What its place could be taken for, as for `placeName`. */
+  others: NamedFolder[];
 }
 
-export function RoutineSummary({ fields, tools }: Props) {
+export function RoutineSummary({ fields, tools, others }: Props) {
   const { reads, changes, unknown } = splitTools(fields.tools, tools);
   const { files, shell, subagents } = fields.tools;
   const uses = fields.tools.mcp.length > 0;
@@ -38,7 +41,7 @@ export function RoutineSummary({ fields, tools }: Props) {
       <dt>When</dt>
       <dd>{scheduleLine(fields.schedule)}</dd>
       <dt>Where</dt>
-      <dd>{placeName(fields.place)}</dd>
+      <dd>{placeName(fields.place, others)}</dd>
       <dt>Model</dt>
       <dd>{modelName(fields.model)}</dd>
       {reads.length > 0 && (

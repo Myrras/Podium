@@ -38,6 +38,7 @@ export function JobQuestion({
   above?: ThreadEntry;
 }) {
   const { question, routineDraft: draft } = job;
+  const [first] = useState(draft?.id);
   const leads = (text: string, label: string, onClick?: () => void) => (
     <div className={styles.question} data-compact={compact || undefined}>
       <p className={styles.text} title={compact ? text : undefined}>
@@ -58,7 +59,12 @@ export function JobQuestion({
     return onOpenThread ? (
       leads(draftAsks(draft), "Read and decide", onOpenThread)
     ) : (
-      <RoutineDraftCard key={draft.id} job={job.id} draft={draft} />
+      <RoutineDraftCard
+        key={draft.id}
+        job={job.id}
+        draft={draft}
+        justCame={draft.id !== first}
+      />
     );
   if (question?.to !== "you") return null;
   if (question.terminal)

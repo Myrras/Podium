@@ -21,7 +21,7 @@ use crate::assistant::{attachment_problem, Attachment, AutonomyMode, MAX_ATTACHM
 use crate::error::{CoreError, CoreResult};
 use crate::ids::{JobId, ProcessId, ProjectId, TodoId};
 use crate::jobs::{
-    always_for, at_work, defuse, one_line, Asked, DispatchNotes, Job, JobAgent, JobOrigin,
+    always_for, at_work, defuse, one_line, visible, Asked, DispatchNotes, Job, JobAgent, JobOrigin,
     JobProject, JobState, JobSummary, Owes, OwnWorktree, Place, QuestionTo, ThreadEntry,
     ThreadFrom, CANCEL, GO_ON, IGNORE, MAX_OPTIONS, MAX_OPTION_CHARS, START,
 };
@@ -34,9 +34,11 @@ const NO_PROJECT: &str = "No project";
 /// What an answer on a job or the router can say besides a project's name.
 /// That name comes from the repository's own `podium.yml`, so one of these
 /// never stands for the project: see [`Orchestrator::open_projects`].
-const RESERVED: [&str; 8] = [
-    START, CANCEL, TRY_AGAIN, NO_PROJECT, GO_ON, IGNORE, "office", "unsure",
+const RESERVED: [&str; 9] = [
+    START, CANCEL, TRY_AGAIN, NO_PROJECT, GO_ON, IGNORE, "office", OFFICE, "unsure",
 ];
+/// Podium's own folder, for work without a project, as the user knows it.
+pub(super) const OFFICE: &str = "Front office";
 
 /// Most rule text an agent gets: it travels on the agent's command line.
 const MAX_RULE_BYTES: usize = 8 * 1024;
@@ -92,7 +94,7 @@ impl Dispatcher {
 pub(super) struct OpenProject {
     pub(super) project: JobProject,
     /// Its name; with its path when another one has the same, or when it is
-    /// one of [`RESERVED`].
+    /// one of [`RESERVED`] or has a path in it.
     pub(super) label: String,
 }
 
@@ -769,7 +771,8 @@ impl Orchestrator {
 
     pub(super) fn open_projects(&self) -> Vec<OpenProject> {
         let projects = self.list_projects();
-        let name = |name: &str| one_line(name, MAX_OPTION_CHARS);
+        // Also two names that only look the same.
+        let name = |name: &str| one_line(&visible(name), MAX_OPTION_CHARS);
         projects
             .iter()
             .map(|info| {
@@ -781,6 +784,8 @@ impl Orchestrator {
                 let reserved = RESERVED
                     .iter()
                     .any(|word| word.eq_ignore_ascii_case(&label));
+                // Nor the name and the folder of another one.
+                let reserved = reserved || label.contains(['/', '\\']);
                 if reserved || projects.iter().filter(same).count() > 1 {
                     // The end of the path is what tells them apart.
                     let skip = root.chars().count().saturating_sub(MAX_OPTION_CHARS / 2);
@@ -1252,6 +1257,8 @@ mod tests {
             "Cancel",
             "Go on",
             "Ignore",
+            "front\u{200b} office",
+            "shop (/a/shop)",
         ];
         for (at, name) in names.iter().enumerate() {
             let root = dir.path().join(at.to_string());
@@ -1265,6 +1272,7 @@ mod tests {
         for (open_project, name) in open.iter().zip(names) {
             assert_eq!(open_project.project.name, name);
             assert!(find(&open, name).is_none(), "{name}");
+            assert!(!open_project.label.eq_ignore_ascii_case(OFFICE));
             let found = find(&open, &open_project.label).unwrap();
             assert_eq!(found.project, open_project.project);
         }

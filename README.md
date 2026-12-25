@@ -439,7 +439,8 @@ office), a model, a schedule or only by hand, and exactly the tools you give it.
   change or send. Nothing happens until you press its button (**Create**,
   **Save**, **Remove**, **Switch on** or **Switch off**). **Change first** opens
   it in the form, **No** drops it. Only you make or change a routine, and a
-  colleague's job cannot even propose one.
+  colleague's job cannot even propose one. When two projects have the same name,
+  you see their folders too.
 - **Tools** — per MCP server **Reading only**, or single tools. Whether a tool
   only reads comes from the server's own mark, or else from its name. Apart from
   those: **Files** (none, read, or read and change in its folder), **Sub-agents**

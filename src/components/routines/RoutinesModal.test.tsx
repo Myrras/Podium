@@ -382,6 +382,40 @@ describe("the form", () => {
     expect(screen.getByRole("region", { name: "data" })).toBeInTheDocument();
   });
 
+  it("shows the folder of a project that is called like another place", async () => {
+    const office = { id: "proj-2", root: "/tmp/office", name: "Front office" };
+    const other = { id: "proj-3", root: "/tmp/other", name: "webshop" };
+    useProjectStore.setState({
+      projects: [inWebshop, office, other],
+    } as never);
+    const user = show([
+      routine(),
+      routine({ id: "r-2", name: "Real", place: { type: "office" } }),
+      routine({
+        id: "r-3",
+        name: "Not real",
+        place: { type: "project", ...office },
+      }),
+    ]);
+    const places = screen
+      .getAllByText(/ · Every/)
+      .map((line) => line.textContent?.split(" · ")[0]);
+    expect(places).toEqual([
+      "Webshop (/tmp/webshop)",
+      "Front office",
+      "Front office (/tmp/office)",
+    ]);
+    await user.click(button("Not real"));
+    expect(pick("Place")).toHaveDisplayValue("Front office (/tmp/office)");
+    const options = within(pick("Place")).getAllByRole("option");
+    expect(options.map((option) => option.textContent)).toEqual([
+      "Front office",
+      "Webshop (/tmp/webshop)",
+      "Front office (/tmp/office)",
+      "webshop (/tmp/other)",
+    ]);
+  });
+
   it("does not ask a closed project, and keeps it as the place", async () => {
     useProjectStore.setState({ projects: [] });
     const user = show([routine()], { id: "r-1" });
