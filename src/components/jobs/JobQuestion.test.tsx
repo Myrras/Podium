@@ -151,6 +151,17 @@ describe("JobQuestion", () => {
     expect(useToastStore.getState().toasts).toHaveLength(1);
   });
 
+  it("keeps an own answer that is refused, with the error", async () => {
+    vi.mocked(invoke).mockRejectedValue({ kind: "x", message: "too long" });
+    render(<JobQuestion job={asking()} onOpenTerminal={openTerminal} />);
+    const field = screen.getByRole("textbox", { name: "Your own answer" });
+    await act(() => userEvent.type(field, "A long log{Enter}"));
+    expect(field).toHaveValue("A long log");
+    expect(useToastStore.getState().toasts[0]).toMatchObject({
+      detail: "too long",
+    });
+  });
+
   it("starts fresh on a new question", async () => {
     const { rerender } = render(
       <JobQuestion job={asking()} onOpenTerminal={openTerminal} />,

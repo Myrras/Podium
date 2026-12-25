@@ -48,6 +48,7 @@ describe("JobComposer", () => {
     fail({ kind: "x", message: "no" });
     await waitFor(() => expect(line()).not.toHaveAttribute("readonly"));
     expect(line()).toHaveValue("Fix it");
+    expect(useToastStore.getState().toasts[0]).toMatchObject({ detail: "no" });
   });
 
   it("keeps the text and the files when the panel closes, until they are sent", async () => {

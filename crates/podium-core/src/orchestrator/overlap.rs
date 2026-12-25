@@ -324,7 +324,10 @@ impl Orchestrator {
     pub(crate) fn job_handover(&self, from: JobId, to: JobId, note: &str) -> CoreResult<()> {
         let refused = |why: &str| Err(CoreError::InvalidInput(why.to_string()));
         if note.trim().is_empty() || note.chars().count() > MAX_NOTE_CHARS {
-            return refused("the note must have 1 to 2000 characters");
+            return refused(
+                "the note must have 1 to 2000 characters: shorten it, or put the long part in a \
+                 file or a scratchpad and name that",
+            );
         }
         let own = self.jobs.get(from)?.summary;
         let other = self.jobs.get(to)?.summary;
