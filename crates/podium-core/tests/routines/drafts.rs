@@ -327,7 +327,10 @@ async fn what_changed_since_is_not_overwritten() {
             .unwrap();
         rig.draft(process, of(action)).await.unwrap();
         let draft = rig.drafted(job);
-        assert_eq!((draft.fields, draft.tools), (None, None));
+        assert_eq!(draft.fields, None);
+        // What it can do counts for switching it on.
+        let marks = draft.tools.map(|tools| tools.len());
+        assert_eq!(marks, (action == "on").then_some(1));
         rig.orch
             .routine_put(Some(id), rig.fields("Shop"), true)
             .unwrap();

@@ -123,6 +123,14 @@ fn written(text: &str) -> String {
     defuse(visible(&clean(text)).trim())
 }
 
+/// Those of `tools` that are there, with whether they only read.
+fn marks(there: &Inventory, tools: &RoutineTools) -> Vec<InventoryTool> {
+    let all = there.servers.iter().flat_map(|server| &server.tools);
+    all.filter(|tool| tools.mcp.contains(&tool.name))
+        .cloned()
+        .collect()
+}
+
 fn same(a: &str, b: &str) -> bool {
     a.trim().to_lowercase() == b.trim().to_lowercase()
 }
@@ -306,6 +314,15 @@ impl Orchestrator {
             (DraftAction::Off, Some(routine)) if !routine.on => {
                 return Err(refused("this routine is already off"));
             }
+            (DraftAction::On, Some(routine)) => {
+                // Which of its tools only read; without that the card says so.
+                let RoutineFields { place, tools, .. } = &routine.fields;
+                let there = self.routine_inventory(place, false).await.ok();
+                (
+                    draft(None, there.map(|there| marks(&there, tools))),
+                    String::new(),
+                )
+            }
             _ => (draft(None, None), String::new()),
         };
         let updated = self.went_on(job, || self.jobs.propose(job, draft))?;
@@ -455,11 +472,7 @@ impl Orchestrator {
         if before.is_some_and(|before| before.same(&fields)) {
             return Err(refused("this changes nothing about the routine"));
         }
-        let all = there.servers.iter().flat_map(|server| &server.tools);
-        let tools: Vec<InventoryTool> = all
-            .filter(|tool| fields.tools.mcp.contains(&tool.name))
-            .cloned()
-            .collect();
+        let tools = marks(&there, &fields.tools);
         let names = |reads: bool| -> String {
             let its = tools.iter().filter(|tool| tool.reads == reads);
             let its: Vec<&str> = its.map(|tool| tool.name.as_str()).collect();
