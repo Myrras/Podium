@@ -22,7 +22,8 @@ export function JobOutgoing({ job, out }: { job: JobSummary; out: Outgoing }) {
   const [busy, setBusy] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
   const text = edited ?? out.text;
-  useAutoGrow(ref, text);
+  // Not `text`: that stays the same when the field appears.
+  useAutoGrow(ref, edited ?? "");
 
   const name = askerOf(job);
   const source = job.origin.type === "colleague" ? job.origin.source : "";

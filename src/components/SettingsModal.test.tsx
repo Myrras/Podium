@@ -573,14 +573,15 @@ describe("SettingsModal — Assistant tab", () => {
     );
     expect(card).toHaveTextContent("Mind the name");
     const pick = screen.getByLabelText("Colleague who wrote before");
-    const form = pick.closest("form")!;
+    const form = pick.closest("section")!;
+    const warnings = () => within(form).getAllByText(/Mind the name/);
     fireEvent.change(pick, { target: { value: "job-7" } });
     expect(form).toHaveTextContent(
       "Teams · group chat · person 8:orgid:7 · conversation 19:ab@thread.v2",
     );
-    expect(form).not.toHaveTextContent("Mind the name");
+    expect(warnings()).toHaveLength(1); // Ada's, above
     fireEvent.change(pick, { target: { value: "job-8" } });
-    expect(form).toHaveTextContent("Mind the name");
+    expect(warnings()).toHaveLength(2);
   });
 
   it("stores what colleagues read when an agent starts, once it changed", async () => {

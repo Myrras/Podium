@@ -77,6 +77,15 @@ describe("JobOutgoing", () => {
     expect(screen.getByText("Yes")).toBeInTheDocument();
   });
 
+  it("shows all of the text once it is edited", async () => {
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(90);
+    await open({ outgoing: [outgoing()] });
+    await userEvent.click(button("Edit"));
+    expect(screen.getByLabelText("Message to Sanne")).toHaveStyle({
+      height: "90px",
+    });
+  });
+
   it("can be left unsent", async () => {
     await open({ outgoing: [outgoing()] });
     await userEvent.click(button("Don't send"));

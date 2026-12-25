@@ -631,28 +631,30 @@ function ColleaguesSection() {
         );
       })}
       {known.length > 0 ? (
-        <form
-          className={styles.clientCommandRow}
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (adding) run(assistantColleagueTrust(adding));
-          }}
-        >
-          <select
-            aria-label="Colleague who wrote before"
-            value={adding}
-            onChange={(e) => setAdding(e.target.value)}
+        <>
+          <form
+            className={styles.clientCommandRow}
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (adding) run(assistantColleagueTrust(adding));
+            }}
           >
-            <option value="">Someone who wrote before…</option>
-            {known.map((k) => (
-              <option key={k.job} value={k.job}>
-                {`${k.name} (${[k.source, placeOf(k.source, k.conversation)].filter(Boolean).join(", ")}): ${k.title}`}
-              </option>
-            ))}
-          </select>
-          <button type="submit" disabled={!adding}>
-            Add
-          </button>
+            <select
+              aria-label="Colleague who wrote before"
+              value={adding}
+              onChange={(e) => setAdding(e.target.value)}
+            >
+              <option value="">Someone who wrote before…</option>
+              {known.map((k) => (
+                <option key={k.job} value={k.job}>
+                  {`${k.name} (${[k.source, placeOf(k.source, k.conversation)].filter(Boolean).join(", ")}): ${k.title}`}
+                </option>
+              ))}
+            </select>
+            <button type="submit" disabled={!adding}>
+              Add
+            </button>
+          </form>
           {picked && (
             <div>
               <Whereabouts
@@ -663,7 +665,7 @@ function ColleaguesSection() {
               {hasNamesake(picked) && <Namesake />}
             </div>
           )}
-        </form>
+        </>
       ) : (
         list &&
         trusted.length === 0 && (
