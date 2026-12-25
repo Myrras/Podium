@@ -747,8 +747,14 @@ merging, `git tag` and making a release are `ask` rules (`JOB_ASK_RULES`), which
 also hold in `bypassPermissions` and show on the job as a question. With the
 user's own `--settings`, all of them go along as `--disallowedTools`. The rules
 match the command's text, so another spelling gets past them. Not on Auggie.
-Over `gh api` and `glab api` only what merges is asked (a path ending in
-`/merge` or `/merges`, the GraphQL mutations), so reading merge requests is not.
+Over `gh api` and `glab api` only what merges (a path ending in `/merge` or
+`/merges`, the GraphQL mutations) and what writes a tag or release is asked, so
+reading them is not. A write is told by its field (`tag_name`, `ref=refs/tags/…`,
+`object`, `draft=false`), the mutation (`createRef`, `releaseCreate`,
+`tagCreate`, …), or `-X`/`--method`/`--input` next to a tag or release path.
+Still past it: a body or `ref` read from a file with an unrelated name, flags
+glued together (`-iXPOST`), a change to an existing release through `-f` alone,
+and anything that is not `gh`/`glab` (`curl`).
 `git tag` is asked as a whole, since a tag can have any name; the agent is told
 to read tags with `git for-each-ref` or `git describe`.
 
