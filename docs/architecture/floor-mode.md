@@ -32,10 +32,10 @@ subscription stays mounted in App. `Floor` calls `floorStore.reset()` on unmount
   (projects are restored one by one); a remount or a room drag does not.
   `setCamera` defaults to `focus: null, animate: false`; `openTerminal` closes
   the popovers.
-- `floorStore.deskPopover` (`"chat" | "list" | "tray" | null`): the front desk's
-  popover. `openDesk`/`toggleDesk` clear `popover` and `openPopover` clears
-  `deskPopover`, so one popover is open at a time. The bot, the queue's +N button
-  and the nameplate + (`startAgentIn`: `setDraft` then `openDesk("chat")`) open them.
+- `floorStore.deskPopover` (`"list" | "tray" | null`): the front desk's
+  popover. `toggleDesk` clears `popover` and `openPopover` clears
+  `deskPopover`, so one popover is open at a time. The queue's +N button and the
+  tray open them.
 - The front desk holds the assistant's power button (`enabled`); the title bar
   shows the Assistant and power buttons only in Project mode.
 - The pinned desk is `processStore.activeProcessId`; the open modal is
@@ -65,7 +65,7 @@ subscription stays mounted in App. `Floor` calls `floorStore.reset()` on unmount
   `useSyncExternalStore` over `subscribeRooms`, which skips layout-store
   changes that leave `floorPositions` and `floorDeskOrder` alone.
   `grown` tracks which rooms grew at the latest size change, for `layoutRooms`.
-- `camera.ts`: `jumpTo("all" | projectId)` (animated), `zoomBy`, `showAgent`.
+- `camera.ts`: `jumpTo("all" | projectId)` (animated), `zoomBy`.
 - `startAgent.ts`: `startAgentIn` for the nameplate +. As assistant context it
   attaches one project at most (`setSelectedProject`); × on its chip detaches
   it in the selection store.
@@ -98,11 +98,7 @@ subscription stays mounted in App. `Floor` calls `floorStore.reset()` on unmount
 
 `Floor` → `FloorHeader`, `FloorMap` + `FloorWaypoints` + `FocusBeacons` + `FrontDesk`, then
 `FloorStatusBar`, `FloorPopovers`,
-`FrontDeskPopovers` (anchored on `data-desk="<chat|list|tray>"`: `ResponsesSection`,
-or `AssistantChat` with its controls in the popover header; after its first open
-the chat popover stays mounted, hidden and inert via `Popover`'s `open={false}`,
-so reopening keeps log, scroll and state without refetching; hidden, it
-releases kept focus and never calls `onClose`), `FloorTerminalModal`,
+`FrontDeskPopovers` (anchored on `data-desk="<list|tray>"`), `FloorTerminalModal`,
 `FloorBoardModal`, `FloorAgentModals`. `FloorMap` → `Room` → `RoomNameplate`, `RoomWall`, `Desk`.
 `Room` makes its agent desks draggable (native HTML5 drag, `Desk`'s `drag`
 prop): a drop on another desk of the same room takes that desk's place
@@ -178,14 +174,11 @@ buttons, so `FloorMap` never starts a pan on them.
 `FrontDesk` is pinned to the bottom-right of the map area, outside the world
 layer. It is where jobs ([jobs.md](jobs.md)) start and come back.
 
-- The job line is `JobComposer`, always on the desk.
+- The job line is `JobComposer`, always on the desk. A nameplate's + with the
+  assistant on puts the project on it and gives it the focus (`startAgentIn`).
 - Queue (a list): one figure per job in `groupJobs().forYou` (questions, then
-  results, longest waiting first), then the open Responses items, except an
-  `agent:<process id>` item about an agent that has a job. Six show; "+N" opens
-  the `list` popover (the `forYou` jobs, then `ResponsesSection`, without the
-  same agent items: `jobAgentKeys` in `lib/jobs.ts`).
-- Of the popovers only `chat` and `list` show the Responses, so an open `tray`
-  does not hold back their notifications (`assistantStore`).
+  results, longest waiting first). Six show; "+N" opens the `list` popover with
+  all of them.
 - A job figure's card (`JobBrief`, CSS hover or focus-within) holds the question
   with `JobQuestion`, or the status line and Open; the figure itself calls
   `openJob`. A colleague's job is a person sprite with their name. Hover and
@@ -217,8 +210,7 @@ is cleared.
   job and process id, so an agent that starts or comes back sits down where the
   job stood. A dragged order saves both ids. `Room` keys a desk by its job, so
   `JobDesk` is swapped for `Desk` in the same slot.
-- **State.** `needsYou` counts as "needs" whatever the agent does (also over
-  Parked). `ready` shows the review mark. The label is the status line, except
+- **State.** `needsYou` counts as "needs" whatever the agent does. `ready` shows the review mark. The label is the status line, except
   when the agent is gone.
 - **Click.** A job opens its thread (`openJob` → `JobModal`), an agent without a
   job its terminal. `JobModal` uses the terminal modal's card, with its own saved
@@ -229,7 +221,7 @@ is cleared.
   (the Front office) does not fade.
 - **Front office** (`OFFICE` in `types.ts`): the room of jobs without a project,
   only there while it has a desk. A `starting` job without an agent is left out,
-  since it may still get a project. Its agents are the assistant's sub-agents:
+  since it may still get a project. Its agents are the [helpers](helpers.md):
   they are in `assistantStore.subagents`, not in `processStore`, so they come in
   through `subagentProcess`, cannot be kept in view, and their terminal opens
   with `openSubagentInWorkArea`. In `layoutRooms` it `yields`: it takes a free
@@ -284,7 +276,7 @@ terminal only in the modal. While mounted, `Floor` therefore calls
 running agent whose activity is not `reported`; services and stopped processes
 get none. An unopened xterm has the PTY's default 80x24 grid, and its replies to
 queries in a replayed snapshot are not sent to the PTY, except for the first
-snapshot of a process started less than 5 s ago. Sub-agents are not covered.
+snapshot of a process started less than 5 s ago. Helpers are not covered.
 
 ## Esc and terminal rules
 
@@ -338,7 +330,7 @@ snapshot of a process started less than 5 s ago. Sub-agents are not covered.
   `processStop` while it is active, keeps the process and its modal (toast)
   when the stop fails, and otherwise calls `removeProcess` and then hides the
   modal. × closes the agent or
-  terminal (Shift skips the confirm; services and sub-agents only hide); a click
+  terminal (Shift skips the confirm; services and helpers only hide); a click
   beside the card hides the modal and keeps the process running; `Next: <name>` opens the next
   waiting agent or terminal. Stop and × (close) ask first in a confirm
   dialog inside the card (Esc only cancels it).

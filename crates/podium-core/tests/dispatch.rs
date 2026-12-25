@@ -93,9 +93,7 @@ async fn open(
             ..SubagentConfig::default()
         });
     orch.set_agent_settings_path(dir.join("agents.json"));
-    orch.set_assistant_autonomy(AutonomyMode::Full)
-        .await
-        .unwrap();
+    orch.set_assistant_autonomy(AutonomyMode::Full).unwrap();
     orch.set_jobs_path(dir.join("jobs.json"));
     orch.configure_assistant(AssistantConfig {
         command: dir.join("fake-claude").to_string_lossy().into_owned(),
@@ -511,7 +509,6 @@ async fn the_autonomy_setting_asks_first() {
     let s = setup(4).await;
     s.orch
         .set_assistant_autonomy(AutonomyMode::ProposeAll)
-        .await
         .unwrap();
     let id = s.create("Update the footer", Some(s.webshop)).await;
     let (text, options) = s.question(id).await;
@@ -729,7 +726,6 @@ async fn an_agent_gets_the_rules_that_are_on_and_count_for_its_project() {
     // One switched off after the router picked it, before the agent started.
     s.orch
         .set_assistant_autonomy(AutonomyMode::ProposeAll)
-        .await
         .unwrap();
     s.router_answers(r#"{"project":"webshop","rules":[1]}"#);
     let id = s.create("Fix the header", None).await;
@@ -748,7 +744,7 @@ async fn an_agent_gets_the_rules_that_are_on_and_count_for_its_project() {
 #[cfg_attr(windows, ignore = "the fake CLIs are POSIX shell")]
 async fn a_job_still_runs_with_the_assistant_off() {
     let s = setup(4).await;
-    s.orch.set_assistant_enabled(false).await.unwrap();
+    s.orch.set_assistant_enabled(false).unwrap();
     let id = s.create("Fix the footer", Some(s.webshop)).await;
     assert_eq!(s.started(id).await.summary.state, JobState::Working);
     s.router_answers(r#"{"project":"office","kind":"full"}"#);

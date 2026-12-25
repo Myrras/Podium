@@ -60,9 +60,9 @@ watcher, weak orchestrator ref, every 15 s) reads the setting fresh each tick
 and calls `Orchestrator::remove_exited_agents`. That picks, under one `inner`
 lock, every `Agent`-kind process whose status is `Exited` with `at` (wall
 clock, so sleep counts; a clock that went back reads as not due) at least that
-long ago and no supervised restart pending. It never picks one of the
-assistant's sub-agents (`inner.subagents`), which the sub-agent hub expires
-itself after its linger, keeping the result for the assistant.
+long ago and no supervised restart pending. It never picks a
+[helper](helpers.md) (`inner.subagents`), which its own hub expires after the
+linger.
 
 Each pick is taken out with `take_process`, the same path `remove_process`
 uses (links cleared, restart cancelled), then `ProcessRemoved` plus
@@ -71,10 +71,9 @@ Terminals and services are never touched. A restart puts the agent back to
 running, and its next exit writes a new `at`, so the clock runs from the latest
 exit.
 
-The exit (what files a crash item) is published with it, long before the removal. A Responses
-item keeps the names it resolved at add time, so a removed process id there
-breaks nothing (a later `get_process_output` or `respawn_agent` on it answers
-`ProcessNotFound`). The frontend's `applyRemoved` already disposes the terminal
+The exit is published with it, long before the removal; a later
+`get_process_output` or `respawn_agent` on a removed id answers
+`ProcessNotFound`. The frontend's `applyRemoved` already disposes the terminal
 and clears the focus, so an open agent's work area falls back to the empty
 state. A removed agent can no longer be restarted from the sidebar, so its
 conversation is not resumable from Podium after that.

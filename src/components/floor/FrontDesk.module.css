@@ -5,7 +5,7 @@
   right: var(--sp-4);
   bottom: var(--sp-4);
   z-index: 2;
-  /* Fixed width: it must not grow with the state text, helpers or queue. */
+  /* Fixed width: it must not grow with the state text or queue. */
   width: 208px;
   max-width: calc(100% - 2 * var(--sp-4));
   background: var(--pop-surface);
@@ -49,20 +49,6 @@
   align-items: flex-end;
   justify-content: space-between;
   align-self: stretch;
-}
-
-.bot {
-  display: block;
-  flex: none;
-  padding: 0;
-  background: none;
-  border: none;
-  border-radius: var(--radius-md) var(--radius-md) 0 0;
-  color: inherit;
-}
-
-.bot:hover {
-  background: var(--surface-hover);
 }
 
 .queue {
@@ -306,22 +292,6 @@
   white-space: nowrap;
 }
 
-.l2 b {
-  font-weight: 600;
-}
-
-.q[data-reason="question"] .l2 b {
-  color: var(--warning);
-}
-
-.q[data-reason="crashed"] .l2 b {
-  color: var(--danger);
-}
-
-.q[data-reason="review"] .l2 b {
-  color: var(--accent);
-}
-
 .text {
   margin: 3px 0 0;
   font-size: var(--fs-sm);
@@ -342,51 +312,4 @@
   justify-content: flex-end;
   gap: 2px;
   margin-top: var(--sp-1);
-}
-
-.iconBtn {
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  background: none;
-  border: none;
-  border-radius: var(--radius-sm);
-  color: var(--text-muted);
-  transition: background var(--dur-1) var(--ease-out);
-}
-
-.iconBtn:hover:not(:disabled) {
-  background: var(--border);
-  color: var(--text);
-}
-
-.iconBtn[aria-pressed="true"] {
-  color: var(--accent);
-}
-
-.replyRow {
-  display: flex;
-  align-items: flex-end;
-  gap: var(--sp-1);
-  margin-top: var(--sp-2);
-}
-
-.replyInput {
-  flex: 1;
-  min-width: 0;
-  resize: none;
-  font-family: inherit;
-  font-size: var(--fs-sm);
-  color: var(--text);
-  background: var(--surface);
-  border: 1px solid var(--accent);
-  border-radius: var(--radius-md);
-  padding: var(--sp-1) var(--sp-2);
-}
-
-.replyInput:focus {
-  outline: none;
 }

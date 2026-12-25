@@ -45,7 +45,7 @@ in `src/ipc/jobs.ts`.
 - `thread`: entries `{ id, at, from, text, picked?, quotes? }`, `from` one of `you`,
   `agent`, `dispatcher`, `colleague`, `podium`. `picked`: the user clicked this
   answer, so the words are not their own and offer no
-  [rule](assistant-memory-and-proactivity.md#memory).
+  [rule](assistant-rules-and-check.md#rules).
 
 What Podium itself has to know again after a restart is in `Job.dispatch`
 (`DispatchNotes`), in the file but not for the UI (`job_get` leaves it out):
@@ -121,8 +121,7 @@ dispatcher's ([Dispatch](#dispatch)).
 
 ## Agent tools
 
-`mcp/job_tools.rs`, on the agents' route, and on the lookup one for a lookup on a
-job (not the assistant's or external one). Podium's allow rules for a spawned
+`mcp/job_tools.rs`, on the agents' route, and the first three on the lookup one. Podium's allow rules for a spawned
 Claude Code agent include all five, so none asks for permission; with the user's
 own `--settings`, or on Auggie, the CLI's own rules decide.
 
@@ -140,17 +139,14 @@ every call, and leaves them out of the list of an agent on any other job.
 
 None of the first three takes a process or job id: the job is `job_by_process` of
 the caller, known by the key in its MCP config (see
-[Caller identity](mcp-server.md#caller-identity)). Without a key or a job the
-call fails and points at `report_to_assistant`.
+[Caller identity](mcp-server.md#caller-identity)). Without a job `job_done` tells
+the user that the agent finished; the others fail and say so.
 
 - `job_ask` returns the answer, or says to stop waiting: the answer then
   arrives as a message. 90 s stays under the 2 minutes after which Claude Code
   moves a call to the background. A call the client cancels stops waiting, so
   the answer is not lost on it. Tests shorten the wait with
   `mcp::start_with_answer_wait`.
-- `report_to_assistant` from an agent on a job, about itself, is also that
-  job's result, whether or not the assistant is on. For a sub-agent on a job see
-  [Office](#office).
 - The launch prompt (`JOBS_NOTE` in `agent/mod.rs`) tells a project agent about
   the tools.
 
@@ -264,7 +260,7 @@ for the user only (0600) on every change. A failed write changes nothing. A
 missing file is an empty list. Any other file that cannot be read (corrupt, or from a newer version) is moved to
 `jobs.json.bad`, replacing an older one, and the list starts empty; if the move
 fails, jobs stay in memory for that run so the file survives. This deliberately
-differs from Responses, which start over in the same file: a job is the user's own
+differs from other lists, which start over in the same file: a job is the user's own
 request.
 
 - On load every `agent.processId` and `project.id` is cleared, because both are
@@ -302,9 +298,9 @@ In this order, each step from the job as stored:
    an answer, and here only that exact text.
 2. **Place**: the job's own project, without a model call. Otherwise the router
    picks a project, `office` (no project) or `unsure`, which asks the user.
-3. **Autonomy**: where `spawn_agent` / `spawn_subagent` needs a proposal, ask
-   `Start` or `Cancel`. Picking a project in a question is a yes in itself.
-4. **Start**: `spawn_agent` with the project's own settings, or `spawn_subagent`
+3. **Autonomy**: under `propose-all`, or for a colleague's job, ask
+   `Start` or `Cancel`, unless it only looks something up for the user. Picking a project in a question is a yes in itself.
+4. **Start**: `spawn_agent` with the project's own settings, or `start_subagent`
    for `office`. Then `job_set_agent`. One that takes over from another keeps its
    name and colour. In a git repository the agent is told to
    make its own worktree before its first code change when the setting *suggest
@@ -326,7 +322,7 @@ same question at startup; nothing starts unasked.
 `CLAUDE.md`, in an empty folder (`router-workspace`): 25 seconds a try, two
 tries, killed at shutdown, at most 3 at a time. It gets the thread without what is
 [withheld](#intake), the open projects and the
-[rules](assistant-memory-and-proactivity.md#memory) that count everywhere as
+[rules](assistant-rules-and-check.md#rules) that count everywhere as
 numbered lines, all as JSON data. `parse` takes only projects and line numbers
 that were offered; an answer that makes no sense is `unsure`. `live_routing` tries
 the prompt on the real model (ignored by default).
@@ -347,8 +343,7 @@ colleague's request, which stands between lines with the job's id so it cannot
 pass for the user's, and a request starting with `-`, which the CLI would read as
 an option.
 
-At most 5 files go with a job, a text up to 100 kB and an image up to 5 MB, as in
-the chat. One past that stays behind and the thread says so. A path with control
+At most 5 files go with a job, a text up to 100 kB and an image up to 5 MB. One past that stays behind and the thread says so. A path with control
 characters is refused. Inline images and texts are saved as
 `job-files/<job id>/<n>.<ext>` beside `jobs.json`, 0600, and removed when the job
 drops off the list.
@@ -404,7 +399,7 @@ job has nothing unheard: its agent comes back and waits.
 | Seen | Then |
 | ---- | ---- |
 | it waits in its terminal | a question with `terminal: true` and no options. It goes by itself with the prompt, leaves nothing in the thread, never replaces an open question, and is not asked about the agent the user looks at |
-| idle for 20 s, still owing a result | one message to finish with `job_done` or `job_ask`; after another 20 s the terminal question "The agent stopped without a result." Once per message. Not after the user started a turn in the terminal, and not while a sub-agent or shell of it runs |
+| idle for 20 s, still owing a result | one message to finish with `job_done` or `job_ask`; after another 20 s the terminal question "The agent stopped without a result." Once per message. Not after the user started a turn in the terminal, and not while a helper or shell of it runs |
 | exit nobody asked for, at work | resumed once ("Restarted after a crash") and told to go on; a second one within 10 minutes asks `Try again` |
 | stopped on request, or `/exit` | the status line "The agent is stopped. Write something to go on." |
 | `done` for 10 minutes and idle that long | its process goes, the session stays with the job. Not with a draft or message waiting, or on screen. An office agent already ends with its result |
@@ -431,24 +426,14 @@ A run with the real CLI, by hand:
 
 ## Office
 
-A job without a project gets a sub-agent
-([Assistant sub-agents](assistant-subagents.md)): the same kinds, launch and
-shared cap of 4, but it works for its job and not for the chat.
-`orchestrator/office.rs` holds what is its own; `SubagentRecord.job` marks it.
+A job without a project gets a [helper](helpers.md): a Claude Code agent in a
+folder of Podium's own, at most 4 at a time. `orchestrator/office.rs` keeps it on
+its job.
 
-| | Sub-agent of the chat | On a job |
-| - | --------------------- | -------- |
-| Reports and asks with | `report_to_assistant`, `ask_assistant` | `job_update`, `job_ask`, `job_done`, unprompted. The other two are refused on the server and in `--disallowedTools` |
-| Its end, crash or stop | a message in the chat | nothing in the chat |
-| New conversation that stops the sub-agents | stopped | goes on |
-| CLI session | none | kept with the job, so it can come back |
+A `lookup` only reads: apart from the job tools its route has only read-only
+tools. The server decides by the caller's key on every call.
 
-A `lookup` stays read-only in every other way: apart from the three job tools
-its route and its deny list are the same. The server decides by the caller's key
-on every call.
-
-- **Ending**: `job_done` stores the result and then ends the sub-agent the way
-  its report does: the slot is free at once, the next in line starts, the
+- **Ending**: `job_done` stores the result and then ends the helper: the slot is free at once, the next in line starts, the
   session stops after the 5 s grace. A follow-up in that grace brings the agent
   back instead of being typed into a session that is about to go.
 - **Waiting in line**: `WAITING_IN_LINE` as the job's status line, until the
@@ -471,7 +456,7 @@ on every call.
 ## Intake
 
 `orchestrator/intake.rs` puts what the
-[routine check](assistant-memory-and-proactivity.md#external-sweep) found in
+[routine check](assistant-rules-and-check.md#external-sweep) found in
 Slack and Teams on jobs. The words come from strangers, by way of a model that
 read them, so everything here is decided in code from the ids it copied.
 
@@ -520,8 +505,8 @@ stopped at work or with a question open:
 **After a broken `jobs.json` or `agents.json`** the check finds the messages of
 the last two days again, or the wrong people are trusted. `assistant.lostAt` is
 that moment: a message from before it waits for the user whoever wrote it, and
-nothing goes out by itself on a job that has one. An item in Responses says so
-once. The assistant stays on only when what is left of `agents.json` says that
+nothing goes out by itself on a job that has one. The user is told once
+(`notices_take`, a toast that stays). The assistant stays on only when what is left of `agents.json` says that
 it was.
 
 **Answered by the user.** A message that no longer waits closes its job as
@@ -624,7 +609,7 @@ agent that only reads. So does what they wrote before that the agent did not get
 yet.
 
 **Merges, tags and force pushes** come back to the user on every job, their own
-included. Force pushes and pushing a tag are denied (`GO_AHEAD_DENY_RULES`);
+included. Force pushes and pushing a tag are denied (`PUSH_DENY_RULES`, for every agent: see [Pushes](processes-and-agents.md#pushes));
 merging, `git tag` and making a release are `ask` rules (`JOB_ASK_RULES`), which
 also hold in `bypassPermissions` and show on the job as a question. With the
 user's own `--settings`, all of them go along as `--disallowedTools`. The rules
@@ -707,5 +692,4 @@ so the user cannot retry: it answers `Ok` for what can still be delivered later
 and an error only for what never will.
 
 A tool added to `mcp/job_tools.rs` belongs in `JOB_TOOLS` or
-`PROJECT_JOB_TOOLS`, which the constructors use to hide it from the assistant's
-and external routes. A lookup on a job gets those in `JOB_TOOLS`.
+`PROJECT_JOB_TOOLS`. The lookup route has only those in `JOB_TOOLS`.

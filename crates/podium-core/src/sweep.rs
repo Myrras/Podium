@@ -1,8 +1,8 @@
 //! The external sweep's own session: the every-`poll_interval_minutes`
 //! Slack/Teams "Routine check" runs on Haiku in a headless Claude Code child
-//! of its own, never in the assistant's conversation.
+//! of its own.
 //!
-//! A plain piped child like the assistant's (`claude -p --input-format
+//! A plain piped child, without a terminal (`claude -p --input-format
 //! stream-json --output-format stream-json`), spawned through the same login
 //! shell, **fresh for every sweep** and gone after it: the sweep is stateless,
 //! each one asks for the full set of messages still waiting for the user, so
@@ -17,17 +17,15 @@
 //!
 //! Each sweep is one turn: [`poll_prompt`](crate::assistant::poll_prompt) in,
 //! the turn's closing JSON out, parsed here ([`parse_waiting`]) into the
-//! [`Waiting`] messages that become jobs (`orchestrator/intake.rs`). Nothing
-//! of it reaches the chat: nothing here publishes an event or records a
-//! transcript row. An answer that cannot be read counts as a failed sweep and
+//! [`Waiting`] messages that become jobs (`orchestrator/intake.rs`). An answer that cannot be read counts as a failed sweep and
 //! changes nothing.
 //!
 //! Only one sweep runs at a time ([`SweepManager::begin`]); a turn running
 //! longer than [`SweepConfig::turn_timeout`] kills the child. A check that
 //! keeps failing (the CLI missing or logged out, a broken MCP server, an
 //! unreadable answer) would look exactly like "nothing waiting", so
-//! [`FAILURES_BEFORE_NOTICE`] failed sweeps in a row hand the assistant one
-//! notice ([`SweepOutcome::NotWorking`]), then stay quiet until a sweep has
+//! [`FAILURES_BEFORE_NOTICE`] failed sweeps in a row tell the user once
+//! ([`SweepOutcome::NotWorking`]), then stay quiet until a sweep has
 //! worked again.
 
 use std::collections::HashSet;
@@ -44,9 +42,7 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Notify;
 
 use crate::agent::McpConnectInfo;
-use crate::assistant::{
-    parse_stream_line, poll_sources, truncate, AssistantEvent, AssistantPolling,
-};
+use crate::assistant::{poll_sources, truncate, AssistantEvent, AssistantPolling};
 use crate::error::CoreResult;
 use crate::events::{EventBus, PodiumEvent};
 use crate::gate;
@@ -321,15 +317,13 @@ fn id(raw: &str) -> Option<String> {
     valid.then(|| id.to_string())
 }
 
-/// What the assistant is told when the check has been failing. Podium's own
-/// text only: `reason` is one of the `FAIL_*` strings, never CLI output.
+/// What the user is told when the check has been failing. Podium's own text
+/// only: `reason` is one of the `FAIL_*` strings, never CLI output.
 pub fn not_working_text(polling: &AssistantPolling, reason: &str) -> String {
     format!(
-        "[Podium] The routine check of {} is not working: {FAILURES_BEFORE_NOTICE} checks in a \
-         row failed ({reason}), so nothing is being checked. Tell the user once, following \
-         your Responses rules; they can check that the claude CLI is installed and logged in \
-         and that the Slack/Teams MCP servers work. Podium says nothing more about it until a \
-         check has worked again.",
+        "{} is not being checked: {FAILURES_BEFORE_NOTICE} checks in a row failed ({reason}). \
+         Check that the claude CLI is installed and logged in, and that its Slack or Teams MCP \
+         server works.",
         poll_sources(polling),
     )
 }
@@ -357,7 +351,7 @@ struct FailureStreak {
 
 impl FailureStreak {
     /// Record a sweep: `None` when it worked, else why it failed. Returns the
-    /// reason exactly when this failure is the one to tell the assistant of.
+    /// reason exactly when this failure is the one to tell the user of.
     fn record(&mut self, failure: Option<&'static str>) -> Option<&'static str> {
         let Some(reason) = failure else {
             *self = Self::default();
@@ -431,6 +425,9 @@ struct ResultEvent {
     /// The turn ended normally (`subtype` `success`) rather than at the turn
     /// limit or in an error.
     success: bool,
+    /// The turn failed: logged out, a usage limit, a broken MCP server. A
+    /// usage limit still has the subtype `success`.
+    failed: bool,
 }
 
 /// `line` as a `result` event, if it is one.
@@ -445,18 +442,35 @@ fn result_event(line: &str) -> Option<ResultEvent> {
             .and_then(|r| r.as_str())
             .map(str::to_string),
         success: value.get("subtype").and_then(|s| s.as_str()) == Some("success"),
+        failed: value.get("is_error").and_then(|e| e.as_bool()) == Some(true),
     })
+}
+
+/// The last block of prose in `line`, if it is a message of the session's own
+/// (not of a sub-agent in it).
+fn prose(line: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(line).ok()?;
+    let own = !value
+        .get("parent_tool_use_id")
+        .is_some_and(|p| p.is_string());
+    if !own || value.get("type").and_then(|t| t.as_str()) != Some("assistant") {
+        return None;
+    }
+    let blocks = value.pointer("/message/content")?.as_array()?;
+    let text = |block: &serde_json::Value| Some(block.get("text")?.as_str()?.to_string());
+    let mut texts = blocks.iter().rev().filter_map(text);
+    texts.find(|text| !text.trim().is_empty())
 }
 
 /// The turn's closing text: the `result` event's, even when empty. Only a
 /// normal end that carried no `result` text falls back to the last prose
 /// block; a turn cut off (turn limit) yields nothing.
-fn closing_text(closing: Option<ResultEvent>, last_text: Option<String>) -> Option<String> {
+fn closing_text(closing: ResultEvent, last_text: Option<String>) -> Option<String> {
     match closing {
-        Some(ResultEvent {
+        ResultEvent {
             text: Some(text), ..
-        }) => Some(text),
-        Some(ResultEvent { success: false, .. }) => None,
+        } => Some(text),
+        ResultEvent { success: false, .. } => None,
         _ => last_text,
     }
 }
@@ -699,24 +713,18 @@ async fn turn(session: &mut SweepSession, prompt: &str) -> Result<Turn, ()> {
     // not the last prose block seen: a turn that ends on a tool call or at the
     // turn limit has narration ("Let me check Slack") as its last block.
     let mut last_text = None;
-    let mut closing = None;
     while let Ok(Some(line)) = session.lines.next_line().await {
-        if let Some(result) = result_event(&line) {
-            closing = Some(result);
+        if let Some(text) = prose(&line) {
+            last_text = Some(text);
         }
-        for event in parse_stream_line(&line) {
-            match event {
-                AssistantEvent::Message { text } => last_text = Some(text),
-                AssistantEvent::TurnEnd { error } => {
-                    if error.is_some() {
-                        tracing::debug!("the routine check's turn ended in an error");
-                        return Ok(Turn::Errored);
-                    }
-                    return Ok(Turn::Done(closing_text(closing, last_text)));
-                }
-                _ => {}
-            }
+        let Some(result) = result_event(&line) else {
+            continue;
+        };
+        if result.failed {
+            tracing::debug!("the routine check's turn ended in an error");
+            return Ok(Turn::Errored);
         }
+        return Ok(Turn::Done(closing_text(result, last_text)));
     }
     tracing::debug!("the routine-check session ended mid-turn");
     Err(())
@@ -778,7 +786,7 @@ fn publish_sweeping(events: &EventBus, active: bool) {
 }
 
 fn spawn(config: &SweepConfig, gate: &Path) -> CoreResult<SweepSession> {
-    // The same launch path as the assistant's: the login shell (so an
+    // The launch path of every CLI Podium runs: the login shell (so an
     // nvm/homebrew `claude` resolves), `exec` so the child we hold is the
     // CLI, `--cd` in WSL-backend mode, the launch gate, no console window.
     let (shell, prefix) = match &config.cwd {
@@ -791,7 +799,6 @@ fn spawn(config: &SweepConfig, gate: &Path) -> CoreResult<SweepSession> {
         std::fs::create_dir_all(cwd)?;
     }
     let mut cmd = Command::new(shell);
-    crate::platform::backend_env(cmd.as_std_mut(), crate::mcp::OWN_SESSION_ENV, "1");
     cmd.args(prefix)
         .arg(sweep_command(config, gate)?)
         .stdin(Stdio::piped())
@@ -985,7 +992,7 @@ mod tests {
             },
         };
         let text = not_working_text(&polling, FAIL_START);
-        assert!(text.starts_with("[Podium] The routine check of Slack is not working"));
+        assert!(text.starts_with("Slack is not being checked"), "{text}");
         assert!(text.contains(FAIL_START), "{text}");
         assert_eq!(text.lines().count(), 1);
     }
@@ -1039,15 +1046,23 @@ mod tests {
             r#"{"type":"result","subtype":"success","is_error":false,"result":"{\"messages\":[]}"}"#,
         );
         assert_eq!(
-            closing_text(done, narration.clone()).as_deref(),
+            closing_text(done.unwrap(), narration.clone()).as_deref(),
             Some(r#"{"messages":[]}"#)
         );
         // Cut off at the turn limit: the narration is no answer.
         let cut = result(r#"{"type":"result","subtype":"error_max_turns","is_error":false}"#);
-        assert_eq!(closing_text(cut, narration.clone()), None);
+        assert_eq!(closing_text(cut.unwrap(), narration.clone()), None);
         // A normal end without result text falls back to the last block.
         let bare = result(r#"{"type":"result","subtype":"success","is_error":false}"#);
-        assert_eq!(closing_text(bare, narration.clone()), narration);
+        assert_eq!(closing_text(bare.unwrap(), narration.clone()), narration);
+        // A usage limit is no answer, though it calls itself a success.
+        let limit = r#"{"type":"result","subtype":"success","is_error":true,"result":"limit"}"#;
+        assert!(result(limit).unwrap().failed);
+        // Of the prose, only the session's own counts.
+        let says = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hi"}]}}"#;
+        assert_eq!(prose(says).as_deref(), Some("Hi"));
+        let nested = says.replacen('{', r#"{"parent_tool_use_id":"t1","#, 1);
+        assert_eq!(prose(&nested), None);
         // Other lines are not result events.
         assert!(result(r#"{"type":"assistant","message":{"content":[]}}"#).is_none());
         assert!(result("not json").is_none());

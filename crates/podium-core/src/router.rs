@@ -196,7 +196,6 @@ pub(crate) fn spawn(cwd: Option<&Path>, line: &str) -> CoreResult<tokio::process
         None => crate::platform::login_shell(),
     };
     let mut cmd = Command::new(shell);
-    crate::platform::backend_env(cmd.as_std_mut(), crate::mcp::OWN_SESSION_ENV, "1");
     for key in PARENT_SESSION_ENV {
         cmd.env_remove(key);
     }

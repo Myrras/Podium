@@ -26,7 +26,6 @@ pub mod platform;
 pub mod proactivity;
 pub mod process;
 pub mod project;
-pub mod responses;
 mod router;
 pub mod rules;
 pub mod scratchpad;
@@ -44,17 +43,12 @@ pub use agent::{
     McpConnectInfo, RestartCommands,
 };
 pub use assignment::AssignedAgent;
-pub use assistant::{
-    AssistantConfig, AssistantEvent, AssistantSettings, Attachment, AttachmentInfo, AutonomyMode,
-    ExternalReply, ExternalReplyStatus, ExternalView, PendingKind, ProposalInfo, QueuedMessage,
-    TranscriptEntry, TranscriptRole,
-};
+pub use assistant::{AssistantConfig, AssistantEvent, AssistantSettings, Attachment, AutonomyMode};
 pub use boards::CachedBoard;
 pub use error::{CoreError, CoreResult};
 pub use events::{EventBus, PodiumEvent};
 pub use ids::{
-    CommentId, JobId, LinkId, OutgoingId, PendingId, ProcessId, ProjectId, ProposalId, QuestionId,
-    ResponseId, ScratchpadId, TodoId,
+    CommentId, JobId, LinkId, OutgoingId, ProcessId, ProjectId, QuestionId, ScratchpadId, TodoId,
 };
 pub use issues::{Board, IssueProvider, IssuesOverview, ItemKind};
 pub use jobs::{
@@ -63,7 +57,7 @@ pub use jobs::{
 };
 pub use mcp::McpServer;
 pub use orchestrator::{
-    normalize_project_name, Delivery, JobWatchConfig, Orchestrator, ProjectInfo,
+    normalize_project_name, Delivery, JobWatchConfig, OnJob, Orchestrator, ProjectInfo,
 };
 pub use proactivity::ProactivityConfig;
 pub use process::pty::TermChunk;
@@ -71,9 +65,6 @@ pub use process::scrollback::OutputActivity;
 pub use process::supervisor::SupervisorConfig;
 pub use process::{ProcessInfo, ProcessKind, ProcessSpec, ProcessStatus, RestartPolicy};
 pub use project::ProjectSections;
-pub use responses::{
-    LabelledResponse, ResponseItem, ResponseKind, ResponseReason, ResponseState, Upsert,
-};
 pub use rules::{Rule, RuleStore, Rules};
 pub use scratchpad::ScratchpadInfo;
 pub use subagent::{

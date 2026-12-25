@@ -1,5 +1,5 @@
 /**
- * The terminal of a desk (or an assistant sub-agent) in an overlay over the
+ * The terminal of a desk (or a helper) in an overlay over the
  * floor. Not `Modal`: Esc must reach the terminal (Claude Code uses it), and
  * the card may not scale, which would break xterm's mouse mapping.
  */
@@ -70,7 +70,7 @@ export function FloorTerminalModal() {
     setConfirm(null);
   }
 
-  // The process was removed elsewhere (or the sub-agent expired): close.
+  // The process was removed elsewhere (or the helper expired): close.
   useEffect(() => {
     if (openSubagentId !== null && subagent === null) clearOpenSubagent();
   }, [openSubagentId, subagent, clearOpenSubagent]);
@@ -93,7 +93,7 @@ export function FloorTerminalModal() {
     if (name !== null) void renameProcess(shown.id, name);
   };
   const actions = subagent ? null : processActions(shown);
-  // Services and sub-agents cannot be closed here: × only hides them.
+  // Services and helpers cannot be closed here: × only hides them.
   const closeKind = subagent ? null : shown.kind.kind;
   const closing = closeKind === "agent" || closeKind === "terminal";
   const closeLabel = closeKind === "agent" ? "Close agent" : "Close terminal";

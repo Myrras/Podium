@@ -21,11 +21,6 @@
   list-style: none;
 }
 
-/* The Responses section brings its own padding. */
-.cards + section {
-  margin-inline: calc(var(--sp-3) * -1);
-}
-
 .toggle {
   display: flex;
   align-items: center;

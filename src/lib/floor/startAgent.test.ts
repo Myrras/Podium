@@ -20,7 +20,7 @@ describe("startAgentIn", () => {
     useSelectionStore.setState({ text: "", items: [] });
   });
 
-  it("adds the project as context once, with no draft, and opens the desk's chat when the assistant is on", () => {
+  it("adds the project as context once and focuses the desk's job line when the assistant is on", () => {
     startAgentIn(project, plain);
     startAgentIn(project, plain);
     expect(useSelectionStore.getState().items).toEqual([
@@ -28,7 +28,7 @@ describe("startAgentIn", () => {
     ]);
     expect(useAssistantStore.getState().draft).toBeNull();
     expect(useAssistantStore.getState().focusRequest).toBe(2);
-    expect(useFloorStore.getState().deskPopover).toBe("chat");
+    expect(useFloorStore.getState().deskPopover).toBeNull();
     expect(useFloorStore.getState().agentModal).toBeNull();
     expect(useProjectStore.getState().activeProjectId).toBe("proj-1");
   });

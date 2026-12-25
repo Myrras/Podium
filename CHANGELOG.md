@@ -12,59 +12,56 @@ when it merges.
 
 ### Added
 
-- Floor mode: a map with a room per project and a desk per agent, with to-dos, scratchpads, commands and services as fixtures on each room's wall, right-click menus, the agent's terminal in a modal with a single header bar (stop icon at the left; stop asks first; × closes the agent or terminal and asks first, Shift skips that; a click beside it hides the modal), and markers at the edge for rooms that need you. The Git board opens in a modal over the floor, also from a Git board button on each room's nameplate. An open to-do or scratchpad, the terminal modal and the Git board modal resize from their corner and remember their size. Choose it on first start or in Settings > General > View; Project mode stays as it was. Desks run oldest to newest; drag one onto another to reorder a room.
-- Floor mode: worktrees have their own nameplate button, with terminal, command and remove icons on each worktree.
-- The assistant keeps an overview of the agents without a job that need you, in *Needs you* and *Parked*: waiting on you, crashed, or ready to review. Rows show the agent's bot with its state; click one to go to the agent. An item leaves the list once you open the agent or answer it, and comes back only when it asks something new.
-- Park an agent's item until it changes, or dismiss it.
-- Floor mode: a front desk in the corner with the assistant's bot and a queue of open items (Reply, Park, Dismiss), and desks that show agents ready to review or parked. In Floor mode the title bar's Assistant button is gone and the assistant's power button sits on the front desk.
-- Settings > Assistant > Desktop notifications: notify when a job needs you or has its result, and when an agent without a job asks a question, crashed or is ready to review.
-- The assistant's bot reads through letters while it checks Slack and Teams.
-- Talk to Podium's assistant from the Claude desktop app: the new MCP tools `message_assistant` and `read_assistant` send it a message and read its answer. Those messages show in the chat as "External app"; actions that need your confirmation can still only be confirmed in Podium. Agents Podium launches do not get these tools.
-- Settings > MCP adds Podium to the Claude desktop app with one click.
-- Floor mode: keep agents in view; edge beacons show focused agents that are off screen.
-- The routine Slack/Teams check reads only the Slack channels, direct messages and Teams chats you list (Settings → External polling), by name or id, each with its own switch. Nothing is listed at first, so nothing is checked until you add to the lists.
-- An agent on a job posts what it is doing, asks you its questions and hands in its result in the job's thread. A job without a project works the same way, and shows when it waits in line for a free helper.
-- A new job finds its project and starts an agent there by itself. Podium asks when it is not sure, when your autonomy setting wants a yes, or when a colleague you do not trust is asking.
-- Messages to an agent are typed into its terminal once it is free: not over your unsent draft or an open menu.
-- A job keeps its agent: it comes back on its conversation after a crash, a stop or a restart of Podium, and hears what you wrote meanwhile.
-- A job says when its agent waits in its terminal or stopped without a result.
-- Rules in Settings > Assistant: what the assistant and its agents remember is now a list with a switch per rule, for everywhere or for one project. Your existing memory file is converted once and stays where it is.
-- A message in a thread that starts with "always", "never" or "from now on" offers to save it as a rule.
-- An empty job list offers example requests to start from.
+- Jobs: the assistant panel is now your list of jobs. Type what needs doing; Podium finds the project and starts an agent there by itself. It asks when it is not sure, or when a colleague you do not trust is asking. Answer its questions, follow its thread and reopen it when it is done.
+- The agent on a job posts what it is doing, asks you its questions and hands in its result in the job's thread. A job without a project works the same way with a helper, at most four at once; the others wait in line.
+- What you write to an agent in a job's thread is typed into its terminal once it is free: not over your unsent draft or an open menu.
+- A job keeps its agent: it comes back on its conversation after a crash, a stop or a restart of Podium, and hears what you wrote meanwhile. The job says when its agent waits in its terminal or stopped without a result.
 - Agents on jobs that change the same files are told about each other, and can see the other jobs in their project and leave each other a note (`job_list`, `job_handover`). The thread names the other job; on the Floor a line links the two desks.
 - An agent on a job makes its own git worktree when needed, without asking.
-- The assistant panel is now your list of jobs: start one, answer its questions, follow its thread and reopen it. The chat is one switch away.
-- Floor: give a job from the front desk, answer the jobs that need you there, and find finished ones in its tray.
-- Floor: a paper flies to the room when a new job gets its project.
-- Floor: a desk shows the job its agent works on and the colleague it is for. Click it for the thread; the terminal is one tab away.
-- Floor: an agent's question hangs above its desk with answer buttons, the recommended one first.
-- Floor: finished jobs clear their desk once you have closed the thread, and jobs without a project get their own room, the Front office.
+- Trust a colleague from the question about their request or under Settings → Assistant → Colleagues: what they ask then starts at once.
+- An agent on a colleague's job can only read, until you press Allow changes on the job.
+- Answer a colleague from the job: the agent drafts its answer and its questions, and you press Send, Edit or Don't send. It goes out in your name in the same Slack or Teams conversation, and ends with "Written by my AI assistant".
+- A colleague you trust gets "On it" when an agent starts, short questions of the agent and, with a switch per person, its answers without you. What an agent writes only goes out by itself in a direct message, never in a channel or a group.
+- A question about a colleague's request shows where they write and their id, and warns when another account has the same name. What they wrote shows as plain text, without hidden characters.
+- Rules in Settings → Assistant: what the assistant remembered is now a list with a switch per rule, for everywhere or for one project. Your memory file is converted once and stays where it is. A message in a thread that starts with "always", "never" or "from now on" offers to save it as a rule.
+- Floor mode: a map with a room per project and a desk per agent, with to-dos, scratchpads, commands and services as fixtures on each room's wall, right-click menus, the agent's terminal in a modal with a single header bar (stop icon at the left; stop asks first; × closes the agent or terminal and asks first, Shift skips that; a click beside it hides the modal), and markers at the edge for rooms that need you. The Git board opens in a modal over the floor, also from a Git board button on each room's nameplate. An open to-do or scratchpad, the terminal modal and the Git board modal resize from their corner and remember their size. Choose it on first start or in Settings > General > View; Project mode stays as it was. Desks run oldest to newest; drag one onto another to reorder a room.
+- Floor mode: a front desk in the corner with the assistant's bot. Give it a job, answer the jobs that need you there, and find the finished ones in its tray. The assistant's power button sits on it. The bot reads through letters while it checks Slack and Teams.
+- Floor mode: a paper flies to the room when a new job gets its project. A desk shows the job its agent works on and the colleague it is for; click it for the thread, with the terminal one tab away. An agent's question hangs above its desk with answer buttons, the recommended one first.
+- Floor mode: finished jobs clear their desk once you have closed the thread, and jobs without a project get their own room, the Front office.
+- Floor mode: worktrees have their own nameplate button, with terminal, command and remove icons on each worktree.
+- Floor mode: keep agents in view; edge beacons show focused agents that are off screen.
+- Settings > Assistant > Desktop notifications: notify when a job needs you or has its result, and when an agent without a job asks a question, crashed or finished.
+- Settings > MCP adds Podium to the Claude desktop app with one click.
 
 ### Changed
 
-- Slack and Teams messages that wait for you become jobs, one per thread, in the colleague's own words. No agent starts on one until you say so.
-- The Slack and Teams check runs every 5 minutes by default, and never more often.
-- The assistant is silent by default: it no longer writes to the chat on its own and only answers what you ask.
-- Floor mode has no docked assistant pane; the bot on the front desk opens the chat as a popover.
+- You no longer chat with the assistant: every request is a job with its own thread. The chat, the Responses list and the list of helpers are gone, and jobs take their place (see Removed). Your other settings are kept, and the old conversation and Responses stay on disk.
+- The autonomy setting is now "New jobs": Start at once or Ask me first.
+- Slack and Teams messages that wait for you become jobs, one per thread, in the colleague's own words. No agent starts on one until you say so, unless you trust the colleague.
+- The Slack and Teams check reads only the channels, direct messages and Teams chats you list (Settings → Assistant → External polling), by name or id, each with its own switch. Nothing is listed at first, so nothing is checked until you add to the lists. It runs every 5 minutes by default, and never more often.
+- Agents on jobs always leave merges, tags and releases to you.
+- An agent asks before it pushes or opens a PR/MR, unless your own Claude Code rules allow it.
+- Turning the assistant off no longer stops agents that are at work.
+- When Podium cannot read its settings file, it keeps it as `agents.json.bad`, tells you, and leaves the assistant off unless it can still see that it was on. Settings are saved for you only.
 
 ### Fixed
 
 - Agents whose Claude Code uses another config folder (`CLAUDE_CONFIG_DIR`, e.g. `~/.claude-personal`) are resumed after a restart again.
 - A dialog takes the keyboard focus when it opens, and closing it gives the focus back to where it was.
-- The Floor's front desk stays compact: its items sit under the assistant and it no longer widens while the assistant works.
-- Unsent text in the assistant input now survives closing and reopening the assistant.
-- The assistant chat on the Floor opens instantly with the existing conversation instead of reloading.
-- The assistant's pixel bot no longer closes its eyes; it stays still and alert, and only moves its eyes and hands while it is working.
 - A comment being typed or edited on a to-do is kept when you close the to-do or switch to another.
-- A message to an agent no longer answers a permission prompt Podium had not seen.
-- A message to an agent that ends in a backslash is sent instead of staying in its input.
-- An answer that reaches an agent late names the question it belongs to.
-- Agents no longer see each other's prompts over MCP, and cannot change your rules.
+- Agents no longer see each other's prompts over MCP.
 
 ### Removed
 
-- The Start my day button.
-- The assistant's nudges about silent agents, escalations and lingering to-dos.
+- The assistant's chat, with its queue, confirmation cards, Reset conversation and the Start my day button. Start a job instead; a question or a permission prompt shows on the job.
+- The Responses list and the assistant's nudges about silent agents and lingering to-dos. A job shows what it needs, and an agent without a job sends a desktop notification.
+- The list of helpers above the chat. A helper now has a job: open it for its thread and its terminal.
+- Telling the assistant that an agent may push. Say it in the job's thread, or answer the agent's question.
+- The MCP tools `spawn_subagent`, `list_subagents`, `answer_subagent`, `ask_assistant`, `report_to_assistant`, `add_response`, `update_assistant_memory` and `verify_sender`. Agents on a job use `job_update`, `job_ask` and `job_done`.
+
+### Security
+
+- The routine check of Slack and Teams can now only read them. It reads messages of others and ran with all your MCP tools allowed, so a message could talk it into sending, deleting or using your other servers. Podium now decides about every tool it uses.
 
 ## [3.6.1] - 2026-12-23
 

@@ -275,8 +275,7 @@ describe("JobThread", () => {
     expiresAt: null,
     result: null,
     error: null,
-    question: null,
-    job: null,
+    job: "job-1",
     ...over,
   });
 

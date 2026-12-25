@@ -67,9 +67,6 @@ impl From<CoreError> for IpcError {
             CoreError::LinkNotFound => "linkNotFound",
             CoreError::ScratchpadNotFound => "scratchpadNotFound",
             CoreError::ScratchpadConflict => "scratchpadConflict",
-            CoreError::ProposalNotFound => "proposalNotFound",
-            CoreError::QueuedMessageNotFound => "queueItemNotFound",
-            CoreError::ResponseNotFound => "responseNotFound",
             CoreError::JobNotFound => "jobNotFound",
             CoreError::SessionNotFound => "sessionNotFound",
             CoreError::NotAGitRepo => "notAGitRepo",
@@ -80,7 +77,6 @@ impl From<CoreError> for IpcError {
             CoreError::ProcessAlreadyRunning => "processAlreadyRunning",
             CoreError::ProcessNotRunning => "processNotRunning",
             CoreError::AgentLimitReached => "agentLimitReached",
-            CoreError::AssistantDisabled => "assistantDisabled",
             CoreError::ShuttingDown => "shuttingDown",
             CoreError::IssuesNotConfigured => "issuesNotConfigured",
             CoreError::IssuesNoRemote => "issuesNoRemote",
@@ -100,16 +96,5 @@ impl From<CoreError> for IpcError {
             kind: kind.to_string(),
             message: err.to_string(),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_turned_off_assistant_maps_to_its_own_kind() {
-        let err = IpcError::from(CoreError::AssistantDisabled);
-        assert_eq!(err.kind, "assistantDisabled");
     }
 }

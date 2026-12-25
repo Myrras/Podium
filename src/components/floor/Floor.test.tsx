@@ -15,10 +15,9 @@ vi.mock("./FloorWaypoints", () => ({
   FloorWaypoints: () => <div>Waypoints</div>,
 }));
 vi.mock("./FrontDesk", () => ({
-  FrontDesk: (p: { onOpenChat: () => void; onOpenList: () => void }) => (
+  FrontDesk: (p: { onOpenList: () => void }) => (
     <div>
       Front desk
-      <button onClick={p.onOpenChat}>Bot</button>
       <button onClick={p.onOpenList}>Count</button>
     </div>
   ),
@@ -103,11 +102,9 @@ describe("Floor", () => {
     expect(stopRefresh).toHaveBeenCalledTimes(1);
   });
 
-  it("wires the front desk: bot toggles the chat, count the list", () => {
+  it("wires the front desk: the count toggles the list", () => {
     render(<Floor />);
     const desk = () => useFloorStore.getState().deskPopover;
-    fireEvent.click(screen.getByText("Bot"));
-    expect(desk()).toBe("chat");
     fireEvent.click(screen.getByText("Count"));
     expect(desk()).toBe("list");
     fireEvent.click(screen.getByText("Count"));

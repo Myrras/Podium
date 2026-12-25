@@ -2,8 +2,7 @@
 
 How the frontend shows terminals and agent activity: the xterm.js registry in
 `src/lib/terminalRegistry.ts`, the activity monitor in `agentActivityStore`,
-the sub-agent list, assistant notifications, the assistant composer and the
-window chrome.
+the helpers, a new job's context and the window chrome.
 
 ## Terminal registry
 
@@ -88,91 +87,37 @@ Rows: selection is a raised block without a hue. An agent row shows an
 identity square in its session colour instead of a tinted row; a to-do shows
 its owner's square, hollow when that agent has stopped.
 
-### Sub-agents in the monitor
+## Helpers
 
-The monitor also covers the assistant's sub-agents, which are never in
-`processStore`. `agentActivityStore` adds the running ones from
-`assistantStore.subagents` (through `subagentProcess`) to its input, so one
-stuck on a prompt is reported at once, **once its terminal has been opened**
-(the prompt is read off the xterm viewport). A prompt in a sub-agent whose
-terminal was never opened goes unseen: the backend has no silence timer. Only
-its folder-trust dialog the backend spots on its own (see
-[Assistant sub-agents](assistant-subagents.md#fallback-detection)).
+The [helpers](helpers.md) are never in `processStore`. `App.tsx` loads
+`assistantStore.subagents` at startup (the activity monitor and the quit warning
+need it), and `subagentsChanged` snapshots plus `applySubagentStatus` from
+`process:status` keep it current. The store also drops an ended one at its
+`expiresAt` by itself (`pruneExpiredSubagents`, one timer re-armed on every list
+change), and `App.tsx` re-pulls the list on window focus / `visibilitychange`, so
+nothing waits on a snapshot a hidden webview was slow to run.
 
-## Sub-agents (frontend)
+`agentActivityStore` adds the running ones (through `subagentProcess`) to its
+input, so one stuck on a prompt is reported at once, **once its terminal has been
+opened** (the prompt is read off the xterm viewport). Before that the backend's
+own look at the output decides ([Delivery](jobs.md#delivery)).
 
-### List
+The terminal is a tab of the job's thread. Opened in the work area
+(`layoutStore.openSubagent`, `openSubagentInWorkArea`) it is a `TerminalPane` on a
+synthesized process, exclusive with the focused process, to-do, scratchpad and
+board. The pane shows an "Assistant helper · kind" label, and its stop goes
+through `assistant_subagent_stop`. `CloseWarningModal` lists live helpers (queued
+marked) beside processes.
 
-`SubagentsSection` (rendered by `AssistantPane` above the chat log, hidden
-when empty; collapsible) lists `assistantStore.subagents`. It is loaded in
-`App.tsx` at startup (the activity monitor and quit warning need it with the
-panel closed), and kept current by `subagentsChanged` snapshots plus
-`applySubagentStatus` from `process:status` in between. The store also drops
-an ended row at its `expiresAt` by itself (`pruneExpiredSubagents`, one timer
-re-armed on every list change), and `App.tsx` re-pulls the list on window
-focus / `visibilitychange`, so the panel never waits on a snapshot a hidden
-webview was slow to run.
-
-Per row:
-
-- name/task, kind, a live elapsed clock and phase (the result or error is only
-  the phase label's tooltip, never a line of the row)
-- stop (`assistant_subagent_stop`, its click does not propagate) while
-  queued/running
-
-The row's name/task area itself opens a started one (`role="button"`,
-Enter/Space, a focus outline; a queued one is not clickable). There is no
-separate open button.
-
-A `waiting` row reads "Needs input" (warning colour, the question as the phase
-tooltip), counts in the header summary (`N needs input`) and stays live (stop,
-open, ticking clock, `isSubagentLive`, `TerminalPane`'s stop, the quit
-warning's "needs input" tag).
-
-### Opening
-
-Open = `layoutStore.openSubagent` (`openSubagentInWorkArea`). It fills the work
-area with a `TerminalPane` on a synthesized process, exclusive with the
-focused process, to-do, scratchpad and board (a sub-agent is never in the
-process store, so it cannot use that focus). The pane shows an "Assistant
-sub-agent · kind" label and a stop button, and its stop goes through the
-sub-agent path. `CloseWarningModal` lists live sub-agents (queued marked)
-beside processes.
-
-### Reset
-
-**Settings → Assistant**'s reset: with live sub-agents the button shows an
-inline Keep running / Stop them / Cancel choice before calling
-`assistant_new_conversation { stopSubagents }`. The choice is withdrawn when
-the live count drops to 0 while it is open, and the next Reset just resets.
-
-## Assistant notifications
-
-`notifyAgentWaiting` (`src/lib/notify.ts`) has a sibling, `notifyAssistant`,
-for the same toast+OS-notification+sound treatment on the personal assistant.
-It fires from one place only: `assistantStore`'s handling of a
-`responsesChanged` snapshot (`notifyNewResponses`). A chat reply, a turn end,
-a `proposal` card and a nudge never pings. The Responses list is the only
-thing that reaches the desktop (a proposal gets there through the `needsYou`
-item the backend files for it).
-
-A module-level `Set` holds the id of every item this app run has seen, filled
-from every snapshot and from `loadResponses` (also called once from `App` at
-launch, so a closed pane still has a baseline; nothing pings before that first
-load completes). Only an id not in the set is news, so what the list held at
-launch never pings and a reply that gets restored (same id) never pings twice.
-
-The ping is skipped when `isAssistantVisible()` (focused window **and**
-`useLayoutStore.getState().assistantOpen`), and per item when its `processId`
-is `viewedAgentId()`. Several new items in one snapshot make one notification:
-title "Needs you" when any is `needsYou`, else "FYI"; body the newest item's
-text plus "(+N more)".
+What pings the desktop is in
+[Notifications](assistant-rules-and-check.md#notifications).
 
 ## Viewing
 
 `agentActivityStore.ts`: `viewedAgentId()` is the one definition. It holds
-when the window is focused, the active process is an agent, and no to-do,
-scratchpad or Git board pane covers the work area (`isViewingAgent`, the
+when the window is focused, the terminal in a job's thread, the work area or the
+Floor's modal is an agent's, and no to-do, scratchpad or Git board pane covers the
+work area (`isViewingAgent`, the
 "needs input" gate, shares its base and so also treats an open scratchpad as
 covering the terminal).
 
@@ -181,31 +126,15 @@ The once-a-second monitor calls `processReportViewing`
 report on the next tick, and also reports on window `focus`/`blur`. Stopping
 the monitor reports "none".
 
-## Composer history
-
-The composer (`AssistantPane.tsx`) supports shell-style history recall.
-Arrow-up/down walk the sent `user` rows already in `messages` (no separate
-persisted history — they come back for free via transcript `hydrate()`).
-
-Recall only fires when the caret sits on the composer's first line (arrow-up)
-or last line (arrow-down, only while already recalling). This is checked by
-literal `\n`s around the caret (`isCaretOnFirstLine`/`isCaretOnLastLine`), not
-visual wrapping, since a plain textarea gives no other way to ask. So a
-multi-line draft still lets the arrows move the cursor normally.
-
-Walking past the newest entry restores whatever was being typed before the
-first arrow-up. Recalling never sends, and editing a recalled message before
-sending appends a new entry rather than rewriting history.
-
 ## Selection context
 
 **Selection context** (`src/lib/assistantContext.ts` +
-`src/lib/selection.ts`) puts whatever the user has selected into the composer
-as dismissible chips, sent along as ordinary `text` attachments. The backend
-already folds those into the turn, so nothing in Rust knows about selections.
+`src/lib/selection.ts`) puts whatever the user has selected into the job
+composer as dismissible chips, sent along as ordinary `text` attachments, so
+nothing in Rust knows about selections. A selected project is where the job goes.
 Two sources: the Cmd/Ctrl+click multi-select and selected text. User-picked attachments are sent before
 context items, so the explicit one wins when both would overflow the backend's
-five-per-message cap.
+five-per-job cap.
 
 ### Multi-select
 
@@ -226,7 +155,7 @@ Text comes from the document's own `selectionchange` plus xterm's
 `onSelectionChange` (a terminal renders to a canvas, so its selection never
 reaches the DOM). A selection whose anchor — or the focused element — sits
 inside the pane (`[data-assistant-pane]`) is ignored. That is the user reading
-or editing the conversation, and clicking into the composer collapses the
+or answering a job, and clicking into the composer collapses the
 document selection, which would otherwise discard the very text they are about
 to ask about. `selection.ts` is store-only, importing nothing from `src/state`,
 so the terminal registry can feed it without closing a cycle.

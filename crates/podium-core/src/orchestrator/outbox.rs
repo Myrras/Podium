@@ -514,7 +514,7 @@ impl Orchestrator {
     /// One run of the CLI, up to the end of its turn.
     async fn run(&self, config: &Path, source: &str, input: &Value) -> End {
         let (command, cwd) = {
-            let assistant = self.assistant.config.lock().expect(LOCK_POISONED);
+            let assistant = self.assistant.lock().expect(LOCK_POISONED);
             let cwd = assistant
                 .cwd
                 .as_ref()
@@ -1382,7 +1382,7 @@ mod session_tests {
         rig.orch.say_on_it(twin);
         rig.posts(twin).await;
 
-        rig.orch.set_assistant_enabled(false).await.unwrap();
+        rig.orch.set_assistant_enabled(false).unwrap();
         rig.orch.job_finish_with(twin, "Done", Some("Yes")).unwrap();
         assert_eq!(rig.out(twin)[1].state, OutgoingState::Draft);
         rig.no_session();

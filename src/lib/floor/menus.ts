@@ -153,7 +153,7 @@ export function jobMenu(
   };
   if (!process) return [thread];
   const { id } = process;
-  // A sub-agent of the assistant: Podium stops and closes it.
+  // A helper: Podium stops and closes it.
   if (process.subagent)
     return [
       thread,

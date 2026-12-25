@@ -21,7 +21,6 @@ function rule(id: string, text: string, over: Partial<Rule> = {}): Rule {
     id,
     text,
     on: true,
-    own: false,
     createdAt: "2024-04-03T12:00:00Z",
     ...over,
   };

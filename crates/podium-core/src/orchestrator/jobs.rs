@@ -11,7 +11,7 @@ use tokio::sync::oneshot;
 
 use super::delivery::worded;
 use super::{Orchestrator, LOCK_POISONED};
-use crate::assistant::{Attachment, AttachmentInfo};
+use crate::assistant::Attachment;
 use crate::error::{CoreError, CoreResult};
 use crate::ids::{JobId, ProcessId, ProjectId, QuestionId};
 use crate::jobs::{
@@ -19,7 +19,6 @@ use crate::jobs::{
     ThreadFrom, Updated,
 };
 use crate::process::ProcessStatus;
-use crate::responses::ResponseKind;
 
 /// An answer on its way to a waiting call, which confirms that it has it. An
 /// answer sent to a call that ends before reading it goes unconfirmed, so it
@@ -78,12 +77,15 @@ impl Orchestrator {
         self.sync_job_projects();
     }
 
-    /// Say it once: an item stays until the user clears it.
+    /// That a file was unreadable, for the UI once it is there.
     pub(super) fn tell_lost(&self, what: &str) {
-        let told = self.add_assistant_response(ResponseKind::Fyi, what, None, None, None, None);
-        if let Err(e) = told {
-            tracing::warn!("could not tell that a file was unreadable: {e}");
-        }
+        let mut notices = self.notices.lock().expect(LOCK_POISONED);
+        notices.push(what.to_string());
+    }
+
+    /// What the user has to be told about this start, once.
+    pub fn take_notices(&self) -> Vec<String> {
+        std::mem::take(&mut *self.notices.lock().expect(LOCK_POISONED))
     }
 
     /// Every job, newest update first.
@@ -135,10 +137,7 @@ impl Orchestrator {
                     .to_string(),
             ));
         }
-        let names = attachments
-            .iter()
-            .map(|a| AttachmentInfo::from(a).name)
-            .collect();
+        let names = attachments.iter().map(Attachment::name).collect();
         let id = self.jobs.create(text, project, origin, names)?;
         // The project may have closed since it was looked up.
         self.sync_job_projects();

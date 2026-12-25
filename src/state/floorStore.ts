@@ -12,10 +12,9 @@ import type {
   ScratchpadAgentModalRequest,
   Size,
 } from "../lib/floor/types";
-import { useAssistantStore } from "./assistantStore";
 
-/** The front desk's popovers: the chat (bot), what needs you (+N) and the tray. */
-export type DeskPopover = "chat" | "list" | "tray";
+/** The front desk's popovers: what needs you (+N) and the tray. */
+export type DeskPopover = "list" | "tray";
 
 interface FloorData {
   camera: Camera;
@@ -54,10 +53,8 @@ export interface FloorState extends FloorData {
   openPopover: (popover: FloorPopover) => void;
   setPopoverItem: (itemId: string | null) => void;
   closePopover: () => void;
-  /** Open a front desk popover, closing any other popover. */
-  openDesk: (desk: DeskPopover) => void;
   closeDesk: () => void;
-  /** The bot, the +N and the tray: open, or close when open. */
+  /** The +N and the tray: open, or close when open. */
   toggleDesk: (desk: DeskPopover) => void;
   /** Open a terminal in the modal; also closes the popovers. */
   openTerminal: (id: ProcessId) => void;
@@ -109,7 +106,6 @@ export const useFloorStore = create<FloorState>((set) => ({
   setPopoverItem: (itemId) =>
     set((s) => (s.popover ? { popover: { ...s.popover, itemId } } : {})),
   closePopover: () => set({ popover: null }),
-  openDesk: (deskPopover) => set({ deskPopover, popover: null }),
   closeDesk: () => set({ deskPopover: null }),
   toggleDesk: (desk) =>
     set((s) =>
@@ -117,10 +113,8 @@ export const useFloorStore = create<FloorState>((set) => ({
         ? { deskPopover: null }
         : { deskPopover: desk, popover: null },
     ),
-  openTerminal: (terminalId) => {
-    useAssistantStore.getState().handleAgentOpened(terminalId);
-    set({ terminalId, jobId: null, popover: null, deskPopover: null });
-  },
+  openTerminal: (terminalId) =>
+    set({ terminalId, jobId: null, popover: null, deskPopover: null }),
   closeTerminal: () => set({ terminalId: null }),
   openJob: (jobId, jobTab = "thread") =>
     set({ jobId, jobTab, terminalId: null, popover: null, deskPopover: null }),

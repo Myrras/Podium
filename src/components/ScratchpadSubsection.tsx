@@ -183,7 +183,7 @@ export function ScratchpadSubsection({
   const menu = useContextMenu();
 
   // Multi-select state: the chosen ids and the anchor row for Shift+range.
-  // Multi-select lives in the shared selection store — the assistant
+  // Multi-select lives in the shared selection store — the job
   // composer shows the same rows as context chips. Only the Shift+range
   // anchor stays local; nothing outside this list cares about it.
   const allSelected = useSelectionStore((s) => s.items);

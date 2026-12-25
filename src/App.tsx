@@ -29,7 +29,7 @@ import {
   onWorktreesChanged,
 } from "./ipc/events";
 import { onJobEntry, onJobsChanged } from "./ipc/jobs";
-import { backendWslNetworkingMode } from "./ipc/commands";
+import { backendWslNetworkingMode, noticesTake } from "./ipc/commands";
 import { isMac, isWindows } from "./lib/platform";
 import {
   applyFontSizeToTerminals,
@@ -37,7 +37,10 @@ import {
 } from "./lib/terminalRegistry";
 import { subagentProcess } from "./lib/subagents";
 import { readTerminalTheme } from "./lib/terminalTheme";
-import { startAgentActivityMonitor } from "./state/agentActivityStore";
+import {
+  noteCrash,
+  startAgentActivityMonitor,
+} from "./state/agentActivityStore";
 import { useAssistantStore } from "./state/assistantStore";
 import { useIssueStore } from "./state/issueStore";
 import { useJobStore } from "./state/jobStore";
@@ -95,8 +98,7 @@ export default function App() {
   const activeProcess = useProcessStore(
     (s) => s.processes.find((p) => p.id === s.activeProcessId) ?? null,
   );
-  // A sub-agent opened from the assistant panel: never in the process store,
-  // so its terminal pane is fed from the assistant store's snapshot.
+  // A helper's terminal: never in the process store, so its pane is fed from the assistant store's snapshot.
   const openSubagentId = useLayoutStore((s) => s.openSubagent);
   const openSubagent = useAssistantStore(
     (s) => s.subagents.find((a) => a.id === openSubagentId) ?? null,
@@ -115,7 +117,7 @@ export default function App() {
     void useProjectStore.getState().refreshRecents();
     void useProcessStore.getState().refresh();
     // Loaded here rather than by the panel: the activity monitor and the
-    // quit warning need the assistant's sub-agents with the panel closed too.
+    // quit warning need the helpers with the panel closed too.
     void useAssistantStore.getState().loadSubagents();
     void useJobStore.getState().load();
     const subscriptions: Promise<UnlistenFn>[] = [
@@ -124,8 +126,9 @@ export default function App() {
         useProcessStore.getState().applyRemoved(e.processId),
       ),
       onProcessStatus((e) => {
+        noteCrash(e.processId, e.status);
         useProcessStore.getState().applyStatus(e.processId, e.status);
-        // Sub-agent processes report their status here too, in between the
+        // Helpers report their status here too, in between the
         // `subagentsChanged` snapshots (a no-op for any other process).
         useAssistantStore.getState().applySubagentStatus(e.processId, e.status);
       }),
@@ -157,7 +160,6 @@ export default function App() {
         (e) => void useWorktreeStore.getState().refresh(e.projectId),
       ),
       onBoardChanged((e) => void useIssueStore.getState().hydrate(e.projectId)),
-      // The assistant's chat stream (its headless session's output).
       onAssistantEvent((e) => useAssistantStore.getState().apply(e)),
       onJobsChanged((e) => useJobStore.getState().applyJobs(e.jobs)),
       onJobEntry((e) => useJobStore.getState().applyEntry(e.jobId, e.entry)),
@@ -172,7 +174,7 @@ export default function App() {
     };
   }, []);
 
-  // Re-pull the sub-agent list whenever the window comes back into view: a
+  // Re-pull the helpers whenever the window comes back into view: a
   // webview held back while hidden may have missed snapshots, and the panel
   // should be right the moment the user looks.
   useEffect(() => {
@@ -194,13 +196,15 @@ export default function App() {
   // so the alert fires once no matter how many views show the agent.
   useEffect(() => startAgentActivityMonitor(), []);
 
-  // Load the Responses list once at launch, even with the assistant pane
-  // closed: it is the baseline for "new item" desktop notifications, so what
-  // the persisted list already holds never pings.
   useEffect(() => {
-    void useAssistantStore.getState().loadResponses();
     void useAssistantStore.getState().loadEnabled();
     void useAssistantStore.getState().loadProactivity();
+    noticesTake()
+      .then((notices) => {
+        for (const notice of notices)
+          toastError("A file of Podium is damaged", notice, { sticky: true });
+      })
+      .catch(() => undefined);
   }, []);
 
   // Terminals are not React-rendered, so push theme/font changes into the

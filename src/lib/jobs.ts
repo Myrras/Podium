@@ -67,15 +67,6 @@ export function jobOfProcess(
   return id === undefined ? undefined : jobs[id];
 }
 
-/** The Responses keys about agents that have a job: the job stands for them. */
-export function jobAgentKeys(jobs: Jobs): Set<string> {
-  return new Set(
-    Object.values(jobs).flatMap((j) =>
-      j.agent?.processId ? [`agent:${j.agent.processId}`] : [],
-    ),
-  );
-}
-
 /** The question or answer for the colleague that waits for the user, if any. */
 export function unsent(job: JobSummary): Outgoing | undefined {
   return job.outgoing?.find(

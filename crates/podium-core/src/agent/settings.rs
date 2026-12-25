@@ -306,7 +306,7 @@ impl AgentSettingsStore {
         Ok(inner.settings.clone())
     }
 
-    /// Turn the assistant's proactive nudges on or off; returns the updated
+    /// Turn desktop notifications on or off; returns the updated
     /// settings.
     pub fn set_assistant_proactive(&self, enabled: bool) -> CoreResult<AgentSettings> {
         let mut inner = self.inner.lock().expect(LOCK_POISONED);

@@ -86,7 +86,6 @@ export function Popover({
   width = 360,
   flush = false,
   follow,
-  open = true,
   sizeKey,
   children,
 }: {
@@ -103,11 +102,6 @@ export function Popover({
   flush?: boolean;
   /** What the anchor moves with (the Floor camera); without it, only resizes re-place. */
   follow?: Follow;
-  /**
-   * False keeps it mounted but hidden and inert (no handlers, no focus), so
-   * its content keeps its state, scroll and loads for the next open.
-   */
-  open?: boolean;
   /** Makes it user-resizable; the last size is kept under this key (`useSavedSize`). */
   sizeKey?: string;
   children: ReactNode;
@@ -149,7 +143,7 @@ export function Popover({
   // (MOTION.slow), then the loop stops.
   useLayoutEffect(() => {
     const el = ref.current;
-    if (!open || !anchor || !el) return;
+    if (!anchor || !el) return;
     let last = "";
     let raf = 0;
     let until = 0;
@@ -214,12 +208,12 @@ export function Popover({
       ro?.disconnect();
     };
     // sizeKey: useSavedSize just set or cleared the inline size, so place again.
-  }, [anchor, follow, open, sizeKey]);
+  }, [anchor, follow, sizeKey]);
 
   // Focus in, so Esc works right after the click on the fixture; hand it back on close.
   useLayoutEffect(() => {
     const el = ref.current;
-    if (!open || !anchor || !el) return;
+    if (!anchor || !el) return;
     if (!el.contains(document.activeElement)) el.focus({ preventScroll: true });
     refocus.current = false;
     return () => {
@@ -229,20 +223,9 @@ export function Popover({
       if ((el.contains(at) || lost) && anchor.isConnected)
         anchor.focus?.({ preventScroll: true });
     };
-  }, [anchor, open]);
-
-  // Hidden by any route (Esc, the desk's toggle, a vanished anchor): let go of
-  // the keyboard. After the effect above, which hands focus back to the anchor.
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (open || !el) return;
-    release();
-    blurWithin(el);
-    el.style.visibility = "hidden";
-  }, [open, release]);
+  }, [anchor]);
 
   useEffect(() => {
-    if (!open) return;
     const onDown = (e: MouseEvent) => {
       const t = e.target as Element;
       // Modals opened from inside a popover are portalled to body;
@@ -257,9 +240,9 @@ export function Popover({
     };
     document.addEventListener("mousedown", onDown);
     return () => document.removeEventListener("mousedown", onDown);
-  }, [anchor, open]);
+  }, [anchor]);
 
-  if (open && !anchor) return null;
+  if (!anchor) return null;
 
   return createPortal(
     <div
@@ -267,7 +250,6 @@ export function Popover({
       className={styles.popover}
       role="group"
       tabIndex={-1}
-      inert={!open}
       data-resizable={sizeKey !== undefined || undefined}
       // A variable, not `width`: an inline size is one the user dragged (useSavedSize).
       style={

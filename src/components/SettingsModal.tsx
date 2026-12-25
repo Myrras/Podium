@@ -22,10 +22,8 @@ import {
 import { useAssistantStore } from "../state/assistantStore";
 import { useIssueStore } from "../state/issueStore";
 import { useLayoutStore } from "../state/layoutStore";
-import { AUTONOMY_LABELS } from "./AssistantPane";
 import { looks, placeOf } from "../lib/jobs";
 import { isWindows } from "../lib/platform";
-import { chatSubagents, isSubagentLive } from "../lib/subagents";
 import {
   assistantColleagueAutoAnswer,
   assistantColleagueRemove,
@@ -53,7 +51,6 @@ import type {
   IssueProvider,
   AgentAdapterConfig,
   AgentSettingsDto,
-  AutonomyMode,
   BackendSettingsDto,
   Colleagues,
   McpClientInfo,
@@ -200,7 +197,7 @@ function McpClientCard({
       <small className={styles.rowHelp}>
         {client.installed
           ? isApp
-            ? "Podium is registered. The app can use Podium's MCP tools and talk to the assistant."
+            ? "Podium is registered. The app can use Podium's MCP tools."
             : "Podium is registered — agents in this client can use Podium's MCP tools."
           : client.cliAvailable
             ? isApp
@@ -426,9 +423,8 @@ function ScopeList({
 const POLLING_INTERVALS = [0, 5, 10, 15, 30, 60];
 
 /**
- * Assistant tab: the same autonomy setting the chat panel's header exposes
- * (both mirror the one persisted value), desktop notifications, and the
- * external-source (Slack/Teams) check's interval and what it reads, and the
+ * Assistant tab: whether a new job starts at once, the user's rules, desktop
+ * notifications, the external-source (Slack/Teams) check's interval and what it reads, and the
  * colleagues whose requests start by themselves.
  */
 function AssistantTab() {
@@ -445,24 +441,6 @@ function AssistantTab() {
   const intervals = [
     ...new Set([...POLLING_INTERVALS, polling.intervalMinutes]),
   ].sort((a, b) => a - b);
-  const newConversation = useAssistantStore((s) => s.newConversation);
-  // Queued or running sub-agents make a reset a question: their results
-  // would go to the new conversation, which may not be what the user wants.
-  const liveSubagents = useAssistantStore(
-    (s) => chatSubagents(s.subagents).filter(isSubagentLive).length,
-  );
-  const [askKeep, setAskKeep] = useState(false);
-  // The question only stands while there is something to keep: once the last
-  // one ends (or is stopped from the panel) it is withdrawn, and the next
-  // Reset simply resets. Adjusted during render, not in an effect, so the
-  // box never shows a count of zero.
-  if (askKeep && liveSubagents === 0) setAskKeep(false);
-
-  function reset(stopSubagents: boolean) {
-    setAskKeep(false);
-    void newConversation(stopSubagents);
-  }
-
   useEffect(() => {
     void loadAutonomy();
     void loadProactivity();
@@ -472,21 +450,23 @@ function AssistantTab() {
   return (
     <>
       <section className={styles.section}>
-        <h3 className={styles.sectionLabel}>Autonomy</h3>
+        <h3 className={styles.sectionLabel}>New jobs</h3>
         <small className={styles.rowHelp}>
-          How much the assistant may do without asking. Anything it may not do
-          on its own shows up as a card to confirm in the chat.
+          Whether an agent starts on your job at once. One that only looks
+          something up always does.
         </small>
         <select
-          aria-label="Assistant autonomy"
-          value={autonomy}
-          onChange={(e) => void setAutonomy(e.target.value as AutonomyMode)}
+          aria-label="New jobs"
+          // "Ask before risky actions" of an older Podium also starts at once.
+          value={autonomy === "propose-all" ? "propose-all" : "full"}
+          onChange={(e) =>
+            void setAutonomy(
+              e.target.value === "propose-all" ? "propose-all" : "full",
+            )
+          }
         >
-          {Object.entries(AUTONOMY_LABELS).map(([mode, label]) => (
-            <option key={mode} value={mode}>
-              {label}
-            </option>
-          ))}
+          <option value="full">Start at once</option>
+          <option value="propose-all">Ask me first</option>
         </select>
       </section>
 
@@ -496,7 +476,7 @@ function AssistantTab() {
         <h3 className={styles.sectionLabel}>Notifications</h3>
         <SettingToggle
           label="Desktop notifications"
-          help="Desktop notifications when an agent asks a question, crashes or is ready to review. Does not affect the Slack/Teams check."
+          help="When a job or an agent asks you something, has a result or crashes. Does not affect the Slack/Teams check."
           value={proactive}
           onChange={(enabled) => void setProactivity(enabled)}
         />
@@ -566,53 +546,6 @@ function AssistantTab() {
       </section>
 
       <ColleaguesSection />
-
-      <section className={styles.section}>
-        <h3 className={styles.sectionLabel}>Conversation</h3>
-        <small className={styles.rowHelp}>
-          Day to day you stay in the one ongoing session. Resetting starts a
-          fresh conversation; your rules are kept.
-        </small>
-        <button
-          type="button"
-          onClick={() => (liveSubagents > 0 ? setAskKeep(true) : reset(false))}
-        >
-          Reset conversation
-        </button>
-        {askKeep && (
-          <div
-            className={styles.confirmBox}
-            role="group"
-            aria-label="Helpers still running"
-          >
-            <p className={styles.confirmText}>
-              {liveSubagents === 1
-                ? "A helper is still running or queued."
-                : `${liveSubagents} helpers are still running or queued.`}{" "}
-              Kept, they report into the new conversation.
-            </p>
-            <div className={styles.editActions}>
-              <button type="button" onClick={() => setAskKeep(false)}>
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="danger"
-                onClick={() => reset(true)}
-              >
-                Stop them
-              </button>
-              <button
-                type="button"
-                className="primary"
-                onClick={() => reset(false)}
-              >
-                Keep running
-              </button>
-            </div>
-          </div>
-        )}
-      </section>
     </>
   );
 }

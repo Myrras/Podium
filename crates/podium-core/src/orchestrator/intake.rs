@@ -40,7 +40,6 @@ impl Orchestrator {
         if found.complete {
             self.close_answered(found, polling);
         }
-        self.drop_message_responses();
     }
 
     async fn take_in_thread(
@@ -184,18 +183,6 @@ impl Orchestrator {
             tracing::warn!("a job the user answered themselves could not be closed: {e}");
         }
     }
-
-    /// Take the items off the Responses list that messages were before they
-    /// became jobs.
-    pub(crate) fn drop_message_responses(&self) {
-        let dropped = self.responses().remove_where(
-            |item| item.key.starts_with("msg:"),
-            |items| self.publish_responses(items),
-        );
-        if let Err(e) = dropped {
-            tracing::warn!("could not remove the old message items: {e}");
-        }
-    }
 }
 
 fn is_in(job: &JobSummary, thread: &WaitingThread) -> bool {
@@ -277,7 +264,6 @@ mod tests {
     /// One run of Podium on the data in `dir`.
     fn start(dir: &std::path::Path) -> Arc<Orchestrator> {
         let orch = Arc::new(Orchestrator::new());
-        orch.set_responses_path(dir.join("responses.json"));
         orch.set_jobs_path(dir.join("jobs.json"));
         orch.set_agent_settings_path(dir.join("agents.json"));
         orch.configure_sweep(SweepConfig {
@@ -872,12 +858,13 @@ mod tests {
         rig.press("Start, and always for Ada").await;
         rig.orch.shutdown().await;
         std::fs::write(rig.dir.path().join("jobs.json"), "[{").unwrap();
-        for _ in 0..2 {
-            rig.restart().await;
-            let told = rig.orch.assistant_responses();
-            assert_eq!(told.len(), 1, "once: {told:?}");
-            assert!(told[0].text.contains("jobs.json.bad"));
-        }
+        rig.restart().await;
+        let told = rig.orch.take_notices();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].contains("jobs.json.bad"));
+        assert!(rig.orch.take_notices().is_empty());
+        rig.restart().await;
+        assert!(rig.orch.take_notices().is_empty(), "once");
         assert!(rig.orch.is_trusted("slack", "U-Ada"));
 
         rig.check(&answer(&[thread(
@@ -1086,32 +1073,6 @@ mod tests {
         );
         assert_eq!(job.summary.state, JobState::NeedsYou);
         assert_eq!(job.dispatch.held.len(), 2);
-    }
-
-    #[tokio::test]
-    async fn the_old_message_items_go_with_the_first_check_that_works() {
-        let rig = rig();
-        let item = |key: &str| -> crate::responses::ResponseItem {
-            serde_json::from_value(json!({
-                "id": uuid::Uuid::new_v4(),
-                "kind": "needsYou",
-                "text": "Can you approve it?",
-                "createdAt": rig.now,
-                "key": key,
-            }))
-            .unwrap()
-        };
-        for key in ["msg:slack:D1:D1", "item:1"] {
-            rig.orch.responses().upsert(item(key), |_| {}).unwrap();
-        }
-        let keys = || -> Vec<String> {
-            let items = rig.orch.assistant_responses().into_iter();
-            items.map(|item| item.key).collect()
-        };
-        rig.check("Slack is unreachable (not signed in).").await;
-        assert_eq!(keys().len(), 2);
-        rig.check(&answer(&[])).await;
-        assert_eq!(keys(), ["item:1"]);
     }
 
     #[tokio::test]

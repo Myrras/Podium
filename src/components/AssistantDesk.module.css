@@ -62,26 +62,6 @@
   filter: saturate(0.2);
 }
 
-.helpers {
-  display: inline-flex;
-  align-items: flex-end;
-  color: var(--text-muted);
-  font-size: var(--fs-xs);
-}
-
-/* The mini sprite is 32px; shown at 16px beside the bot. */
-.mini {
-  display: block;
-  width: 16px;
-  height: 16px;
-  overflow: hidden;
-}
-
-.mini > span {
-  transform: scale(0.5);
-  transform-origin: top left;
-}
-
 .text {
   display: flex;
   flex-direction: column;
@@ -93,8 +73,4 @@
 .line {
   color: var(--text-muted);
   font-size: var(--fs-xs);
-}
-
-.desk[data-state="waiting"] .line {
-  color: var(--warning);
 }

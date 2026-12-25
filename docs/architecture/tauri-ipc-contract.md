@@ -146,21 +146,17 @@ desktop app); its `installCommand` is the config Podium adds.
 
 | Command                 | Args                                        | Returns           |
 | ----------------------- | ------------------------------------------- | ----------------- |
-| `assistant_send`        | `{ text, attachments }` (`Attachment[]`)    | `bool` — delivered, not queued (reply streams as `assistant:event`) |
-| `assistant_transcript`  | –                                           | `TranscriptEntry[]` |
-| `assistant_new_conversation` | `{ stopSubagents }` (false = sub-agents keep running into the new conversation) | – |
-| `assistant_subagents_list` | –                                         | `SubagentInfo[]` (oldest first; changes stream as `subagentsChanged`). `job`: the job it works on, or null |
-| `assistant_subagent_stop` | `{ id }` (process id; ungated user stop, queued = cancelled; the assistant is told) | –   |
-| `assistant_memory_get`  | –                                           | `string`          |
-| `assistant_memory_set`  | `{ content }` (blank clears)                | –                 |
+| `assistant_subagents_list` | –                                         | `SubagentInfo[]` (oldest first; changes stream as `subagentsChanged`). The [helpers](helpers.md) |
+| `assistant_subagent_stop` | `{ id }` (process id; queued = cancelled) | –   |
 | `rules_list`            | –                                           | `Rules` (`{ rules: Rule[], problem? }`) |
 | `rule_add`              | `{ text, project? }`                        | `Rules`           |
 | `rule_put`              | `{ rule, at }` (change, or bring a removed one back at `at`) | `Rules` |
 | `rule_remove`           | `{ id }`                                    | `Rules`           |
 | `assistant_autonomy_get` | –                                          | `AutonomyMode`    |
 | `assistant_autonomy_set` | `{ mode }`                                 | `AutonomyMode`    |
+| `notices_take`          | –                                           | `string[]` (a file of Podium's own that was unreadable at this start; empty the next time) |
 | `assistant_enabled_get` | –                                           | `boolean`         |
-| `assistant_enabled_set` | `{ enabled }` (off: session killed quietly, sub-agents stopped, input refused with `assistantDisabled`) | `boolean` |
+| `assistant_enabled_set` | `{ enabled }` (off: nothing comes in by itself; agents at work go on) | `boolean` |
 | `assistant_proactivity_get` | –                                       | `boolean`         |
 | `assistant_proactivity_set` | `{ enabled }`                           | `boolean`         |
 | `assistant_polling_get` | –                                           | `AssistantPolling` |
@@ -170,14 +166,6 @@ desktop app); its `installCommand` is the config Podium adds.
 | `assistant_colleague_auto_answer` | `{ source, id, enabled }` | `Colleagues` |
 | `assistant_on_it_text_set` | `{ text }` (at most 3500 characters; empty = nothing goes out) | `Colleagues` |
 | `assistant_colleague_remove` | `{ source, id }` | `Colleagues` |
-| `assistant_resolve_proposal` | `{ id, approved }`                     | – (outcome streams as `assistant:event`) |
-| `assistant_queue_edit`  | `{ id, text }`                              | –                 |
-| `assistant_queue_send_now` | `{ id }` (waiting user message)          | –                 |
-| `assistant_queue_remove` | `{ id }`                                   | –                 |
-| `assistant_interrupt`   | –                                           | – (queue drain streams as `assistant:event`) |
-| `assistant_responses_list` | –                                        | `ResponseItem[]` (newest first) |
-| `assistant_set_response_state` | `{ key, state }` (`open`/`parked`/`dismissed`; unknown key: `responseNotFound`) | – |
-| `assistant_response_reply` | `{ id, text }`                           | `bool` — as `assistant_send` |
 
 ## Jobs
 
@@ -236,7 +224,7 @@ output never travels this path).
 | `project:opened` / `project:updated` / `project:closed` / `todo:changed` / `scratchpad:changed` / `worktree:changed` / `board:changed` | `{projectId}` |
 | `jobs:changed` | `{jobs: JobSummary[]}` (all of them, newest update first) |
 | `jobs:entry` | `{jobId, entry: ThreadEntry}` (follows its `jobs:changed`) |
-| `assistant:event` | the assistant's chat stream — a bare, `type`-tagged `AssistantEvent` |
+| `assistant:event` | a bare, `type`-tagged `AssistantEvent` ([the assistant](assistant-rules-and-check.md)) |
 
 ## Field casing
 

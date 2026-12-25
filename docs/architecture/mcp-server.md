@@ -2,13 +2,11 @@
 
 The built-in MCP server (`mcp/`) is how agents inspect and orchestrate what
 Podium manages. It is rmcp streamable-HTTP nested in axum on `127.0.0.1:0`
-(ephemeral port) behind **per-run bearer tokens**.
+(ephemeral port) behind a **per-run bearer token**.
 
 ## Tools
 
-45 tools: 37 on the assistant route, 38 on the agents' route, 35 on the
-external route, 11 on the lookup route, or 12 for a lookup on a job (see
-[Routes](#routes)).
+35 tools on the agents' route, 11 on the lookup route (see [Routes](#routes)).
 
 ### Projects and processes
 
@@ -16,7 +14,7 @@ external route, 11 on the lookup route, or 12 for a lookup on a job (see
 | ---- | ------- |
 | `list_projects` | List projects. |
 | `list_processes` | List processes. An agent comes without its `command`, which holds its whole prompt; so it does from every tool that returns a process. |
-| `get_process_status` | Status of one process, a sub-agent's without its task. |
+| `get_process_status` | Status of one process, a helper's without its task. |
 | `get_process_output` | Tail, ANSI-stripped, default 100 / max 2000 lines. |
 | `spawn_agent` | Its `args` param sets the model/reasoning effort for that agent, e.g. `["--model", "opus"]`. |
 | `start_process` | Start a process. |
@@ -59,19 +57,6 @@ external route, 11 on the lookup route, or 12 for a lookup on a job (see
 | `get_board` | Read the Git board. See [Git board](git-board.md). |
 | `move_board_item` | Move a card. See [Git board](git-board.md). |
 
-### Assistant and sub-agents
-
-| Tool | Meaning |
-| ---- | ------- |
-| `update_assistant_memory` | The assistant replacing the rules that count everywhere, its memory; the user's own stay ([Memory](assistant-memory-and-proactivity.md#memory)). They also go into the prompts of agents on a job. Assistant route only. |
-| `report_to_assistant` | A finished or blocked agent handing the assistant a short summary of its own work, routed to `Orchestrator::assistant_nudge` so it gets the same live-or-queued delivery, cap and proactivity switch as any other nudge. |
-| `verify_sender` | See [Cross-session messaging](cross-session-messaging.md). |
-| `add_response` | The assistant filing a Responses item (see [Personal assistant](assistant.md)). Only the assistant route lists or runs it. |
-| `spawn_subagent` | The assistant's sub-agents (see [Assistant sub-agents](assistant-subagents.md)). Assistant route only, like `add_response`. |
-| `list_subagents` | Same. Read-only. |
-| `answer_subagent` | Same. |
-| `ask_assistant` | A sub-agent's question to the assistant. Every route but the assistant's, run only for a valid sub-agent caller key. |
-
 ### Jobs
 
 | Tool | Meaning |
@@ -82,70 +67,27 @@ external route, 11 on the lookup route, or 12 for a lookup on a job (see
 | `job_list` | The other unfinished jobs in the caller's project, with the files each changed. |
 | `job_handover` | A note to the agent on one of those. |
 
-On the agents' route, the first three also on the lookup route for a lookup on a job; see
-[Jobs](jobs.md#agent-tools).
+On the agents' route, the first three also on the lookup route; see
+[Jobs](jobs.md#agent-tools). `job_done` also works for an agent without a job: the
+user gets a desktop notification that it finished, as when an agent completes its
+to-do ([Notifications](assistant-rules-and-check.md#notifications)).
 
-### Talking to the assistant from outside
-
-| Tool | Meaning |
-| ---- | ------- |
-| `message_assistant` | An external app sends the assistant a message and waits up to 45 s for the reply. External route only. |
-| `read_assistant` | The last 20 prose rows, whether a turn still runs, and why the last one failed. External route only. |
-
-`message_assistant { text }` goes through the ordinary session and queue
-(`AssistantManager::send_external`, see
-[Personal assistant](assistant.md#external-messages)). The answer has a
-`status`: `answered` with the `reply`, `failed` with an `error`, or
-`stillWorking` when the wait ran out: MCP clients time a call out themselves,
-often after 60 s. The turn goes on and `read_assistant` returns the reply.
-Both list `pendingProposals`; no tool on any route resolves one. With the
-assistant off, both say so in plain text. The bridge relays one message at a
-time, so other calls from the same app wait along.
-
-### Sub-agent tool details
-
-`spawn_subagent { kind, task, name?, args?, lean? }` is gated by its `kind`
-(`assistant::requires_proposal_for`): `lookup` never, `full` like
-`spawn_agent` (a missing/unknown kind too). `args` may only be
-`--model`/`--effort` with a plain value (`subagent::validate_args`).
-
-`list_subagents` is read-only. `answer_subagent { process_id, answer }` is an
-ordinary state-changing tool (gated only under `propose-all`).
-
-`ask_assistant { question }` takes no process id: the caller is resolved from
-its key (an `RequestContext` argument, `PodiumTools::caller`), and a call
-without one is refused.
+An agent of an older Podium that calls a tool that is gone gets the ordinary
+"tool not found" error.
 
 ## Routes
 
-The same surface is served on four routes. Podium's own sessions share one
-bearer token; the bridge has another (`server.json`).
+The same surface is served on two routes, with one bearer token.
 
 | Route | For | Behaviour |
 | ----- | --- | --------- |
-| agents' route | spawned agents | 38 tools; `job_list` and `job_handover` are left out for an agent on a job without a project, or on a colleague's once the user allowed changes. Until then an agent on a [colleague's job](jobs.md#who-asks) has only the three job tools, on whatever route. |
-| `/mcp-assistant` (`mcp::ASSISTANT_PATH`) | the personal assistant | 37 tools. That route is its identity, and `PodiumTools::call_tool` puts calls arriving there through the autonomy gate (see [Personal assistant](assistant.md)). |
-| `/mcp-lookup` (`mcp::LOOKUP_PATH`) | a *lookup* sub-agent | 11 or 12 tools. It lists and runs only `subagent::unprompted_podium_tools(on_job)`: the 9 read-only tools (without `add_response`/`list_subagents`), plus `report_to_assistant` and `ask_assistant`, or for a lookup [on a job](jobs.md#office) the three job tools instead. Which, goes by the caller's key on every request (`PodiumTools::list_tools`, `refuse`); without one it is 11. |
-| `/mcp-external` (`mcp::EXTERNAL_PATH`) | external apps, through the stdio bridge | 35 tools: the agents' ones without the job tools, plus `message_assistant` and `read_assistant`. Takes only the bridge's token. |
+| `/mcp` | spawned agents and, through the stdio bridge, external apps | 35 tools. The job tools are left out for a caller without a key of its own, and `job_list` and `job_handover` for an agent on a job without a project, or on a colleague's once the user allowed changes. Until then an agent on a [colleague's job](jobs.md#who-asks) has only the three job tools, on whatever route. |
+| `/mcp-lookup` (`mcp::LOOKUP_PATH`) | a *lookup* [helper](helpers.md) | 11 tools. It lists and runs only `subagent::unprompted_podium_tools()`: the 8 read-only tools and the three job tools (`PodiumTools::list_tools`, `refuse`). |
 
-### Who may speak to the assistant as the user
-
-`message_assistant` speaks for the user, so nothing Podium launched may call
-it:
-
-- It is disabled on the agents', assistant and lookup routes, and the token in
-  every config Podium writes for its sessions gets a 401 on `/mcp-external`.
-- The bridge's token opens `/mcp-external` and `/mcp` only.
-- A Claude Code session Podium launched may also load the user's own `podium`
-  registration, so start a bridge. That bridge sees `PODIUM_PROCESS_ID`
-  (agents, sub-agents) or `PODIUM_OWN_SESSION` (the assistant, the sweep) in
-  its environment and serves `/mcp` instead.
-
-The first two hold on the server. The third is the bridge's own check: it
-relies on the CLI passing its environment on, and does not work in WSL-backend
-mode, where the variables do not travel back to the Windows binary. A session
-with a shell can also read `server.json`, or clear the variable. As
-everywhere here, the OS user is the trust boundary.
+Beside them is `/mcp-gate` (`gate.rs`), which has no tools of Podium's and does
+not take the bearer token: only the sessions that write to a colleague and check
+Slack and Teams are asked about there, each with a key of its own run
+([Outbox](jobs.md#outbox)).
 
 On the lookup route `call_tool` refuses anything else before dispatch, so a
 lookup's "no writes" holds on the server, not only through the tool names the
@@ -154,29 +96,17 @@ CLI hides.
 ## Caller identity
 
 Podium's sessions share one bearer token, so the MCP config of every agent
-Podium spawns, sub-agents included, also carries a secret of its own as
+Podium spawns, helpers included, also carries a secret of its own as
 `X-Podium-Caller` (`mcp::CALLER_HEADER`, generated at spawn). The server
 compares it in constant time:
 
 - `Orchestrator::process_for_caller`: which agent is calling
-  (`ManagedProcess.caller_key`). The job tools and `report_to_assistant` use it
-  to reach the caller's own job. A restart keeps the config, so the key.
-- `Orchestrator::subagent_for_caller`: whether the caller is a sub-agent
+  (`ManagedProcess.caller_key`). The job tools use it to reach the caller's own job. A restart keeps the config, so the key.
+- `Orchestrator::subagent_for_caller`: whether the caller is a helper
   (`SubagentRecord.caller_key`, the same key). The rules below go by this one.
 
-`call_tool` (`refuse`, before the gate, so a refusal is never a proposal)
-refuses:
-
-- `report_to_assistant` and `ask_assistant` from a sub-agent on a job, on
-  either route: that has `job_done` and `job_ask`.
-- `report_to_assistant` for a sub-agent id unless the call carries that
-  sub-agent's own key. On the lookup route any report but the caller's own.
-- On the agents' and lookup routes, `stop_process` of a sub-agent by anyone
-  but itself (the assistant's gated stop and the user's are the ways).
-
-Any other call carrying a sub-agent's key (bar `ask_assistant`) also counts as
-that sub-agent going on: a `waiting` one is `running` again
-(`Orchestrator::subagent_resumed`).
+`call_tool` (`refuse`) refuses, besides what the caller's route and job leave
+out, `stop_process` of a helper by anyone but itself: the user's stop is the way.
 
 The key lives in the session's 0600 config file under `{app_data_dir}/mcp`,
 which a lookup is denied reading. An agent with a shell could read another
@@ -188,7 +118,7 @@ trust boundary.
 
 Spawned agents get the URL + token via 0600 per-agent config files under
 `{app_data_dir}/mcp` (wiped on every start). The same dir holds `server.json`
-(current URL + the bridge's own token, 0600) for the **stdio bridge**.
+(current URL + token, 0600) for the **stdio bridge**.
 
 External MCP clients configure `Podium mcp-bridge` (a subcommand of the app
 binary, `mcp/bridge.rs`) once. The bridge proxies stdio ↔ HTTP, re-reads

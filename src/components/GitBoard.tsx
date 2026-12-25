@@ -126,7 +126,7 @@ export function GitBoard({ projectId }: { projectId: ProjectId }) {
   const boardRef = useRef<HTMLDivElement>(null);
 
   // The webview has no find bar of its own, so Cmd/Ctrl+F is the board's —
-  // except while typing somewhere else (a terminal, the assistant composer),
+  // except while typing somewhere else (a terminal, the job composer),
   // which keeps its own keys.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

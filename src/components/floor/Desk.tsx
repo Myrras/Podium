@@ -3,7 +3,7 @@ import type { HTMLAttributes, ReactElement, ReactNode } from "react";
 import { CrosshairIcon } from "../icons";
 import type { JobSummary } from "../../ipc/jobs";
 import type { ProcessInfo } from "../../ipc/types";
-import { deskState, jobDeskState, overlayOf } from "../../lib/floor/rooms";
+import { deskState, jobDeskState } from "../../lib/floor/rooms";
 import { askerOf } from "../../lib/jobs";
 import { formatSince, pillState } from "../../lib/processStatus";
 import { useProcessActivity } from "../../lib/useAgentActivity";
@@ -11,7 +11,6 @@ import { followCamera } from "../../lib/floor/follow";
 import { useContextMenu } from "../../lib/useContextMenu";
 import { useNow } from "../../lib/useNow";
 import { useFloorStore } from "../../state/floorStore";
-import { useAssistantStore } from "../../state/assistantStore";
 import { useProcessStore } from "../../state/processStore";
 import { DESK_H } from "../../lib/floor/geometry";
 import { jobMenu, openProcess, processMenu } from "../../lib/floor/menus";
@@ -65,22 +64,14 @@ export function Desk({
 }) {
   const act = useProcessActivity(process.id);
   const active = useProcessStore((s) => s.activeProcessId === process.id);
-  const overlay = useAssistantStore((s) =>
-    process.kind.kind === "agent" ? overlayOf(s.responses, process.id) : null,
-  );
   const ringed = useFloorStore((s) => s.hoverDesk === process.id);
   const now = useNow(act.sinceMs, 15_000);
 
   const terminal = process.kind.kind === "terminal";
-  const parked = overlay === "parked" && job?.state !== "needsYou";
-  // A parked agent shows the asleep bot, whatever it is really doing.
-  const state = parked ? "idle" : jobDeskState(job, deskState(process, act));
+  const state = jobDeskState(job, deskState(process, act));
   // The live state is the truth: review shows only when nothing needs you or crashed.
   const review =
-    (job ? job.state === "ready" : overlay === "review") &&
-    state !== "needs" &&
-    state !== "crashed";
-  const shown = parked ? "parked" : review ? "review" : null;
+    job?.state === "ready" && state !== "needs" && state !== "crashed";
   const ps = pillState(process.status, process.kind.kind, act);
   const stopped =
     terminal && (ps === "exited" || ps === "crashed" || ps === "notStarted");
@@ -91,13 +82,11 @@ export function Desk({
       ? stopped
         ? "stopped"
         : "terminal"
-      : parked
-        ? "parked"
-        : review
-          ? "ready to review"
-          : state === "ended" || state === "crashed"
-            ? state
-            : `${state === "needs" ? "waiting" : state}${since ? ` ${since}` : ""}`;
+      : review
+        ? "ready to review"
+        : state === "ended" || state === "crashed"
+          ? state
+          : `${state === "needs" ? "waiting" : state}${since ? ` ${since}` : ""}`;
   const title = job?.title ?? process.name;
   const asker = askerOf(job);
   // What a gone agent said last is no longer so.
@@ -107,7 +96,7 @@ export function Desk({
     .filter(Boolean)
     .join(", ");
   // Counts are 0 for Windows, WSL and Auggie agents: nothing to show.
-  const working = !terminal && state === "working" && !parked;
+  const working = !terminal && state === "working";
 
   const hover = (id: string | null) => () =>
     useFloorStore.getState().setHoverDesk(id);
@@ -116,7 +105,7 @@ export function Desk({
   const wrap = useRef<HTMLDivElement>(null);
   const toggle = () => useFloorStore.getState().toggleFocus(process.id);
   const focusLabel = `${focused ? "Stop keeping" : "Keep"} ${title} in view`;
-  // A sub-agent of the assistant is no process of the floor's focus list.
+  // A helper is no process of the floor's focus list.
   const keepable = !terminal && !process.subagent;
 
   // F toggles the hovered agent desk, else the focused one, never while typing.
@@ -162,7 +151,7 @@ export function Desk({
         type="button"
         className={styles.desk}
         data-state={terminal && state !== "needs" ? "terminal" : state}
-        data-overlay={shown ?? undefined}
+        data-overlay={review ? "review" : undefined}
         data-ring={ringed || undefined}
         data-working={working || undefined}
         data-active={active || undefined}
@@ -207,19 +196,11 @@ export function Desk({
             />
           )}
           {asker && <Asker right={act.shells > 0} />}
-          {state === "idle" && !terminal && !parked && !review && (
+          {state === "idle" && !terminal && !review && (
             <span className={styles.zzz} aria-hidden="true">
               <i>z</i>
               <i>z</i>
               <i>Z</i>
-            </span>
-          )}
-          {parked && !terminal && (
-            <span
-              className={`${styles.mark} ${styles.hollow}`}
-              aria-hidden="true"
-            >
-              ?
             </span>
           )}
           {review && !terminal && (

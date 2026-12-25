@@ -96,7 +96,7 @@ describe("TerminalPane header actions", () => {
     expect(screen.getByText("fix-login")).toBeVisible();
   });
 
-  it("labels a sub-agent and stops it through the assistant", () => {
+  it("labels a helper and stops it through its own path", () => {
     const proc = process("sub-1", "Repo sweep", {
       kind: "agent",
       adapter: "claude-code",
@@ -116,7 +116,7 @@ describe("TerminalPane header actions", () => {
     });
   });
 
-  it("offers no stop once a sub-agent has ended", () => {
+  it("offers no stop once a helper has ended", () => {
     const proc = process("sub-1", "Repo sweep", {
       kind: "agent",
       adapter: "claude-code",
