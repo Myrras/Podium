@@ -451,6 +451,9 @@ first that works:
 5. It cannot start: a question with `Try again`. The message stays stored and
    goes out later.
 
+Its session is the one a `/clear` moved it to: stopping, removing, closing the
+project and quitting all ask the CLI for it first (`follow_sessions`).
+
 One that comes back on its session is told about a worktree again only when it was
 told to make one and did not yet (`worktree` is `Due`); else its launch line leaves
 that out (`RestartCommands::resume_on_job`, also for a restart by hand).

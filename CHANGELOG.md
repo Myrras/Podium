@@ -47,6 +47,7 @@ when it merges.
 ### Fixed
 
 - Agents whose Claude Code uses another config folder (`CLAUDE_CONFIG_DIR`, e.g. `~/.claude-personal`) are resumed after a restart again.
+- An agent that comes back on its job after you removed it or closed its project goes on with the conversation you last had there, also after a `/clear`.
 - A dialog takes the keyboard focus when it opens, and closing it gives the focus back to where it was.
 - A comment being typed or edited on a to-do is kept when you close the to-do or switch to another.
 - What you type in a job, a new job or a rule is kept when you close the thread, the panel or Settings. A change to the draft for a colleague is shown as not sent yet, next to a newer draft of the agent if there is one.

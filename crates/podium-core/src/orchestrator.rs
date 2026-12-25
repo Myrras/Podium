@@ -1434,6 +1434,7 @@ impl Orchestrator {
 
     /// The user closes a project, which stops and removes all of its processes.
     pub async fn close_project(&self, id: ProjectId) -> CoreResult<()> {
+        self.follow_sessions(|_, p| p.project_id == id).await;
         let removed: Vec<ProcessId> = {
             let mut inner = self.inner.lock().expect(LOCK_POISONED);
             if inner.projects.remove(&id).is_none() {
@@ -2760,6 +2761,7 @@ impl Orchestrator {
         if self.is_subagent(id) {
             return Err(CoreError::InvalidInput(SUBAGENT_MANAGED.to_string()));
         }
+        self.follow_session(id).await;
         self.remove_process_row(id)
     }
 
@@ -3513,11 +3515,21 @@ impl Orchestrator {
         request_stop(&self.inner, &self.events, id)
     }
 
-    /// Asked while the CLI still runs: a clean exit removes the record of
-    /// which session a `/clear` moved it to.
     async fn follow_session(&self, id: ProcessId) {
-        let probe = live_probe(&self.inner.lock().expect(LOCK_POISONED), id);
-        let followed = read_live_sessions(probe.into_iter().collect()).await;
+        self.follow_sessions(|process, _| *process == id).await;
+    }
+
+    /// Asked while the CLI still runs, and before it leaves the list: a clean
+    /// exit removes the record of which session a `/clear` moved it to.
+    async fn follow_sessions(&self, which: impl Fn(&ProcessId, &ManagedProcess) -> bool) {
+        let probes: Vec<LiveProbe> = {
+            let inner = self.inner.lock().expect(LOCK_POISONED);
+            let these = inner.processes.iter().filter(|(id, p)| which(id, p));
+            these
+                .filter_map(|(id, _)| live_probe(&inner, *id))
+                .collect()
+        };
+        let followed = read_live_sessions(probes).await;
         let mut inner = self.inner.lock().expect(LOCK_POISONED);
         for (probe, live) in followed {
             apply_live_session(&mut inner, &probe, live);
@@ -3708,20 +3720,9 @@ impl Orchestrator {
     /// [`LIVE_SESSION_TIMEOUT`]: this is the app's exit path. No process is
     /// started, and every entry goes out in one write.
     async fn capture_agent_sessions(&self) {
-        let probes: Vec<LiveProbe> = {
-            let inner = self.inner.lock().expect(LOCK_POISONED);
-            inner
-                .processes
-                .keys()
-                .filter_map(|id| live_probe(&inner, *id))
-                .collect()
-        };
-        let followed = read_live_sessions(probes).await;
+        self.follow_sessions(|_, _| true).await;
         let mut entries: Vec<(u64, PathBuf, RememberedSession)> = {
-            let mut inner = self.inner.lock().expect(LOCK_POISONED);
-            for (probe, live) in followed {
-                apply_live_session(&mut inner, &probe, live);
-            }
+            let inner = self.inner.lock().expect(LOCK_POISONED);
             inner
                 .processes
                 .iter()

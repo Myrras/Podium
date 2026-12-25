@@ -885,7 +885,7 @@ mod tests {
 
     use super::*;
     use crate::agent::{
-        AdapterRegistry, AgentAdapter, AgentLaunchCtx, LaunchPlan, RestartCommands,
+        AdapterRegistry, AgentAdapter, AgentLaunchCtx, LaunchPlan, LiveProcess, RestartCommands,
     };
     use crate::assistant::AutonomyMode;
     use crate::jobs::JobOrigin;
@@ -902,6 +902,8 @@ mod tests {
         /// make a worktree.
         launches: Arc<Mutex<Vec<(String, bool)>>>,
         stored: Arc<AtomicBool>,
+        /// The session a `/clear` moved it to.
+        cleared: Arc<Mutex<Option<String>>>,
         /// Whoever asks for a session waits; and how many did.
         slow: Arc<AtomicBool>,
         asked: Arc<AtomicUsize>,
@@ -967,6 +969,10 @@ mod tests {
             self.stored.load(Ordering::SeqCst)
         }
 
+        fn live_session(&self, _: &LiveProcess, _: Option<&WslBackend>) -> Option<String> {
+            self.cleared.lock().unwrap().clone()
+        }
+
         fn is_available(&self, _: Option<&WslBackend>) -> bool {
             true
         }
@@ -1021,6 +1027,7 @@ mod tests {
                 prompts: Arc::default(),
                 launches: Arc::default(),
                 stored: Arc::new(AtomicBool::new(true)),
+                cleared: Arc::default(),
                 slow: Arc::default(),
                 asked: Arc::default(),
                 broken: Arc::default(),
@@ -1217,6 +1224,27 @@ mod tests {
             said.await.unwrap();
             assert!(rig.job(id).summary.question.is_some());
             assert_eq!(rig.orch.list_projects().len(), usize::from(!closes));
+            rig.orch.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
+    async fn an_agent_taken_away_comes_back_on_the_session_a_clear_moved_it_to() {
+        for closes in [false, true] {
+            let rig = Rig::new().await;
+            let (id, process) = rig.working().await;
+            let session = uuid::Uuid::new_v4().to_string();
+            *rig.cli.cleared.lock().unwrap() = Some(session.clone());
+            match closes {
+                true => rig.orch.close_project(rig.project).await.unwrap(),
+                false => rig.orch.user_remove_process(process).await.unwrap(),
+            }
+            let agent = rig.job(id).summary.agent.unwrap();
+            assert_eq!(agent.session_id, Some(session.clone()), "{closes}");
+            rig.orch.job_send(id, "Go on").await.unwrap();
+            let (process, _) = rig.running(id).await;
+            rig.told(process, &format!("<--resume {session}>")).await;
             rig.orch.shutdown().await;
         }
     }
