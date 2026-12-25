@@ -1726,7 +1726,12 @@ impl Orchestrator {
     /// Point the global agent settings at their backing file (app data dir)
     /// and load them. Until this is called, settings are held in memory only.
     pub fn set_agent_settings_path(&self, path: PathBuf) {
-        self.agent_settings.set_path(path);
+        if !self.agent_settings.set_path(path) {
+            self.tell_lost(
+                "Podium could not read its settings. The file is kept as agents.json.bad. Look \
+                 at Settings → Assistant: the assistant may be off, and nobody is trusted.",
+            );
+        }
         self.jobs
             .set_trusted(self.agent_settings.get().assistant.colleagues);
         // The assistant's first session must already match the stored mode.

@@ -320,6 +320,11 @@ pub struct AssistantSettings {
     /// asked; empty for nothing.
     #[serde(default = "default_on_it_text")]
     pub on_it_text: String,
+    /// When Podium last found its jobs or its settings unreadable. Nothing
+    /// starts or goes out by itself for a message from before that: it may
+    /// have been dealt with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 fn default_on_it_text() -> String {
@@ -351,6 +356,7 @@ impl Default for AssistantSettings {
             sweep_scope: SweepScope::default(),
             colleagues: Vec::new(),
             on_it_text: default_on_it_text(),
+            lost_at: None,
         }
     }
 }

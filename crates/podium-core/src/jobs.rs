@@ -437,8 +437,9 @@ pub(crate) struct DispatchNotes {
     /// The agent was cut off in its work: it is told to go on once it runs.
     pub go_on: bool,
     pub worktree: OwnWorktree,
-    /// The user stopped the agent while it was at work. That stays: from then
-    /// on they look at an answer before it goes out.
+    /// The user stopped the agent while it was at work, or waited for them.
+    /// That stays: from then on they look at an answer before it goes out, and
+    /// no colleague brings the agent back.
     pub stopped: bool,
 }
 
@@ -624,13 +625,15 @@ impl JobStore {
 
     /// Point the store at its backing file and load whatever is there. A file
     /// that cannot be read is moved to `jobs.json.bad`; if that fails too, the
-    /// store stays in memory so the file survives.
-    pub fn set_path(&self, path: PathBuf) {
+    /// store stays in memory so the file survives. `false` for such a file.
+    pub fn set_path(&self, path: PathBuf) -> bool {
         // An earlier version wrote it for everyone to read.
         #[cfg(unix)]
         let _ =
             std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600));
-        let (path, jobs) = match load(&path) {
+        let loaded = load(&path);
+        let readable = loaded.is_ok();
+        let (path, jobs) = match loaded {
             Ok(jobs) => (Some(path), jobs),
             Err(why) => match std::fs::rename(&path, path.with_extension("json.bad")) {
                 Ok(()) => {
@@ -649,6 +652,7 @@ impl JobStore {
         let mut inner = self.inner.lock().expect(LOCK_POISONED);
         inner.path = path;
         inner.jobs = jobs;
+        readable
     }
 
     /// Point every job at its project's id of the moment, by root; no id for
@@ -907,7 +911,8 @@ impl JobStore {
 
     /// A colleague wrote back; `heard` are the messages it came in. Once the
     /// user allowed changes it is always held: only the user steers an agent
-    /// that can do more than read, whoever is trusted. Before that: from
+    /// that can do more than read, whoever is trusted. So it is when it would
+    /// bring back an agent that the user stopped. Before that: from
     /// someone `trusted` it goes on, and so it does from the person the user
     /// started the job for while its agent is at work: that closes a question
     /// that was theirs to answer and puts a finished job back to work.
@@ -924,7 +929,7 @@ impl JobStore {
     ) -> CoreResult<Option<Updated>> {
         let entry = new_entry(ThreadFrom::Colleague, text)?;
         let mut hold = false;
-        let namesake = self.namesake(id);
+        let about = self.about_asker(id);
         let updated = self.update(id, |job| {
             let intake = &mut job.dispatch.intake;
             // Who writes decides, not whose job it is.
@@ -940,12 +945,13 @@ impl JobStore {
             marks.drain(..marks.len().saturating_sub(MAX_HEARD));
             let finished = matches!(job.summary.state, JobState::Ready | JobState::Done);
             let strange = finished || !agent_runs || another || on_trust || asks_about_held(job);
-            hold = job.summary.changes_allowed || (!trusted && strange);
+            let stopped = job.dispatch.stopped && !agent_runs;
+            hold = job.summary.changes_allowed || stopped || (!trusted && strange);
             if hold {
                 job.dispatch.held.push(entry.id);
                 // The question quotes it.
                 job.thread.push(entry.clone());
-                let question = ask_about_held(job, namesake)?;
+                let question = ask_about_held(job, about)?;
                 job.thread.pop();
                 return Ok([Some(entry), Some(question)].into_iter().flatten());
             }
@@ -963,9 +969,26 @@ impl JobStore {
         Ok((!hold).then_some(updated))
     }
 
-    /// The colleagues the user trusts now; only for [`Self::namesake`].
+    /// The colleagues the user trusts now; only for [`Self::about_asker`].
     pub fn set_trusted(&self, trusted: Vec<Colleague>) {
         self.inner.lock().expect(LOCK_POISONED).trusted = trusted;
+    }
+
+    fn about_asker(&self, id: JobId) -> AboutAsker {
+        let trusted = {
+            let inner = self.inner.lock().expect(LOCK_POISONED);
+            let job = inner.jobs.iter().find(|j| j.summary.id == id);
+            job.is_some_and(|job| match &job.summary.origin {
+                JobOrigin::Colleague { source, .. } => {
+                    trust::find(&inner.trusted, source, &job.dispatch.intake.asker).is_some()
+                }
+                JobOrigin::You => false,
+            })
+        };
+        AboutAsker {
+            namesake: self.namesake(id),
+            trusted,
+        }
     }
 
     /// What the user has to know about the name of who asked for this job:
@@ -1007,16 +1030,19 @@ impl JobStore {
 
     /// Ask the user whether the held entries may go on.
     pub fn ask_about_held(&self, id: JobId) -> CoreResult<()> {
-        let namesake = self.namesake(id);
-        self.update(id, |job| ask_about_held(job, namesake).map(Some))
+        let about = self.about_asker(id);
+        self.update(id, |job| ask_about_held(job, about).map(Some))
             .map(|_| ())
     }
 
     /// The user lets the agent of a colleague's job change things from now on.
     /// It hears that as a message, which takes the place of an answer to its
-    /// question; the question about a colleague's held text stays.
+    /// question; the question about a colleague's held text stays. What a
+    /// colleague wrote that it did not get yet waits for the user, too: it was
+    /// let in for an agent that only reads.
     pub fn allow_changes(&self, id: JobId) -> CoreResult<Updated> {
         let entry = new_entry(ThreadFrom::Podium, CHANGES_ALLOWED)?;
+        let about = self.about_asker(id);
         self.update(id, |job| {
             if job.summary.origin == JobOrigin::You || job.summary.agent.is_none() {
                 return Err(CoreError::InvalidInput(
@@ -1025,7 +1051,7 @@ impl JobStore {
             }
             // A double click.
             if job.summary.changes_allowed {
-                return Ok(None);
+                return Ok(vec![]);
             }
             job.summary.changes_allowed = true;
             if job.summary.project.is_none() {
@@ -1044,9 +1070,34 @@ impl JobStore {
                 transition(&mut job.summary, JobState::Working)?;
                 job.dispatch.asked = None;
             }
+            let undelivered = hold_unheard(job);
             job.dispatch.unheard.push(entry.id);
-            Ok(Some(entry))
+            let mut entries = vec![entry];
+            if undelivered {
+                entries.push(ask_about_held(job, about)?);
+            }
+            Ok(entries)
         })
+    }
+
+    /// The trust that a job started on is gone before its agent started: all
+    /// of what colleagues wrote there waits for the user after all.
+    pub fn hold_request(&self, id: JobId) -> CoreResult<()> {
+        let about = self.about_asker(id);
+        self.update(id, |job| {
+            if let JobOrigin::Colleague { trusted, .. } = &mut job.summary.origin {
+                *trusted = false;
+            }
+            job.dispatch.held = job
+                .thread
+                .iter()
+                .filter(|e| e.from == ThreadFrom::Colleague)
+                .map(|e| e.id)
+                .filter(|id| !job.dispatch.refused.contains(id))
+                .collect();
+            ask_about_held(job, about).map(Some)
+        })
+        .map(|_| ())
     }
 
     /// Finish a job nobody has to work on or look at any more.
@@ -1409,6 +1460,9 @@ impl JobStore {
         self.amend(|job| {
             if job.summary.id == id {
                 stopped(job);
+                // Also while it waited for the user. Not with a result: that
+                // is tidying up, which Podium does as well.
+                job.dispatch.stopped |= job.summary.state == JobState::NeedsYou;
             }
         });
     }
@@ -1458,7 +1512,7 @@ impl JobStore {
     /// did not go out.
     pub fn finish(&self, id: JobId, result: &str, reply: Option<&str>) -> CoreResult<Updated> {
         let entry = new_entry(ThreadFrom::Agent, result)?;
-        let namesake = self.namesake(id);
+        let about = self.about_asker(id);
         self.update(id, |job| {
             if let Some(reply) = reply {
                 let JobOrigin::Colleague { source, .. } = &job.summary.origin else {
@@ -1477,7 +1531,7 @@ impl JobStore {
             job.dispatch.go_on = false;
             // It carried on while a colleague's text waited for the user.
             let waits = job.summary.agent.is_some() && !job.dispatch.held.is_empty();
-            let question = waits.then(|| ask_about_held(job, namesake)).transpose()?;
+            let question = waits.then(|| ask_about_held(job, about)).transpose()?;
             Ok([Some(entry), question].into_iter().flatten())
         })
     }
@@ -1877,7 +1931,28 @@ fn request_is_held(job: &Job) -> bool {
 
 /// Put the question whether the held entries may go on in place of the one
 /// that is open. Always a new question, with everything that is held in it.
-fn ask_about_held(job: &mut Job, namesake: Option<&str>) -> CoreResult<ThreadEntry> {
+/// What the store knows about who asked for a job, for the question about it.
+#[derive(Clone, Copy)]
+struct AboutAsker {
+    /// See [`JobStore::namesake`].
+    namesake: Option<&'static str>,
+    trusted: bool,
+}
+
+/// Hold what colleagues wrote and the agent did not get yet. Whether there was
+/// any.
+fn hold_unheard(job: &mut Job) -> bool {
+    let theirs = |id: &Uuid| {
+        let mut thread = job.thread.iter();
+        thread.any(|e| e.id == *id && e.from == ThreadFrom::Colleague)
+    };
+    let (held, unheard): (Vec<_>, Vec<_>) = job.dispatch.unheard.iter().partition(|id| theirs(id));
+    job.dispatch.unheard = unheard;
+    job.dispatch.held.extend(&held);
+    !held.is_empty()
+}
+
+fn ask_about_held(job: &mut Job, about: AboutAsker) -> CoreResult<ThreadEntry> {
     // One in the terminal is asked again when it still stands.
     if job.dispatch.asked == Some(Asked::Silent) {
         job.dispatch.owes = Owes::Nudged;
@@ -1916,13 +1991,21 @@ fn ask_about_held(job: &mut Job, namesake: Option<&str>) -> CoreResult<ThreadEnt
         }
         ("asks for something. Start an agent on it?", options)
     };
-    let who = match job.summary.changes_allowed {
-        true => "On this job the agent can change things. A colleague",
-        false => "A colleague who is not on your trusted list",
+    let who = if job.summary.changes_allowed {
+        "On this job the agent can change things. A colleague"
+    } else if job.dispatch.stopped {
+        "You stopped the agent on this job. A colleague"
+    } else if about.trusted && request_is_held(job) {
+        "A colleague"
+    } else {
+        "A colleague who is not on your trusted list"
     };
     let text = format!(
         "{who} {ask}\n\n{}Asked by: {name} ({source})\n{}",
-        namesake.map(|note| format!("{note}\n")).unwrap_or_default(),
+        about
+            .namesake
+            .map(|note| format!("{note}\n"))
+            .unwrap_or_default(),
         quote_held(job)
     );
     let (mut question, mut entry) = new_question(&text, &options, Some(0), QuestionTo::You)?;
@@ -2623,6 +2706,60 @@ mod tests {
         create(&store, "The user's own always fits");
         store.close(first, "Answered", |_| {}).unwrap();
         theirs().unwrap();
+    }
+
+    #[test]
+    fn what_did_not_reach_the_agent_waits_once_changes_are_allowed() {
+        let store = store();
+        let id = store
+            .create("the request", None, colleague("Alice"), vec![])
+            .unwrap();
+        store.edit(id, |job| job.dispatch.held.clear()).unwrap();
+        store.set_agent(id, agent(Some(ProcessId::new()))).unwrap();
+        store
+            .colleague_reply(id, "And APPLES", vec![], true, true, false)
+            .unwrap()
+            .expect("it goes on to the agent");
+        store.send(id, "Thanks").unwrap();
+        assert_eq!(store.get(id).unwrap().dispatch.unheard.len(), 2);
+
+        store.allow_changes(id).unwrap();
+        let job = store.get(id).unwrap();
+        let text = |ids: &[Uuid]| -> Vec<String> {
+            let thread = job.thread.iter();
+            let these = thread.filter(|e| ids.contains(&e.id));
+            these.map(|e| e.text.clone()).collect()
+        };
+        assert_eq!(text(&job.dispatch.held), ["And APPLES"]);
+        assert_eq!(text(&job.dispatch.unheard), ["Thanks", CHANGES_ALLOWED]);
+        let question = job.summary.question.unwrap();
+        assert_eq!(question.options, [GO_ON, IGNORE]);
+        assert!(question.text.contains("And APPLES"), "{}", question.text);
+    }
+
+    #[test]
+    fn nobody_but_the_user_brings_back_an_agent_they_stopped() {
+        for waits in [false, true] {
+            let store = store();
+            let id = store
+                .create("the request", None, colleague("Alice"), vec![])
+                .unwrap();
+            store.edit(id, |job| job.dispatch.held.clear()).unwrap();
+            store.set_agent(id, agent(Some(ProcessId::new()))).unwrap();
+            if waits {
+                store.ask(id, "Which?", &[], None, QuestionTo::You).unwrap();
+            }
+            let reply = |runs| store.colleague_reply(id, "Go", vec![], true, runs, false);
+            store.agent_stopped(id);
+            assert!(reply(false).unwrap().is_none());
+            let job = store.get(id).unwrap();
+            assert_eq!(job.dispatch.held.len(), 1);
+            let question = job.summary.question.unwrap();
+            assert!(question.text.starts_with("You stopped the agent"));
+            store.answer(id, question.id, GO_ON, false).unwrap();
+            // The user brought it back: it is theirs to talk to again.
+            assert!(reply(true).unwrap().is_some());
+        }
     }
 
     #[test]

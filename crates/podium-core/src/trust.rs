@@ -136,6 +136,9 @@ pub(crate) struct Case<'a> {
     /// How long it is, in characters.
     pub length: usize,
     pub assistant_on: bool,
+    /// Podium lost its jobs or settings after a message on the job: it may
+    /// have been answered already.
+    pub unsure: bool,
     /// How many went out by themselves in the last hour.
     pub auto_last_hour: usize,
     /// The user allowed changes on the job.
@@ -165,7 +168,8 @@ pub(crate) fn way(list: &[Colleague], case: &Case) -> Way {
         OutgoingKind::Question => here && agents_words && case.length <= MAX_AUTO_QUESTION_CHARS,
         OutgoingKind::Answer => may_answer(list, source, id, conversation) && agents_words,
     };
-    if may && case.reachable && case.assistant_on && case.auto_last_hour < MAX_AUTO_PER_HOUR {
+    let able = case.reachable && case.assistant_on && !case.unsure;
+    if may && able && case.auto_last_hour < MAX_AUTO_PER_HOUR {
         return Way::Send;
     }
     match case.kind {
@@ -196,6 +200,7 @@ mod tests {
             reachable: true,
             length: 500,
             assistant_on: true,
+            unsure: false,
             auto_last_hour: 0,
             changes_allowed: false,
             stopped: false,
@@ -291,6 +296,15 @@ mod tests {
                 &answers,
                 Case {
                     assistant_on: false,
+                    ..case
+                },
+                [no, draft, draft, no],
+            ),
+            (
+                "from before a broken file",
+                &answers,
+                Case {
+                    unsure: true,
                     ..case
                 },
                 [no, draft, draft, no],

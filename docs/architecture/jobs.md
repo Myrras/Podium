@@ -297,7 +297,8 @@ is done: it routes again, or passes the message on to the agent.
 In this order, each step from the job as stored:
 
 1. **Untrusted colleague**: no model and no agent until the user clicks `Start`
-   on a question that quotes the request. Only the user's own entries count as
+   on a question that quotes the request. So it is for a job that started on
+   trust when that is gone; looked at again right before the agent starts. Only the user's own entries count as
    an answer, and here only that exact text.
 2. **Place**: the job's own project, without a model call. Otherwise the router
    picks a project, `office` (no project) or `unsure`, which asks the user.
@@ -493,8 +494,9 @@ format or another thread id from the model does not bring it back.
 
 **A colleague's text waits for the user** (`DispatchNotes.held`) unless they are
 trusted or it is a follow-up of the asker, whom the user let in, for an agent
-that is running on an unfinished job. Once the user
-[allowed changes](#who-asks) all of it waits, from anyone:
+that is running on an unfinished job. From anyone it waits once the user
+[allowed changes](#who-asks), and when it would bring back an agent that the user
+stopped at work or with a question open:
 
 | Job | Question | Yes | No |
 | --- | -------- | --- | -- |
@@ -514,6 +516,13 @@ that is running on an unfinished job. Once the user
   is true.**
 - A question of the agent's own that was open is put back afterwards.
 - An agent that finishes meanwhile leaves the question open.
+
+**After a broken `jobs.json` or `agents.json`** the check finds the messages of
+the last two days again, or the wrong people are trusted. `assistant.lostAt` is
+that moment: a message from before it waits for the user whoever wrote it, and
+nothing goes out by itself on a job that has one. An item in Responses says so
+once. The assistant stays on only when what is left of `agents.json` says that
+it was.
 
 **Answered by the user.** A message that no longer waits closes its job as
 `done` with "You answered this yourself.", if no agent is on it. Not when the
@@ -610,7 +619,8 @@ session with the rights of the user's own jobs, and reads so in a message from
 Podium, since a resumed session keeps its first system prompt. Nothing a
 colleague writes changes it. From then on every message of a colleague waits for
 the user, also from the asker and from someone trusted: that trust was for an
-agent that only reads.
+agent that only reads. So does what they wrote before that the agent did not get
+yet.
 
 **Merges, tags and force pushes** come back to the user on every job, their own
 included. Force pushes and pushing a tag are denied (`GO_AHEAD_DENY_RULES`);

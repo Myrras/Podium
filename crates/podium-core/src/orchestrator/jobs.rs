@@ -19,6 +19,7 @@ use crate::jobs::{
     ThreadFrom, Updated,
 };
 use crate::process::ProcessStatus;
+use crate::responses::ResponseKind;
 
 /// An answer on its way to a waiting call, which confirms that it has it. An
 /// answer sent to a call that ends before reading it goes unconfirmed, so it
@@ -67,8 +68,22 @@ impl Orchestrator {
     /// Point the job store at its backing file (app data dir) and load it.
     /// Until this is called, jobs are held in memory only.
     pub fn set_jobs_path(&self, path: PathBuf) {
-        self.jobs.set_path(path);
+        if !self.jobs.set_path(path) {
+            self.agent_settings.lost();
+            self.tell_lost(
+                "Podium could not read its jobs. The file is kept as jobs.json.bad. What \
+                 colleagues wrote until now waits for you, also from who you trust.",
+            );
+        }
         self.sync_job_projects();
+    }
+
+    /// Say it once: an item stays until the user clears it.
+    pub(super) fn tell_lost(&self, what: &str) {
+        let told = self.add_assistant_response(ResponseKind::Fyi, what, None, None, None, None);
+        if let Err(e) = told {
+            tracing::warn!("could not tell that a file was unreadable: {e}");
+        }
     }
 
     /// Every job, newest update first.

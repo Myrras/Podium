@@ -1149,13 +1149,15 @@ mod tests {
     async fn after_allowing_changes_every_word_of_a_colleague_waits() {
         for stopped in [false, true] {
             let rig = Rig::new().await;
-            let (id, _) = rig.working().await;
+            let (id, process) = rig.working().await;
             let trusted = async |text: &str| {
                 let said = rig.orch.job_colleague_reply(id, text, vec![], true);
                 said.await.unwrap();
             };
             trusted("And CHERRIES").await;
             assert_eq!(rig.job(id).summary.question, None, "it only reads");
+            rig.told(process, "And CHERRIES").await;
+            rig.until(id, |job| job.dispatch.unheard.is_empty()).await;
             rig.orch.job_allow_changes(id).await.unwrap();
             let (process, _) = rig.running(id).await;
             rig.told(process, "The user allows changes").await;

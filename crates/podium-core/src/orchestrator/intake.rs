@@ -80,7 +80,9 @@ impl Orchestrator {
             let text: Vec<&str> = said.iter().map(|m| m.text.as_str()).collect();
             let text = text.join("\n\n");
             let heard = said.iter().map(|m| m.heard()).collect();
-            let trusted = self.is_trusted(thread.source, &first.sender_id);
+            let lost = self.agent_settings.get().assistant.lost_at;
+            let trusted = self.is_trusted(thread.source, &first.sender_id)
+                && said.iter().all(|m| lost.is_none_or(|lost| m.at > lost));
             let Some((job, intake)) = self.job_for(thread, first.at) else {
                 let origin = JobOrigin::Colleague {
                     name: first.sender.clone(),
@@ -254,6 +256,7 @@ mod tests {
     };
     use crate::process::{ProcessKind, ProcessSpec, RestartPolicy};
     use crate::sweep::{SweepConfig, SweepOutcome};
+    use crate::trust::Way;
 
     struct Rig {
         dir: tempfile::TempDir,
@@ -274,7 +277,9 @@ mod tests {
     /// One run of Podium on the data in `dir`.
     fn start(dir: &std::path::Path) -> Arc<Orchestrator> {
         let orch = Arc::new(Orchestrator::new());
+        orch.set_responses_path(dir.join("responses.json"));
         orch.set_jobs_path(dir.join("jobs.json"));
+        orch.set_agent_settings_path(dir.join("agents.json"));
         orch.configure_sweep(SweepConfig {
             command: dir.join("fake-claude").to_string_lossy().into_owned(),
             cwd: Some(dir.join("sweep-workspace")),
@@ -852,6 +857,67 @@ mod tests {
         let question = rig.orch.job_get(id).unwrap().summary.question.unwrap();
         assert_eq!(question.options, ["Go on", "Ignore"]);
         rig.orch.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn after_a_broken_file_older_messages_wait_also_from_who_is_trusted() {
+        let mut rig = rig();
+        let old = said(&rig, "1700000000.000100", 60, "Ada", "Can you approve it?");
+        rig.check(&answer(&[thread(
+            "D012ABCDEF",
+            "1700000000.000100",
+            std::slice::from_ref(&old),
+        )]))
+        .await;
+        rig.press("Start, and always for Ada").await;
+        rig.orch.shutdown().await;
+        std::fs::write(rig.dir.path().join("jobs.json"), "[{").unwrap();
+        for _ in 0..2 {
+            rig.restart().await;
+            let told = rig.orch.assistant_responses();
+            assert_eq!(told.len(), 1, "once: {told:?}");
+            assert!(told[0].text.contains("jobs.json.bad"));
+        }
+        assert!(rig.orch.is_trusted("slack", "U-Ada"));
+
+        rig.check(&answer(&[thread(
+            "D012ABCDEF",
+            "1700000000.000100",
+            &[old],
+        )]))
+        .await;
+        let job = rig.job();
+        assert_eq!((job.summary.agent, job.dispatch.held.len()), (None, 1));
+        let question = job.summary.question.unwrap();
+        assert!(question.text.starts_with("A colleague asks for something."));
+        // Nor does anything go out by itself, once the user lets it in.
+        let id = job.summary.id;
+        rig.orch
+            .jobs
+            .outgoing(id, |job, before| {
+                let way = |job: &Job| {
+                    let kind = OutgoingKind::OnIt;
+                    rig.orch.way(job, kind, "On it", before.auto_last_hour)
+                };
+                assert_eq!(way(job), Way::Nothing);
+                job.dispatch.intake.heard[0].at = Utc::now();
+                assert_eq!(way(job), Way::Send);
+                Ok(())
+            })
+            .unwrap();
+
+        // What comes after that starts by itself, as before.
+        let mut new = said(&rig, "1700000009.000100", 0, "Ada", "And this?");
+        new["at"] = Value::from(Utc::now().to_rfc3339());
+        rig.check(&answer(&[thread(
+            "D022ABCDEF",
+            "1700000009.000100",
+            &[new],
+        )]))
+        .await;
+        let newest = rig.orch.jobs_list()[0].id;
+        assert_ne!(newest, id);
+        assert!(rig.orch.jobs.get(newest).unwrap().dispatch.held.is_empty());
     }
 
     #[tokio::test]

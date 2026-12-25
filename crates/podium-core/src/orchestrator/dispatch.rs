@@ -199,6 +199,9 @@ impl Orchestrator {
                 self.jobs.ask_about_held(id)?;
                 return Ok(());
             }
+            if self.lost_trust(&job) {
+                return self.jobs.hold_request(id);
+            }
 
             let open = self.open_projects();
             let picked = match &notes.asked {
@@ -261,6 +264,12 @@ impl Orchestrator {
             }
             return self.start_agent(id, place, &open).await;
         }
+    }
+
+    /// Whether this job started on trust alone that its asker lost since.
+    fn lost_trust(&self, job: &Job) -> bool {
+        matches!(&job.summary.origin, JobOrigin::Colleague { trusted: true, source, .. }
+            if !self.is_trusted(source, &job.dispatch.intake.asker))
     }
 
     /// Have the router pick a place, and keep the title and the memory lines
@@ -444,6 +453,10 @@ impl Orchestrator {
         };
         self.job_set_status_line(id, &status)?;
         let job = self.jobs.get(id)?;
+        // Again: the router took its time.
+        if self.lost_trust(&job) {
+            return self.jobs.hold_request(id);
+        }
         match self.spawn_job_agent(&job, &place, open).await {
             Ok(()) => {
                 self.say_on_it(id);
@@ -1029,6 +1042,35 @@ mod tests {
         assert_eq!(question(id).options, [GO_ON, "Ignore"]);
         assert_eq!(held(), 4);
         assert_eq!(orch.job_get(id).unwrap().summary.agent, None);
+    }
+
+    #[tokio::test]
+    async fn a_job_whose_asker_lost_the_trust_asks_first() {
+        let orch = started();
+        // As when it goes while the router is busy, and before that.
+        for at_the_start in [true, false] {
+            let id = orch.jobs.create("Hi", None, colleague(true), vec![]);
+            let id = id.unwrap();
+            orch.job_add_entry(id, ThreadFrom::Colleague, "And hurry")
+                .unwrap();
+            if at_the_start {
+                let place = Place::Office(SubagentKind::Full);
+                orch.start_agent(id, place, &[]).await.unwrap();
+            } else {
+                orch.dispatch_job(id, vec![]).await.unwrap();
+                idle(&orch).await;
+            }
+            let job = orch.jobs.get(id).unwrap();
+            assert_eq!(job.summary.agent, None);
+            assert_eq!(job.dispatch.held.len(), 2);
+            let question = job.summary.question.unwrap();
+            assert_eq!(question.options, [START, CANCEL]);
+            assert!(question.text.contains("not on your trusted list"));
+            assert!(question.text.contains("Hi\n\nAnd hurry"));
+            // The user's yes counts, without the trust.
+            orch.jobs.answer(id, question.id, START, false).unwrap();
+            assert!(!orch.lost_trust(&orch.jobs.get(id).unwrap()));
+        }
     }
 
     #[tokio::test]

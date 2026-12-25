@@ -372,7 +372,13 @@ impl Orchestrator {
 
     /// [`trust::way`] for something of this kind on this job, as things are
     /// now.
-    fn way(&self, job: &Job, kind: OutgoingKind, text: &str, auto_last_hour: usize) -> Way {
+    pub(super) fn way(
+        &self,
+        job: &Job,
+        kind: OutgoingKind,
+        text: &str,
+        auto_last_hour: usize,
+    ) -> Way {
         let Some((source, conversation, _)) = job.summary.origin.address() else {
             return Way::Nothing;
         };
@@ -385,6 +391,9 @@ impl Orchestrator {
             reachable: Address::of(&job.summary.origin).is_some(),
             length: text.chars().count(),
             assistant_on: assistant.enabled,
+            unsure: assistant
+                .lost_at
+                .is_some_and(|lost| job.dispatch.intake.heard.iter().any(|h| h.at <= lost)),
             auto_last_hour,
             changes_allowed: job.summary.changes_allowed,
             stopped: job.dispatch.stopped,
