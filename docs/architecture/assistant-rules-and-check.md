@@ -23,7 +23,7 @@ What the UI hears comes as `assistant:event`, a `type`-tagged `AssistantEvent`:
 | `subagentsChanged` | the [helpers](helpers.md), as a whole list |
 | `sweeping` | the routine check started or finished; drives the bot only |
 | `sweepFailed` | the check keeps failing, told once |
-| `agentFinished` | an agent on no job ticked its to-do off or called `job_done` |
+| `agentFinished` | an agent on no job ticked its own to-do off (by its caller key; another agent or CLI doing that says nothing) or called `job_done` |
 
 **Older files.** Podium up to 3.6 had a chat and a Responses list. Their files
 (`assistant.json`, `assistant-responses.json`) are left on disk, not read and not

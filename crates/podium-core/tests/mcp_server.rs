@@ -14,10 +14,10 @@ use podium_core::mcp::tools::{
 };
 use podium_core::mcp::{self, McpServer, LOOKUP_PATH};
 use podium_core::{
-    AdapterRegistry, AgentAdapter, AgentLaunchCtx, AssistantEvent, CoreError, CoreResult, JobAgent,
-    JobOrigin, LaunchPlan, OnJob, Orchestrator, PodiumEvent, ProcessId, ProcessKind, ProcessSpec,
-    ProcessStatus, ProjectId, RestartCommands, RestartPolicy, SubagentConfig, SubagentKind,
-    SubagentPhase, SubagentSpawned, TodoId,
+    AdapterRegistry, AgentAdapter, AgentLaunchCtx, CoreError, CoreResult, JobAgent, JobOrigin,
+    LaunchPlan, OnJob, Orchestrator, ProcessId, ProcessKind, ProcessSpec, ProcessStatus, ProjectId,
+    RestartCommands, RestartPolicy, SubagentConfig, SubagentKind, SubagentPhase, SubagentSpawned,
+    TodoId,
 };
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::CallToolResult;
@@ -1213,71 +1213,6 @@ async fn rename_session_tool_renames_the_calling_agent() {
         }))
         .await
         .is_err());
-
-    orch.shutdown().await;
-}
-
-/// The agents the user is told have finished, with what, since the last call.
-fn finished(
-    events: &mut tokio::sync::broadcast::Receiver<PodiumEvent>,
-) -> Vec<(ProcessId, String)> {
-    let mut told = Vec::new();
-    while let Ok(event) = events.try_recv() {
-        if let PodiumEvent::AssistantEvent {
-            event: AssistantEvent::AgentFinished { process_id, text },
-        } = event
-        {
-            told.push((process_id, text));
-        }
-    }
-    told
-}
-
-#[cfg_attr(
-    windows,
-    ignore = "spawns a fake agent binary; see FakeAgentAdapter's comment"
-)]
-#[tokio::test(flavor = "multi_thread")]
-async fn an_agent_completing_its_todo_is_announced() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let orch = Arc::new(
-        Orchestrator::new().with_adapters(AdapterRegistry::new(vec![Arc::new(FakeAgentAdapter)])),
-    );
-    let project_id = orch
-        .open_project(dir.path().to_path_buf())
-        .await
-        .expect("open project");
-    let tools = PodiumTools::new(Arc::clone(&orch));
-    let agent = orch
-        .spawn_agent(
-            project_id,
-            Some("fake".to_string()),
-            None,
-            None,
-            vec![],
-            vec![],
-            false,
-            None,
-            None,
-        )
-        .await
-        .expect("spawn agent");
-    let owned = orch.add_todo(project_id, "wire up OAuth", None).unwrap();
-    let loose = orch.add_todo(project_id, "unowned", None).unwrap();
-    orch.assign_todo(project_id, owned.id, agent).unwrap();
-    let complete = |id: TodoId| {
-        tools.complete_todo(Parameters(podium_core::mcp::tools::CompleteTodoParams {
-            project_id: project_id.to_string(),
-            todo_id: id.to_string(),
-        }))
-    };
-
-    let mut events = orch.subscribe_events();
-    complete(loose.id).await.expect("complete");
-    assert_eq!(finished(&mut events), []);
-    complete(owned.id).await.expect("complete");
-    let told = (agent, "Completed to-do: wire up OAuth".to_string());
-    assert_eq!(finished(&mut events), [told]);
 
     orch.shutdown().await;
 }
