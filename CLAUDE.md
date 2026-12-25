@@ -124,6 +124,7 @@ Notes live in `docs/architecture/`, not here. Read the matching file before chan
 - `docs/architecture/scratchpads-and-worktrees.md` — shared notes, managed worktrees
 - `docs/architecture/git-board.md` — issues and PRs/MRs board, cache
 - `docs/architecture/helpers.md` — helpers, the agents of jobs without a project: kinds, launch, cap, ending
+- `docs/architecture/routines.md` — agents held to the tools the user chose: the grant, the lock, what it does not stop
 - `docs/architecture/assistant-rules-and-check.md` — the assistant's settings, the user's rules, notifications, the routine Slack/Teams check
 - `docs/architecture/wsl-backend.md` — Windows WSL-backend mode, path translation
 - `docs/architecture/tauri-ipc-contract.md` — Tauri commands, events, wire casing; read when adding a command

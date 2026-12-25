@@ -40,9 +40,11 @@ use crate::subagent::{
 };
 use crate::sweep::{SweepConfig, SweepManager, SweepRun};
 use crate::todo::{TodoInfo, TodoStore};
+use crate::tool_grant::ToolGrant;
 use crate::worktree::WorktreeInfo;
 use dispatch::Handed;
 
+mod chosen_tools;
 mod delivery;
 mod dispatch;
 mod intake;
@@ -210,6 +212,8 @@ struct ManagedProcess {
     caller_key: Option<String>,
     /// For an agent on a colleague's job: started so that it can only read.
     only_reads: bool,
+    /// For an agent with chosen tools, which it is held to.
+    grant: Option<ToolGrant>,
     /// For the agent of a colleague's job, whatever it may do.
     for_colleague: bool,
     /// The job it was started for, which knows it only a moment later.
@@ -1316,8 +1320,8 @@ impl Orchestrator {
                 }
                 Some(job)
             }
-            // Its rights came from a job that is gone, and without one it
-            // would get them all.
+            // What it may do came from a job that is gone, and without one it
+            // could do everything.
             None if entry.only_reads => return Ok(()),
             None => None,
         };
@@ -2380,6 +2384,8 @@ impl Orchestrator {
             .as_ref()
             .is_some_and(|j| j.summary.origin != JobOrigin::You);
         let only_reads = job_now.as_ref().is_some_and(|j| j.summary.only_reads());
+        let grant = job_now.as_ref().and_then(|j| j.grant());
+        let locked = only_reads || grant.is_some();
         if only_reads {
             subagent = subagent.map(|_| SubagentKind::Lookup);
         }
@@ -2422,15 +2428,18 @@ impl Orchestrator {
         // then the built-in fallback.
         let global = self.agent_settings.get();
         let adapter_id = adapter_id
-            // The one CLI that Podium can hold to reading.
+            // The one CLI that Podium can hold to reading, or to chosen tools.
             .filter(|_| !only_reads)
-            .or_else(|| only_reads.then(|| crate::agent::CLAUDE_CODE.id.to_string()))
+            .or_else(|| locked.then(|| crate::agent::CLAUDE_CODE.id.to_string()))
             .or_else(|| agents.default_adapter.clone())
             .or_else(|| global.default_adapter.clone())
             .unwrap_or_else(|| DEFAULT_ADAPTER_ID.to_string());
         let adapter = self.adapters.by_id(&adapter_id).ok_or_else(|| {
             CoreError::InvalidInput(format!("unknown agent adapter: {adapter_id}"))
         })?;
+        if let Some(grant) = grant {
+            grant.check_place(&adapter_id, wsl)?;
+        }
         // Fetch the to-dos (if any): they seed both the window name and the
         // prompt. All must exist before we spawn anything.
         let todos: Vec<TodoInfo> = todo_ids
@@ -2498,8 +2507,8 @@ impl Orchestrator {
             ),
         };
         let mcp = self.mcp.lock().expect(LOCK_POISONED).clone();
-        // Part of what holds it to reading comes with the connection.
-        if only_reads && mcp.is_none() {
+        // Part of what holds it comes with the connection.
+        if locked && mcp.is_none() {
             return Err(CoreError::InvalidInput(
                 "Podium's MCP server is not running".to_string(),
             ));
@@ -2552,6 +2561,8 @@ impl Orchestrator {
         let user_defaults = ov.map(|o| o.default_args.as_slice()).unwrap_or(&[]);
         if only_reads {
             merged_args = crate::subagent::only_read_args(subagent, &merged_args, user_defaults);
+        } else if let Some(grant) = grant {
+            merged_args = grant.args(subagent, &merged_args, user_defaults);
         } else if let Some(kind) = subagent {
             let extra = crate::subagent::launch_args(kind, &merged_args, user_defaults);
             merged_args.extend(extra);
@@ -2566,6 +2577,12 @@ impl Orchestrator {
                         .to_string(),
                 ));
             }
+        }
+        if grant.is_some() {
+            let adapter = Arc::clone(&adapter);
+            let command = command_override.map(str::to_string);
+            let said = tokio::task::spawn_blocking(move || adapter.version(command.as_deref()));
+            crate::tool_grant::check_version(said.await.ok().flatten().as_deref())?;
         }
         // The agent's secret for the MCP server to know its calls by; the
         // per-run bearer token is shared by every session.
@@ -2597,6 +2614,7 @@ impl Orchestrator {
                 subagent,
                 on_job: job.is_some(),
                 only_reads,
+                grant,
                 job_files,
                 caller_key: Some(&caller_key),
             })
@@ -2689,6 +2707,7 @@ impl Orchestrator {
                 p.spawn_worktree_name = worktree_name.clone();
                 p.caller_key = Some(caller_key.clone());
                 p.only_reads = only_reads;
+                p.grant = grant.cloned();
                 p.for_colleague = from_colleague;
                 p.job = job;
             }
@@ -3428,6 +3447,13 @@ impl Orchestrator {
              it again:\n\n",
         );
         prompt.push_str(answer);
+        // Its tools were chosen with a job that is gone, and without one the
+        // replacement would have them all.
+        if job.is_none() && self.is_held(process_id) {
+            return Err(CoreError::InvalidInput(
+                "the job of that agent is gone, and what it may do came from there".to_string(),
+            ));
+        }
         if let Some(job) = job {
             // The same words of another agent as in `job_handover`.
             if self.jobs.get(job)?.summary.origin != JobOrigin::You {
@@ -3777,7 +3803,7 @@ impl Orchestrator {
                             todo_ids: owned_by(&inner.todo_assignments, *id),
                             scratchpad_ids: owned_by(&inner.scratchpad_assignments, *id),
                             args: p.spawn_args.clone(),
-                            only_reads: p.only_reads,
+                            only_reads: p.only_reads || p.grant.is_some(),
                             worktree: p.spawn_worktree,
                             worktree_name: p.spawn_worktree_name.clone(),
                         },
@@ -3923,6 +3949,8 @@ fn subagent_unstarted(inner: &Inner, id: ProcessId) -> bool {
 /// part of how it is started and nothing changes them later, so the folder is
 /// among them before there is anything in it.
 ///
+/// One with chosen tools gets none of it: those say which files it reads.
+///
 /// One that may only read gets just that folder, and only when it is there.
 /// Not when it works in a folder that holds Podium's data: a rule against the
 /// rest of that would be against these files as well.
@@ -3932,6 +3960,9 @@ fn readable_files(
     root: &Path,
     wsl: Option<&crate::platform::WslBackend>,
 ) -> Vec<String> {
+    if job.grant().is_some() {
+        return Vec::new();
+    }
     let only_reads = job.summary.only_reads();
     let holds = |folder: &Path| {
         let real = |path: &Path| path.canonicalize().unwrap_or(path.to_path_buf());
@@ -4794,6 +4825,7 @@ fn insert_process(
             session: None,
             caller_key: None,
             only_reads: false,
+            grant: None,
             for_colleague: false,
             job: None,
         },

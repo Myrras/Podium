@@ -35,6 +35,7 @@ pub mod sweep;
 #[path = "../tests/common/exe.rs"]
 mod test_exe;
 pub mod todo;
+pub mod tool_grant;
 pub mod trust;
 pub mod worktree;
 
@@ -75,5 +76,6 @@ pub use subagent::{
 };
 pub use sweep::SweepConfig;
 pub use todo::{TodoComment, TodoInfo, TodoLink};
+pub use tool_grant::{FileAccess, ToolGrant};
 pub use trust::{Colleague, Colleagues, KnownColleague};
 pub use worktree::WorktreeInfo;

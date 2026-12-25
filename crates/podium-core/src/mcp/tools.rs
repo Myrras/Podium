@@ -387,8 +387,17 @@ impl PodiumTools {
         agent.is_some_and(|id| self.orchestrator.only_reads(id))
     }
 
+    /// The tools on this server of an agent with chosen ones.
+    fn chosen(&self, agent: Option<ProcessId>) -> Option<&'static [&'static str]> {
+        Some(self.orchestrator.grant(agent?)?.podium_tools())
+    }
+
     /// What this route refuses before anything runs:
     ///
+    /// - everything from an agent that Podium no longer has: what it may do went
+    ///   with it;
+    /// - from an agent with chosen tools, on any route, everything but the job
+    ///   tools and, when it edits files, a worktree in its own project;
     /// - from an agent on a colleague's job, on any route, everything but the
     ///   job tools: what it reads can end up with the colleague, and only the
     ///   user widens what it may do;
@@ -400,8 +409,27 @@ impl PodiumTools {
         request: &CallToolRequestParams,
         caller: Option<ProcessId>,
         agent: Option<ProcessId>,
+        names_itself: bool,
     ) -> Option<String> {
         let tool = request.name.as_ref();
+        if names_itself && agent.is_none() {
+            return Some("this agent is not on a job: Podium no longer has it".to_string());
+        }
+        if let Some(own) = self.chosen(agent) {
+            let elsewhere = || {
+                let args = request.arguments.as_ref();
+                let asked = args.and_then(|args| args.get("project_id")?.as_str());
+                let project = agent.and_then(|id| self.orchestrator.process_info(id));
+                asked != project.map(|p| p.project_id.to_string()).as_deref()
+            };
+            if !own.contains(&tool) || (tool == "create_worktree" && elsewhere()) {
+                return Some(format!(
+                    "{tool} is not available: the user chose the tools of this agent, and here \
+                     those are {} in its own project",
+                    own.join(", ")
+                ));
+            }
+        }
         if self.only_reads(agent) && !JOB_TOOLS.contains(&tool) {
             return Some(format!(
                 "{tool} is not available: on a colleague's job you only have job_update, job_ask \
@@ -1110,7 +1138,8 @@ impl ServerHandler for PodiumTools {
     ) -> Result<CallToolResult, McpError> {
         let caller = self.caller(&context);
         let agent = self.calling_process(&context);
-        if let Some(reason) = self.refuse(&request, caller, agent) {
+        let names_itself = caller_key(&context).is_some();
+        if let Some(reason) = self.refuse(&request, caller, agent, names_itself) {
             return Err(McpError::invalid_params(reason, None));
         }
         // An agent makes a worktree to work in it.
@@ -1129,7 +1158,8 @@ impl ServerHandler for PodiumTools {
         Ok(result)
     }
 
-    /// The route's tools; for one that only reads just those it has.
+    /// The route's tools; for one that only reads, or with chosen tools, just
+    /// those it has.
     async fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
@@ -1139,6 +1169,8 @@ impl ServerHandler for PodiumTools {
         let agent = self.calling_process(&context);
         if self.only_reads(agent) {
             tools.retain(|tool| JOB_TOOLS.contains(&tool.name.as_ref()));
+        } else if let Some(own) = self.chosen(agent) {
+            tools.retain(|tool| own.contains(&tool.name.as_ref()));
         } else if caller_key(&context).is_none() {
             // An external app, or the user's own `podium` command: on no job.
             tools.retain(|tool| {

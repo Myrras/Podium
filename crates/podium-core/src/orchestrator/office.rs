@@ -218,7 +218,11 @@ pub(super) mod tests {
         /// The sessions the CLI has a transcript of.
         stored: Mutex<Vec<String>>,
         pub(in crate::orchestrator) missing: AtomicBool,
+        /// What it says about its version.
+        pub(in crate::orchestrator) version: Mutex<Option<&'static str>>,
     }
+
+    const VERSION: Option<&str> = Some("2.1.358 (Claude Code)");
 
     impl AgentAdapter for FakeCli {
         fn id(&self) -> &'static str {
@@ -247,6 +251,10 @@ pub(super) mod tests {
         fn is_available(&self, _: Option<&WslBackend>) -> bool {
             !self.missing.load(Ordering::SeqCst)
         }
+
+        fn version(&self, _: Option<&str>) -> Option<String> {
+            self.version.lock().unwrap().map(str::to_string)
+        }
     }
 
     pub(in crate::orchestrator) struct Rig {
@@ -271,6 +279,7 @@ pub(super) mod tests {
             ),
             stored: Mutex::default(),
             missing: AtomicBool::default(),
+            version: Mutex::new(VERSION),
         });
         let config = SubagentConfig {
             max_running: 1,
@@ -289,6 +298,7 @@ pub(super) mod tests {
             script: String::new(),
             stored: Mutex::default(),
             missing: AtomicBool::default(),
+            version: Mutex::new(VERSION),
         });
         let config = SubagentConfig::default();
         open_with(dir, workspace, Arc::new(CLAUDE_CODE), config, cli).await

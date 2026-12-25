@@ -27,6 +27,7 @@ use crate::jobs::{
 };
 use crate::router::{self, Choice, Routed, RouterConfig, Said};
 use crate::subagent::{SubagentKind, SubagentPhase};
+use crate::tool_grant::FileAccess;
 
 pub(super) const TRY_AGAIN: &str = "Try again";
 const NO_PROJECT: &str = "No project";
@@ -257,6 +258,8 @@ impl Orchestrator {
 
             let place = match &summary.project {
                 Some(project) => Place::Project(project.clone()),
+                // Whoever chose its tools chose the project too, or none.
+                None if notes.grant.is_some() => Place::Office(SubagentKind::Full),
                 None => {
                     let Some(routed) = self.route(&job, &open).await? else {
                         return Ok(());
@@ -567,6 +570,7 @@ impl Orchestrator {
                 let _placing = self.dispatcher.placing.lock().await;
                 let worktree = made.is_none()
                     && job.summary.origin == JobOrigin::You
+                    && job.grant().is_none_or(|g| g.files == FileAccess::Edit)
                     && self.needs_worktree(project_id, &project.root, wsl).await;
                 let process = self
                     .spawn_agent_inner(AgentSpawn {
