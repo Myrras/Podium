@@ -93,6 +93,9 @@ On the lookup route `call_tool` refuses anything else before dispatch, so a
 lookup's "no writes" holds on the server, not only through the tool names the
 CLI hides.
 
+An agent with [chosen tools](routines.md) has only the job tools on either route,
+and `create_worktree` for its own project when it edits files.
+
 ## Caller identity
 
 Podium's sessions share one bearer token, so the MCP config of every agent
