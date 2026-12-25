@@ -317,8 +317,8 @@ place.
   longest waiting first), **Underway** and **Done**.
   Answer a question on its card. Click a card for its thread, where you can send
   a message and **Reopen** a finished job, and for the agent's terminal;
-  **Back** or Esc returns to the list. The title-bar button counts the jobs that
-  need you.
+  **Back** or Esc returns to the list. What you typed and did not send yet is kept
+  until you quit Podium. The title-bar button counts the jobs that need you.
 - **The agent on a job** — it reports through `job_update` (what it is doing),
   `job_ask` (a question) and `job_done` (the result). Messages are typed into its
   terminal once it is free: not over your unsent draft or an open menu. A job
@@ -354,7 +354,9 @@ place.
   Settings show where someone writes and their id, and warn when another account
   has the same name.
 - **Writing back** — the agent on a colleague's job drafts its answer, and its
-  questions for them, in the job: **Send**, **Edit** or **Don't send**. It goes
+  questions for them, in the job: **Send**, **Edit** or **Don't send**. Your
+  changes are kept when you close the thread, also when the agent writes a newer
+  draft: you see both and yours is what goes out. It goes
   out in your name through your own Slack or Teams server, in the same thread,
   and ends with "Written by my AI assistant". To someone you trust, "On it" (your
   own words, in Settings) and short questions go out by themselves, and answers

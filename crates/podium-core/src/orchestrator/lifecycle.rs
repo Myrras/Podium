@@ -61,7 +61,8 @@ impl Waking {
 }
 
 const RESTARTED: &str = "Restarted after a crash";
-const NEW_AGENT: &str = "The agent's session could not be picked up again, so a new agent took \
+pub(super) const NEW_AGENT: &str =
+    "The agent's session could not be picked up again, so a new agent took \
      over with this whole thread.";
 
 /// A job left at work for longer than this is not picked up unasked.
@@ -139,6 +140,7 @@ impl Orchestrator {
         }
         match self.bring_back(id).await {
             Ok(process) => {
+                self.jobs.goes_on(process);
                 self.post_to_agent(id, process);
                 Ok(())
             }
@@ -233,7 +235,7 @@ impl Orchestrator {
         }
         if let Some(process) = row.as_ref().map(|p| p.id) {
             if self.can_resume(process).await.unwrap_or(false) {
-                match self.start_process(process).await {
+                match self.start_unless_stopped(process, Some(id)).await {
                     Ok(()) | Err(CoreError::ProcessAlreadyRunning) => {
                         self.link_agent(id, process, &[]);
                         return Ok(process);
@@ -330,8 +332,13 @@ impl Orchestrator {
             .map(|adapter| adapter.id().to_string())
     }
 
-    /// Ask how to go on with a job whose agent could not start.
+    /// Ask how to go on with a job whose agent could not start. Not when the
+    /// user stopped it while it was on its way: that is their answer.
     fn resume_failed(&self, id: JobId, e: CoreError) -> CoreResult<()> {
+        if self.jobs.is_stopped(id) {
+            self.jobs.agent_stopped(id);
+            return Ok(());
+        }
         let why = match e {
             CoreError::InvalidInput(why) => why,
             e => e.to_string(),
@@ -876,11 +883,11 @@ fn warn(result: CoreResult<()>) {
 /// can write as a colleague.
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use super::*;
     use crate::agent::{
-        AdapterRegistry, AgentAdapter, AgentLaunchCtx, LaunchPlan, RestartCommands,
+        AdapterRegistry, AgentAdapter, AgentLaunchCtx, LaunchPlan, LiveProcess, RestartCommands,
     };
     use crate::assistant::AutonomyMode;
     use crate::jobs::JobOrigin;
@@ -897,6 +904,11 @@ mod tests {
         /// make a worktree.
         launches: Arc<Mutex<Vec<(String, bool)>>>,
         stored: Arc<AtomicBool>,
+        /// The session a `/clear` moved it to.
+        cleared: Arc<Mutex<Option<String>>>,
+        /// Whoever asks for a session waits; and how many did.
+        slow: Arc<AtomicBool>,
+        asked: Arc<AtomicUsize>,
         /// No start works.
         broken: Arc<AtomicBool>,
     }
@@ -952,7 +964,15 @@ mod tests {
         }
 
         fn session_exists(&self, _: &str, _: Option<&WslBackend>) -> bool {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            while self.slow.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
             self.stored.load(Ordering::SeqCst)
+        }
+
+        fn live_session(&self, _: &LiveProcess, _: Option<&WslBackend>) -> Option<String> {
+            self.cleared.lock().unwrap().clone()
         }
 
         fn is_available(&self, _: Option<&WslBackend>) -> bool {
@@ -1009,6 +1029,9 @@ mod tests {
                 prompts: Arc::default(),
                 launches: Arc::default(),
                 stored: Arc::new(AtomicBool::new(true)),
+                cleared: Arc::default(),
+                slow: Arc::default(),
+                asked: Arc::default(),
                 broken: Arc::default(),
             });
             let (orch, project) = start(dir.path(), &cli).await;
@@ -1205,6 +1228,169 @@ mod tests {
             assert_eq!(rig.orch.list_projects().len(), usize::from(!closes));
             rig.orch.shutdown().await;
         }
+    }
+
+    #[tokio::test]
+    #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
+    async fn an_agent_taken_away_comes_back_on_the_session_a_clear_moved_it_to() {
+        for closes in [false, true] {
+            let rig = Rig::new().await;
+            let (id, process) = rig.working().await;
+            let session = uuid::Uuid::new_v4().to_string();
+            *rig.cli.cleared.lock().unwrap() = Some(session.clone());
+            match closes {
+                true => rig.orch.close_project(rig.project).await.unwrap(),
+                false => rig.orch.user_remove_process(process).await.unwrap(),
+            }
+            let agent = rig.job(id).summary.agent.unwrap();
+            assert_eq!(agent.session_id, Some(session.clone()), "{closes}");
+            rig.orch.job_send(id, "Go on").await.unwrap();
+            let (process, _) = rig.running(id).await;
+            rig.told(process, &format!("<--resume {session}>")).await;
+            rig.orch.shutdown().await;
+        }
+    }
+
+    /// Whoever has it run again, the user or a message, was the answer.
+    #[tokio::test]
+    #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
+    async fn a_question_to_go_on_closes_when_the_agent_does() {
+        for (again, held) in [
+            ("Restart", false),
+            ("Restart", true),
+            ("Resume", false),
+            ("a colleague", false),
+        ] {
+            let rig = Rig::new().await;
+            let (id, process) = rig.working().await;
+            rig.stop(id, process).await;
+            let cut_off = |job: &mut Job| job.dispatch.go_on = true;
+            rig.orch.jobs.edit(id, cut_off).unwrap();
+            rig.orch
+                .ask_to_resume(id, "The agent crashed again.", TRY_AGAIN)
+                .unwrap();
+            if held {
+                rig.theirs(id, "And APPLES").await;
+            }
+            // One that only stands there leaves the question to the user.
+            rig.orch.link_agent(id, process, &[]);
+            assert_eq!(rig.job(id).summary.state, JobState::NeedsYou);
+            match again {
+                "Restart" => rig.orch.user_restart_process(process).await.unwrap(),
+                "Resume" => rig.orch.user_start_process(process).await.unwrap(),
+                _ => {
+                    let said = rig.orch.job_colleague_reply(id, "And PEARS", vec![], true);
+                    said.await.unwrap();
+                }
+            }
+            rig.running(id).await;
+            let job = rig.job(id);
+            if held {
+                let question = job.summary.question.expect("about their text");
+                assert!(question.text.contains("APPLES"), "{again}");
+                rig.press(id, "Ignore").await;
+            }
+            let job = rig.job(id);
+            assert_eq!(job.summary.question, None, "{again} {held}");
+            assert_eq!(job.summary.state, JobState::Working);
+            let screen = rig.told(process, CUT_OFF).await;
+            assert!(!screen.contains("APPLES"), "{screen}");
+            rig.orch.shutdown().await;
+        }
+
+        // The agent's own question is not Podium's to close.
+        let rig = Rig::new().await;
+        let (id, process) = rig.working().await;
+        let asked = rig.orch.job_ask(id, "Which?", &[], None, QuestionTo::You);
+        asked.unwrap();
+        rig.orch.user_restart_process(process).await.unwrap();
+        assert_eq!(rig.job(id).summary.question.unwrap().text, "Which?");
+        rig.orch.shutdown().await;
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Stop {
+        Process,
+        Remove,
+        CloseProject,
+    }
+
+    /// The user stops the agent just when Podium brings it back after a crash,
+    /// on its session or as a new one.
+    #[tokio::test(flavor = "multi_thread")]
+    #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
+    async fn no_agent_starts_after_a_stop_while_it_was_coming_back() {
+        for (how, stored) in [
+            (Stop::Process, true),
+            (Stop::Process, false),
+            (Stop::Remove, true),
+            (Stop::Remove, false),
+            (Stop::CloseProject, true),
+        ] {
+            let rig = Rig::new().await;
+            let (id, process) = rig.working().await;
+            let pid = rig.pid(id).unwrap().1.to_string();
+            rig.cli.slow.store(true, Ordering::SeqCst);
+            rig.cli.stored.store(stored, Ordering::SeqCst);
+            let asked = rig.cli.asked.load(Ordering::SeqCst);
+            let kill = std::process::Command::new("kill")
+                .args(["-9", &pid])
+                .status();
+            assert!(kill.unwrap().success());
+            rig.until(id, |_| rig.cli.asked.load(Ordering::SeqCst) > asked)
+                .await;
+            match how {
+                Stop::Process => {
+                    // It crashed, so there is nothing to stop but its return.
+                    let stopped = rig.orch.user_stop_process(process).await;
+                    assert!(matches!(stopped, Err(CoreError::ProcessNotRunning)));
+                }
+                Stop::Remove => rig.orch.user_remove_process(process).await.unwrap(),
+                Stop::CloseProject => rig.orch.close_project(rig.project).await.unwrap(),
+            }
+            rig.cli.slow.store(false, Ordering::SeqCst);
+            let job = rig
+                .until(id, |job| {
+                    job.summary.status_line == crate::jobs::STOPPED && !rig.orch.on_its_way(id)
+                })
+                .await;
+            assert_eq!(job.summary.question, None, "{how:?} {stored}");
+            assert!(job.dispatch.stopped);
+            let rows = rig.orch.list_processes(None);
+            assert_eq!(rows.len(), usize::from(matches!(how, Stop::Process)));
+            assert!(
+                rows.iter()
+                    .all(|p| matches!(p.status, ProcessStatus::Exited { .. })),
+                "{how:?} {stored}: {rows:?}"
+            );
+            // The user is the one who can.
+            if !matches!(how, Stop::CloseProject) {
+                rig.orch.job_send(id, "Go on").await.unwrap();
+                rig.running(id).await;
+            }
+            rig.orch.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
+    async fn a_stop_during_a_restart_is_the_last_word() {
+        let rig = Rig::new().await;
+        let (id, process) = rig.working().await;
+        rig.cli.slow.store(true, Ordering::SeqCst);
+        let asked = rig.cli.asked.load(Ordering::SeqCst);
+        let restart = {
+            let orch = Arc::clone(&rig.orch);
+            tokio::spawn(async move { orch.restart_process(process).await })
+        };
+        rig.until(id, |_| rig.cli.asked.load(Ordering::SeqCst) > asked)
+            .await;
+        let _ = rig.orch.user_stop_process(process).await;
+        rig.cli.slow.store(false, Ordering::SeqCst);
+        let refused = restart.await.unwrap().unwrap_err().to_string();
+        assert!(refused.contains("the user stopped"), "{refused}");
+        assert_eq!(rig.pid(id), None);
+        rig.orch.shutdown().await;
     }
 
     #[tokio::test]
@@ -1598,6 +1784,77 @@ mod tests {
         assert!(!prompt.contains("the git worktree at"), "{prompt}");
         assert_eq!(rig.job(id).dispatch.worktree, OwnWorktree::Due);
         rig.orch.shutdown().await;
+    }
+
+    /// Started again by hand without a session to go on with, on its own row.
+    #[tokio::test]
+    #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
+    async fn a_restart_by_hand_without_a_session_starts_with_the_thread() {
+        for restarts in [true, false] {
+            let rig = Rig::new().await;
+            let root = rig.dir.path().join("webshop");
+            let git = std::process::Command::new("git")
+                .args(["init", "--quiet"])
+                .arg(&root)
+                .status();
+            assert!(git.unwrap().success());
+            let origin = JobOrigin::You;
+            let job = rig
+                .orch
+                .job_create("Fix the footer", Some(rig.project), origin, vec![]);
+            let id = job.await.unwrap().id;
+            let (process, _) = rig.running(id).await;
+            rig.told(process, "worktree>").await;
+            rig.orch.job_send(id, "And PEARS").await.unwrap();
+            rig.told(process, "And PEARS^M").await;
+            rig.cli.stored.store(false, Ordering::SeqCst);
+            let again = async || match restarts {
+                true => rig.orch.user_restart_process(process).await.unwrap(),
+                false => {
+                    rig.orch.stop_process(process).await.unwrap();
+                    rig.orch.wait_until_stopped(process).await.unwrap();
+                    rig.orch.user_start_process(process).await.unwrap();
+                }
+            };
+
+            // It made no worktree yet, so it is still told to.
+            again().await;
+            let session = || rig.job(id).summary.agent.unwrap().session_id.unwrap();
+            let line = format!("--session-id {} worktree>", session());
+            let screen = rig.told(process, &line).await;
+            let (_, second) = screen.rsplit_once("<Fix the footer").unwrap();
+            assert!(second.contains("And PEARS"), "{second}");
+            assert!(!second.contains("nothing to do now"), "{second}");
+            assert!(!second.contains("the git worktree at"), "{second}");
+
+            let made = root.join(".podium/worktrees/footer");
+            std::fs::create_dir_all(&made).unwrap();
+            rig.orch.note_worktree(process, made.clone());
+            again().await;
+            let screen = rig
+                .told(process, &format!("--session-id {}>", session()))
+                .await;
+            let (_, third) = screen.rsplit_once("<Fix the footer").unwrap();
+            assert!(third.contains("the git worktree at"), "{third}");
+            let job = rig.job(id);
+            assert_eq!(job.summary.state, JobState::Working);
+            assert_eq!(job.dispatch.owes, Owes::Result);
+            assert_eq!(rig.orch.worktree_of(process), Some(made));
+            let news = job.thread.iter().filter(|e| e.text == NEW_AGENT);
+            assert_eq!(news.count(), 2);
+
+            // Handed in: there is nothing to do over again.
+            rig.orch.jobs.finish(id, "It works", None).unwrap();
+            again().await;
+            let screen = rig
+                .told(process, &format!("--session-id {}>", session()))
+                .await;
+            let (_, fourth) = screen.rsplit_once("<Fix the footer").unwrap();
+            assert!(fourth.contains("nothing to do now"), "{fourth}");
+            assert_eq!(rig.job(id).summary.state, JobState::Ready);
+            assert_eq!(rig.orch.list_processes(None).len(), 1);
+            rig.orch.shutdown().await;
+        }
     }
 
     #[tokio::test]

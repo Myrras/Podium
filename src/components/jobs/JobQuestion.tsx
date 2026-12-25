@@ -14,6 +14,7 @@ import type {
   ThreadEntry,
 } from "../../ipc/jobs";
 import { askerOf, unsent, withoutQuote } from "../../lib/jobs";
+import { useDraft } from "../../state/draftStore";
 import { useJobStore } from "../../state/jobStore";
 import styles from "./JobQuestion.module.css";
 import { AskerWhereabouts } from "./Whereabouts";
@@ -53,7 +54,7 @@ export function JobQuestion({
         </div>
       </div>
     );
-  // Keyed: a new question starts with live buttons and an empty field.
+  // Keyed: a new question starts with live buttons.
   return (
     <Open
       key={question.id}
@@ -90,13 +91,14 @@ function Open({
 }) {
   const answer = useJobStore((s) => s.answer);
   const [sent, setSent] = useState(false);
-  const [own, setOwn] = useState("");
+  const [own, setOwn] = useDraft(`answer:${question.id}`, "");
 
   async function reply(text: string) {
     if (sent) return;
     setSent(true);
     // Accepted: stays disabled until the question is gone.
-    if (!(await answer(job.id, question.id, text))) setSent(false);
+    if (await answer(job.id, question.id, text)) setOwn(undefined);
+    else setSent(false);
   }
 
   const { options, recommended } = question;
@@ -147,6 +149,14 @@ function Open({
             aria-label="Your own answer"
             placeholder="Your own answer"
             onChange={(e) => setOwn(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key !== "Escape" || !own) return;
+              // Leaves the field for what is around it, and keeps the thread.
+              e.preventDefault();
+              e.currentTarget
+                .closest<HTMLElement>("[tabindex]")
+                ?.focus({ preventScroll: true });
+            }}
           />
           <button type="submit" disabled={sent || !own.trim()}>
             Answer

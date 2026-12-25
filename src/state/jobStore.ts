@@ -27,6 +27,7 @@ import type { Attachment, ProjectId } from "../ipc/types";
 import { unsent } from "../lib/jobs";
 import { notifyAssistant } from "../lib/notify";
 import { useAssistantStore } from "./assistantStore";
+import { keepDraft, useDraftStore } from "./draftStore";
 import { toastError } from "./toastStore";
 
 /**
@@ -84,6 +85,37 @@ interface JobStoreState {
   applyJobs: (jobs: JobSummary[]) => void;
   /** Event applier for `jobs:entry`. */
   applyEntry: (id: JobId, entry: ThreadEntry) => void;
+}
+
+/** What the user made of a message to the colleague, and the text it was. */
+export interface Edit {
+  text: string;
+  of: string;
+}
+
+export const editKey = (outgoingId: string) => `outgoing:${outgoingId}`;
+
+/**
+ * The agent replaces its draft by one with a new id: what the user made of the
+ * old one goes along. One that is gone for good takes it with it.
+ */
+function carryEdits(before: Record<JobId, JobSummary>, jobs: JobSummary[]) {
+  const drafts = useDraftStore.getState();
+  for (const { id, outgoing: now = [] } of jobs) {
+    const was = before[id]?.outgoing ?? [];
+    for (const old of was) {
+      const edit = drafts[editKey(old.id)];
+      if (!edit || now.some((o) => o.id === old.id)) continue;
+      const next = now.find(
+        (o) =>
+          o.kind === old.kind &&
+          o.state === "draft" &&
+          !was.some((w) => w.id === o.id),
+      );
+      if (next) keepDraft(editKey(next.id), edit);
+      keepDraft(editKey(old.id), undefined);
+    }
+  }
 }
 
 /** The state with `list` as the jobs. */
@@ -156,6 +188,7 @@ export const useJobStore = create<JobStoreState>((set, get) => ({
       // A snapshot that landed while this was in flight is newer.
       if (gen !== snapshotGen || mine !== lastLoad) return;
       notifyJobs(get(), jobs);
+      carryEdits(get().jobs, jobs);
       set((s) => withJobs(s, jobs));
     } catch (e) {
       toastError("Could not load jobs", toIpcError(e).message);
@@ -226,6 +259,7 @@ export const useJobStore = create<JobStoreState>((set, get) => ({
   applyJobs: (jobs) => {
     snapshotGen++;
     notifyJobs(get(), jobs);
+    carryEdits(get().jobs, jobs);
     set((s) => withJobs(s, jobs));
   },
 

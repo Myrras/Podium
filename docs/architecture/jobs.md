@@ -291,6 +291,15 @@ they arrive in the order the changes happened.
 In the frontend `src/state/jobStore.ts` follows them (subscribed in `App.tsx`).
 A snapshot or entry that lands while a load is in flight wins over that load.
 
+**Typed and not sent** is in `src/state/draftStore.ts`, never in a component: Esc,
+Back or a click beside the window unmounts the field. It is dropped once it was
+sent, answered or dismissed. An own answer belongs to the id of its question. A
+changed message to the colleague (`Edit`) also has the text it was made from, and
+says that it is not sent yet. When the agent replaces its draft, which gives that
+a new id, `carryEdits` takes the user's text along and the newer one stands below
+it. Esc in one of these fields ends the edit and calls `preventDefault`, so the
+thread stays open.
+
 ## Dispatch
 
 `orchestrator/dispatch.rs` gives a job its agent; `router.rs` is the one model
@@ -398,7 +407,15 @@ While `stopped` is set Podium does not bring the agent back (`resume_job_agent`,
 message waits for the user, whoever wrote it, and nothing goes out to them by
 itself. Every way of the user's own goes through a `user_*` function or a method of
 the job, so a new button only has to call one of those. With a result there it
-does not count: that is tidying up. A stop is noted while the agent is still in
+does not count: that is tidying up, unless a message still has to get to the agent.
+
+A stop is the last word, also while the agent is coming back or restarting: every
+start for a job looks at `stopped` in `do_start` (`unless_stopped`), under the lock
+the stop is noted under. A refused start asks the user nothing (`resume_failed`).
+Not refused: a start the user or an agent asks for after the stop, and an agent
+that only stands there again with its project (`stands_there_again`).
+
+A stop is noted while the agent is still in
 the list and under its lock (`user_stops`): the watch takes an agent that is gone
 off its job, which nobody finds by that process any more. An agent whose job does
 not name it yet (it was started a moment ago) counts as well.
@@ -434,13 +451,19 @@ first that works:
 5. It cannot start: a question with `Try again`. The message stays stored and
    goes out later.
 
+Its session is the one a `/clear` moved it to: stopping, removing, closing the
+project and quitting all ask the CLI for it first (`follow_sessions`).
+
 One that comes back on its session is told about a worktree again only when it was
 told to make one and did not yet (`worktree` is `Due`); else its launch line leaves
 that out (`RestartCommands::resume_on_job`, also for a restart by hand).
 `create_worktree` makes it `Made`. Every start in a project is built by `job_spawn`:
 the name, colour and worktree of the job, and never an offer of a worktree in the
 terminal. Its rights, files, model and effort follow in `spawn_agent_core`. The one
-exception is a restart on the same row, which runs the line it had.
+exception is a restart on the same row, which runs the line it had. By hand and
+without a session to go on with, that line starts with the whole thread instead of
+the first prompt (`tell_thread`), and leaves the worktree to make out when the one
+that was made is still there; the thread says that a new agent took over.
 A new agent goes through `spawn_job_agent`, so by
 the rules for any new one, with one exception: while the worktree of the one before
 it is still there, it is not told to make one but to look at what is in that folder
@@ -456,6 +479,13 @@ Then it gets what is `unheard`, in order. Entries that are `withheld`
 ([Intake](#intake)) are skipped on every one of these ways. A job without an agent
 goes to the dispatcher, so one that waits for `Start` starts nothing. A reopened
 job has nothing unheard: its agent comes back and waits.
+
+A `Try again` or `Go on` of Podium's own (`Asked::Resume`) closes as soon as the
+agent goes on without it (`JobStore::goes_on`): after a start or restart by hand, a
+message that brought it back, or a turn typed in its terminal. It then gets what
+the button would have got it; after a typed turn not that it was cut off. The
+question stays when the agent only stands there again with its project. A question
+of the agent itself, or about a colleague's held text, is never closed this way.
 
 **What the watch does** for a job with an agent:
 
@@ -490,6 +520,9 @@ and the agent of a `done` job stays away.
 
 What is left open:
 
+- An agent without sessions (Auggie, or one whose own arguments pick the session)
+  does run its first line again when it is restarted by hand. A message on the job
+  gives it the whole thread.
 - An agent that reports no state (Windows, WSL, Auggie) is not told that it
   stopped without a result: it may sit at a prompt nobody saw, and the Enter would
   answer that.

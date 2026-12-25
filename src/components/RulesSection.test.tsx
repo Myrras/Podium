@@ -10,6 +10,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 import { invoke } from "@tauri-apps/api/core";
 
 import type { Rule } from "../ipc/types";
+import { useDraftStore } from "../state/draftStore";
 import { useProjectStore } from "../state/projectStore";
 import { entry } from "./jobs/testJobs";
 import { RuleOffer, RulesSection } from "./RulesSection";
@@ -57,6 +58,7 @@ beforeEach(() => {
     .mockReset()
     .mockImplementation((cmd, args) => backend(cmd, args));
   localStorage.clear();
+  useDraftStore.setState({}, true);
   problem = undefined;
   rules = [
     rule("a", "Answer in English"),
@@ -130,6 +132,35 @@ describe("RulesSection", () => {
     expect(calls("rule_put")).toEqual([]);
     // The dialog around it listens on the window.
     expect(outside).not.toHaveBeenCalled();
+  });
+
+  it("keeps what was typed when the dialog closes, until it is saved or cancelled", async () => {
+    const user = userEvent.setup();
+    const edit = { name: "Edit Answer in English" };
+    const first = render(<RulesSection />);
+    await user.click(await screen.findByRole("button", edit));
+    await user.type(screen.getByRole("textbox", { name: "Rule" }), ", always");
+    await user.keyboard("{Escape}");
+    expect(listed()[0]).toContain("Your change is not saved yet");
+    await user.type(screen.getByRole("textbox", { name: "New rule" }), "Tabs");
+    await user.selectOptions(screen.getByRole("combobox"), "Only Webshop");
+    first.unmount();
+
+    render(<RulesSection />);
+    await user.click(await screen.findByRole("button", edit));
+    expect(screen.getByRole("textbox", { name: "Rule" })).toHaveValue(
+      "Answer in English, always",
+    );
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(listed()[0]).not.toContain("not saved");
+
+    expect(screen.getByRole("textbox", { name: "New rule" })).toHaveValue(
+      "Tabs",
+    );
+    // Where it counts as well: a rule must not end up everywhere.
+    await user.click(screen.getByRole("button", { name: "Add a rule" }));
+    expect(calls("rule_add")).toEqual([{ text: "Tabs", project: webshop }]);
+    expect(screen.getByRole("textbox", { name: "New rule" })).toHaveValue("");
   });
 
   it("removes a rule and puts it back where it was", async () => {

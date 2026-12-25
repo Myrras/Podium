@@ -40,6 +40,18 @@ describe("Modal", () => {
     expect(opener).toHaveFocus();
   });
 
+  it("closes with Esc after leaving the field, so one that saves then does", () => {
+    const steps: string[] = [];
+    render(
+      <Modal open title="Hello" onClose={() => steps.push("close")}>
+        <input aria-label="field" onBlur={() => steps.push("save")} />
+      </Modal>,
+    );
+    screen.getByLabelText("field").focus();
+    fireEvent.keyDown(screen.getByLabelText("field"), { key: "Escape" });
+    expect(steps).toEqual(["save", "close"]);
+  });
+
   it("gives focus back when it is unmounted while open", () => {
     const opener = document.createElement("button");
     document.body.append(opener);

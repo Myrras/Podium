@@ -308,8 +308,8 @@ snapshot of a process started less than 5 s ago. Helpers are not covered.
   is open. The Git board's search field clears on Esc; empty,
   it blurs and lets Esc through, so the next handler closes the board.
 - The board's card ignores keys bubbled from a modal portalled out of it.
-- Close blurs first: `Popover` (Esc, ×, outside mousedown, a vanished anchor)
-  and `FloorTerminalModal` (× and the overlay) blur a focused element inside
+- Close blurs first: `Popover` (Esc, ×, outside mousedown, a vanished anchor),
+  `Modal` (Esc and the overlay) and `FloorTerminalModal` (× and the overlay) blur a focused element inside
   them (`blurWithin`) before they close, so a field's own onBlur commit saves
   it. React delivers no blur for an element its commit removes, so fields keep
   no unmount commit of their own. An Esc a field uses to cancel its edit calls

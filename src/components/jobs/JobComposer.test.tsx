@@ -6,6 +6,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 import { invoke } from "@tauri-apps/api/core";
 
+import { useDraftStore } from "../../state/draftStore";
 import { useJobStore } from "../../state/jobStore";
 import { useToastStore } from "../../state/toastStore";
 import { JobComposer } from "./JobComposer";
@@ -17,6 +18,7 @@ const line = () => screen.getByRole("textbox", { name: "Give a job" });
 describe("JobComposer", () => {
   beforeEach(() => {
     useJobStore.setState(initial, true);
+    useDraftStore.setState({}, true);
     useToastStore.setState({ toasts: [] });
     vi.mocked(invoke).mockReset().mockResolvedValue(job());
   });
@@ -46,6 +48,31 @@ describe("JobComposer", () => {
     fail({ kind: "x", message: "no" });
     await waitFor(() => expect(line()).not.toHaveAttribute("readonly"));
     expect(line()).toHaveValue("Fix it");
+  });
+
+  it("keeps the text and the files when the panel closes, until they are sent", async () => {
+    const first = render(<JobComposer />);
+    await userEvent.type(line(), "See the note");
+    const files = [new File(["hello"], "note.txt", { type: "text/plain" })];
+    fireEvent.paste(line(), { clipboardData: { files } });
+    await screen.findByText("note.txt");
+    first.unmount();
+
+    const second = render(<JobComposer />);
+    expect(line()).toHaveValue("See the note");
+    expect(screen.getByText("note.txt")).toBeInTheDocument();
+    await userEvent.type(line(), "{Enter}");
+    expect(invoke).toHaveBeenCalledWith(
+      "job_create",
+      expect.objectContaining({
+        text: "See the note",
+        attachments: [expect.objectContaining({ name: "note.txt" })],
+      }),
+    );
+    second.unmount();
+    render(<JobComposer />);
+    expect(line()).toHaveValue("");
+    expect(screen.queryByText("note.txt")).toBeNull();
   });
 
   it("takes pasted and dropped files and refuses others", async () => {

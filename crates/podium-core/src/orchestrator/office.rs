@@ -725,6 +725,30 @@ pub(super) mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     #[cfg_attr(windows, ignore = "the fake CLIs are POSIX shell")]
+    async fn one_in_line_does_not_start_for_a_job_the_user_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let rig = open(dir.path()).await;
+        let first = rig.job("lookup", "Sample notes").await;
+        let next = rig.job("lookup", "Sample script").await;
+        // Their stop came just before the job had this process.
+        let stopped = rig
+            .orch
+            .jobs
+            .edit(next.id, |job| job.dispatch.stopped = true);
+        stopped.unwrap();
+        rig.orch
+            .user_stop_process(rig.process(first.id))
+            .await
+            .unwrap();
+        let process = rig.process(next.id);
+        rig.phase(process, SubagentPhase::Failed).await;
+        let status = rig.orch.process_info(process).unwrap().status;
+        assert_eq!(status, ProcessStatus::NotStarted);
+        rig.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[cfg_attr(windows, ignore = "the fake CLIs are POSIX shell")]
     async fn a_crash_or_a_stop_ends_it_and_a_lost_session_is_not_tried_again() {
         let dir = tempfile::tempdir().unwrap();
         let rig = open(dir.path()).await;
@@ -742,7 +766,7 @@ pub(super) mod tests {
         rig.phase(queued, SubagentPhase::Stopped).await;
         assert_eq!(rig.summary(second.id).status_line, "");
 
-        rig.orch.user_stop_process(process).await.unwrap();
+        rig.orch.stop_process(process).await.unwrap();
         // At once, while it is still stopping. It crashes on its session.
         std::fs::write(dir.path().join("crash"), "").unwrap();
         let back = rig.resume(first.id).await.unwrap();

@@ -917,6 +917,30 @@ async fn a_new_run_goes_on_with_the_work_of_the_last() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "Claude Code's status is not read there")]
+async fn a_turn_in_the_terminal_answers_whether_to_go_on() {
+    let mut rig = Rig::new(config()).await;
+    rig.orch.set_agent_remember_sessions(true).unwrap();
+    let (id, _) = rig.job().await;
+    rig.restart(config(), aged(13)).await;
+    rig.question(id).await;
+    let agent = rig.running(id).await;
+    rig.says(agent, "idle", None);
+    // Typing is no turn yet.
+    rig.orch.write_stdin(agent, b"Only the cart").await.unwrap();
+    assert!(rig.get(id).summary.question.is_some());
+    rig.orch.write_stdin(agent, b"\r").await.unwrap();
+    let job = rig.get(id).summary;
+    assert_eq!((job.question, job.state), (None, JobState::Working));
+    // They said what to do, so Podium does not.
+    let sent = rig.orch.job_send(id, "And PEARS").await;
+    sent.unwrap();
+    let text = rig.screen(agent, "And PEARS^M").await;
+    assert_eq!(count(&text, CUT_OFF), 0, "{text:?}");
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
 async fn a_new_run_leaves_a_question_and_a_finished_job_as_they_were() {
     let mut rig = Rig::new(config()).await;
