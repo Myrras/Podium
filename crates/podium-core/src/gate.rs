@@ -178,6 +178,22 @@ const ACTS: [&str; 80] = [
     "new",
 ];
 
+/// Words for the rest of Microsoft 365, which this is not about: the server of
+/// Teams has the user's mail, calendar and files too.
+const ELSEWHERE: [&str; 11] = [
+    "outlook",
+    "sharepoint",
+    "onedrive",
+    "mail",
+    "mails",
+    "email",
+    "emails",
+    "calendar",
+    "calendars",
+    "meeting",
+    "meetings",
+];
+
 /// The source (`Slack` or `Teams`) this tool reads, by its full name
 /// `mcp__<server>__<tool>`. `None` when it is of another server, does anything
 /// else, or does not say what it does.
@@ -185,7 +201,7 @@ pub(crate) fn reads(tool: &str) -> Option<&'static str> {
     let (server, name) = tool.strip_prefix("mcp__")?.rsplit_once("__")?;
     let (server, name) = (words(server), words(name));
     let any = |words: &[String], of: &[&str]| words.iter().any(|w| of.contains(&w.as_str()));
-    if !any(&name, &READS) || any(&name, &ACTS) || any(&server, &ACTS) {
+    if !any(&name, &READS) || any(&name, &ACTS) || any(&server, &ACTS) || any(&name, &ELSEWHERE) {
         return None;
     }
     // The name the user gave it, or the connector's: "Microsoft 365", "ms-teams".
@@ -221,6 +237,70 @@ fn words(name: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the routine checks so far used, and what else those servers have.
+    #[test]
+    fn the_tools_of_the_real_connectors() {
+        let slack = "mcp__claude_ai_Slack__";
+        let teams = "mcp__claude_ai_Microsoft_365__";
+        for name in [
+            "slack_search_public_and_private",
+            "slack_search_public",
+            "slack_search_channels",
+            "slack_search_users",
+            "slack_read_channel",
+            "slack_read_thread",
+            "slack_read_user_profile",
+            "slack_get_reactions",
+            "slack_list_channel_members",
+        ] {
+            assert_eq!(reads(&format!("{slack}{name}")), Some("Slack"), "{name}");
+        }
+        for name in [
+            "chat_message_search",
+            "teams_list_chats",
+            "teams_list_channel_messages",
+            "teams_list_channels",
+            "teams_list_teams",
+            "teams_list_chat_messages",
+            "read_resource",
+            "get_me",
+            "get_granted_scopes",
+        ] {
+            assert_eq!(reads(&format!("{teams}{name}")), Some("Teams"), "{name}");
+        }
+        for name in [
+            "slack_send_message",
+            "slack_schedule_message",
+            "slack_create_canvas",
+        ] {
+            assert_eq!(reads(&format!("{slack}{name}")), None, "{name}");
+        }
+        for name in [
+            "outlook_send_mail",
+            "outlook_create_draft",
+            "outlook_trash_thread",
+            "sharepoint_delete_item",
+            "sharepoint_upload_file",
+            "teams_send_chat_message",
+            // They read, but not Teams.
+            "outlook_email_search",
+            "outlook_calendar_search",
+            "outlook_list_messages",
+            "sharepoint_search",
+            "sharepoint_folder_search",
+            "find_meeting_availability",
+        ] {
+            assert_eq!(reads(&format!("{teams}{name}")), None, "{name}");
+        }
+        for tool in [
+            "mcp__github__list_issues",
+            "mcp__claude_ai_Claude_Docs__read",
+            "mcp__selene__list_results",
+        ] {
+            assert_eq!(reads(tool), None, "{tool}");
+        }
+    }
 
     #[test]
     fn only_a_tool_that_surely_reads_its_source_is_one() {
