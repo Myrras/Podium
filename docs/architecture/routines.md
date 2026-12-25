@@ -1,8 +1,112 @@
 # Routines
 
-A routine gives an agent the tools the user chose for it and no others. So far
-there is only the lock: a job with a `ToolGrant` (`tool_grant.rs`).
-`Orchestrator::job_create_with_tools` makes one.
+A routine is a prompt of the user's that becomes a [job](jobs.md) at set times or
+with Run now, in a fixed place, on a fixed model and with the tools they chose and
+no others.
+
+| Where | What |
+| ----- | ---- |
+| `routines.rs` | the types, the checks on every field, when the next run is due, `routines.json` |
+| `orchestrator/routines.rs` | the clock, the runs and what becomes of them |
+| `orchestrator/chosen_tools.rs`, `tool_grant.rs` | a job with chosen tools, and [the lock](#the-lock) |
+| `inventory.rs` | [what a place has](routines-inventory.md) |
+
+**Only the user changes a routine**: the [commands](tauri-ipc-contract.md) are the
+only way in. There is no MCP tool and nothing in `podium.yml`.
+
+## What is kept
+
+`routines.json` is private and written like `jobs.json`. One that cannot be read
+is kept as `routines.json.bad`, the user is told and nothing runs. At most 50
+routines, 20 runs each. A project is stored by its folder; its `id` is filled in
+while it is open.
+
+`RoutineFields::checked` looks at every field. A prompt may start with a skill,
+not with `!`: typed in Claude Code that is a shell command of the user's. As a
+launch argument 2.1.358 gives neither `!` nor `#`, `&`, `@`, `?`, `-` or `--model=x`
+at the start a meaning (`live_routine`, below, tries most). On Windows and in WSL
+saving is refused, as the lock does not hold there.
+
+## When
+
+`RoutineSchedule::next` works in local wall time, from `since`: when the schedule
+last had its turn, or when it was set or switched on.
+
+- What was missed while the laptop slept or Podium was closed is one run, and
+  only on a day and in the hours of the schedule. A set time counts as on time
+  until 10 minutes later.
+- With hours past midnight the day is the one they begin on.
+- A set time that summer time skips is right after the gap; one that comes twice
+  runs once.
+- A clock set back does not hold a routine up: a `since` in the future becomes now.
+  With set times only when it is over a day ahead, or one would come by twice.
+
+The clock looks every 5 s and starts at most one routine per 15 s: each starts a
+CLI with all its servers, twice. For a minute after Podium opened or the machine
+woke up nothing starts, as projects and the network have to come back first.
+
+`since` is saved before anything starts, and nothing starts when that fails. So a
+turn is never taken twice, also when Podium stops halfway.
+
+## A run
+
+1. **Not next to another one.** `busy` looks at the stored jobs of the routine,
+   not at something remembered, so a restart does not change the answer. One that
+   goes on or waits for the user holds up the next, also with Run now. `starting`
+   covers the time in which there is no job yet.
+2. **What is there now.** The folder is an open project or the office folder,
+   scrubbed first. A fresh [inventory](routines-inventory.md) gives `deniedTools`
+   and `deniedServers`. A chosen tool or its server that is not there, a CLI that
+   is too old or a closed project skips the run, before any model is asked.
+3. **The last one out of the way.** One that failed is closed and its agent
+   stopped, else its `Try again` would start it beside the new one.
+4. **The job.** `make_run` looks at the routine once more: changed since, it starts
+   over; switched off or removed, there is no run. `job_create_with_tools` is the
+   only way to start.
+
+The job has origin `you`, `routine: { id, name }`, and in its notes the grant and
+`run` (model, last run). It skips the router and the question of "propose all":
+the user agreed when they saved it. An office one shares the cap on
+[helpers](helpers.md) and waits in line. `--model` of the routine goes after the
+user's own arguments on every start of its agent.
+
+After the prompt Podium adds when the last run started and the start of what it
+found, fenced and defused, and that `job_done` takes `nothing_found`.
+
+A change counts for the next run. Switching off or removing stops nothing that
+runs.
+
+## What becomes of it
+
+`outcome` reads it from the job, on every `jobs:changed` and at the start.
+
+| The job | The run |
+| ------- | ------- |
+| has a result | `done` |
+| asks the user something | `needsYou` |
+| crashed twice, was stopped, ended without a result, or did not come back after a restart | `failed`, with why. It holds up nothing |
+| is gone while it went on | `failed` |
+| could not get an agent | `failed`; the job is taken away |
+| `job_done` with `nothing_found` | `quiet`; the job and its agent go, nobody is told |
+| was never made | `skipped`, with why |
+
+- `nothing_found` is refused on any other job. With a message of the user's, or a
+  question the agent asked, in the thread the job stays as an ordinary finished
+  one (`JobStore::take_run`).
+- The same trouble in a row is one entry, with the time of the first. A run that
+  goes on never falls off the 20.
+- After a restart of Podium a run is taken up like any [job](jobs.md#lifecycle),
+  with the same lock and model.
+- Runs have a cap of their own of 100 jobs. Seen ones go first, then results nobody
+  looked at. The agent of a finished run goes after 10 minutes idle, looked at or not.
+- The routines are locked while a job is made or taken away, so `jobs:changed`
+  comes before `routines:changed`. Lock order: the routines, `inner`, the jobs.
+
+Known limits:
+
+- A set time at which a server or the project was away is skipped, not tried again.
+- The user can write on an old finished run, which then works beside a new one.
+- An agent with `shell` can change `routines.json` on disk, as it can anything.
 
 ## The grant
 
@@ -92,6 +196,11 @@ The rest stands behind it or covers what is not a tool call:
 Files that came with the job do not reach it.
 
 ## Proof
+
+`live_routine_has_its_tools_and_ends_quietly` (same file) saves a routine, presses
+Run now and follows it to its quiet end, in a project and in the office. The rest
+of the runs is in `tests/routines.rs`, with a script for a CLI and the time in the
+test's hands.
 
 `live_chosen_tools_are_all_an_agent_gets` (`orchestrator/chosen_tools/live.rs`,
 by hand) runs the real CLI in Podium's PTY with a config folder of its own. A

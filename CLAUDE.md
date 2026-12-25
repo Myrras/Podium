@@ -97,8 +97,8 @@ The shared skeleton (workspace shape, `justfile`, the CI callers, config files, 
 Shipped and current (v1.1.x). The counts are the source of truth: keep them in sync when you add a command or MCP tool.
 
 - ✅ **`podium-core`**: the whole domain, with the built-in MCP server (axum + rmcp streamable-HTTP, bearer auth, 35 tools). Zero Tauri dependency; unit and real-PTY/MCP integration tests on plain `cargo test`.
-- ✅ **Tauri IPC layer** (`src-tauri`): **108 commands**, per-attach terminal `Channel` streaming, global-event forwarder, locked-down CSP.
-- ✅ **Frontend** (`src/`): sidebar, work-area views, xterm.js terminals outside React, job list and Floor mode, Zustand stores, typed IPC wrappers over all 108 commands.
+- ✅ **Tauri IPC layer** (`src-tauri`): **113 commands**, per-attach terminal `Channel` streaming, global-event forwarder, locked-down CSP.
+- ✅ **Frontend** (`src/`): sidebar, work-area views, xterm.js terminals outside React, job list and Floor mode, Zustand stores, typed IPC wrappers over all 113 commands.
 
 ## Tech stack
 
@@ -124,7 +124,7 @@ Notes live in `docs/architecture/`, not here. Read the matching file before chan
 - `docs/architecture/scratchpads-and-worktrees.md` — shared notes, managed worktrees
 - `docs/architecture/git-board.md` — issues and PRs/MRs board, cache
 - `docs/architecture/helpers.md` — helpers, the agents of jobs without a project: kinds, launch, cap, ending
-- `docs/architecture/routines.md` — agents held to the tools the user chose: the grant, the lock, what it does not stop
+- `docs/architecture/routines.md` — routines: the schedule, a run and what becomes of it, the lock on the tools the user chose
 - `docs/architecture/assistant-rules-and-check.md` — the assistant's settings, the user's rules, notifications, the routine Slack/Teams check
 - `docs/architecture/routines-inventory.md` — routines: which MCP servers, tools and skills a place has, which tools only read
 - `docs/architecture/wsl-backend.md` — Windows WSL-backend mode, path translation

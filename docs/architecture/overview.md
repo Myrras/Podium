@@ -13,7 +13,7 @@ podium/
 ├─ .github/workflows/          # thin callers of Myrras/rust-base@v2 (ci, pr-checks, build, integration)
 ├─ crates/podium-core/src/
 │  ├─ orchestrator.rs          # Orchestrator — THE public entry point (all mutation goes through it)
-│  ├─ orchestrator/            # its job methods: jobs.rs, dispatch.rs (gives a job its agent), office.rs (agents of jobs without a project), delivery.rs (types messages), lifecycle.rs (keeps the agent on its job), overlap.rs (agents in the same files, job_list / job_handover), intake.rs (Slack/Teams messages become jobs), trust.rs (whose requests start by themselves), outbox.rs (writes back to a colleague)
+│  ├─ orchestrator/            # its job methods: jobs.rs, dispatch.rs (gives a job its agent), office.rs (agents of jobs without a project), delivery.rs (types messages), lifecycle.rs (keeps the agent on its job), overlap.rs (agents in the same files, job_list / job_handover), intake.rs (Slack/Teams messages become jobs), trust.rs (whose requests start by themselves), outbox.rs (writes back to a colleague), routines.rs (runs of routines), chosen_tools.rs (jobs with chosen tools)
 │  ├─ project.rs               # project open/reload, cwd resolution (traversal-guarded)
 │  ├─ config.rs                # podium.yml serde types (deny_unknown_fields)
 │  ├─ process/                 # ProcessKind/Status/Spec, pty.rs (engine), scrollback.rs, supervisor.rs
@@ -22,6 +22,7 @@ podium/
 │  ├─ assistant.rs             # the assistant's settings (AssistantSettings), its events and the prompt of the routine check
 │  ├─ subagent.rs              # helpers, the agents of jobs without a project: kinds, phases, cap + queue (SubagentBook), launch restrictions
 │  ├─ jobs.rs                  # jobs: every request with its thread (Job + persistent JobStore)
+│  ├─ routines.rs              # routines: fields, when the next run is due, routines.json
 │  ├─ router.rs                # the dispatcher's one model call: which project a new job belongs to, and which rules apply
 │  ├─ rules.rs                 # the user's rules (RuleStore → rules.json), converted once from assistant-memory.md
 │  ├─ proactivity.rs           # the timer of the routine check, and which agents wait for the user
@@ -43,7 +44,7 @@ podium/
 │  ├─ state.rs                 # AppState: Arc<Orchestrator> + McpServer handle
 │  ├─ events.rs                # PodiumEvent → global Tauri events ("process:status", …)
 │  ├─ error.rs                 # IpcError { kind, message } ← CoreError
-│  └─ commands/{project,recents,workspace,process,agent,assistant,backend,jobs,mcp,todo}.rs
+│  └─ commands/{project,recents,workspace,process,agent,assistant,backend,jobs,mcp,routines,todo}.rs
 └─ src/                        # React + Vite frontend
    ├─ components/              # Sidebar, ProcessRow, TodoSubsection, TerminalPane/View, StatusDot, modals, …
    │  ├─ jobs/                 # job list, card, thread, composer and question (assistant panel)
