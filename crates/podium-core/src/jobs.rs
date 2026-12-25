@@ -448,8 +448,8 @@ pub(crate) struct DispatchNotes {
     pub go_on: bool,
     pub worktree: OwnWorktree,
     /// The user stopped the agent while it was at work, or waited for them.
-    /// That stays: from then on they look at an answer before it goes out, and
-    /// no colleague brings the agent back.
+    /// Until they write in the thread or start it again themselves, they look
+    /// at an answer before it goes out, and no colleague brings the agent back.
     pub stopped: bool,
 }
 
@@ -866,6 +866,7 @@ impl JobStore {
         let entry = new_entry(ThreadFrom::You, text)?;
         self.update(id, |job| {
             let notice = put_aside(job)?;
+            job.dispatch.stopped = false;
             if job.summary.state != JobState::Starting {
                 transition(&mut job.summary, JobState::Working)?;
             }
@@ -908,6 +909,9 @@ impl JobStore {
             if decided.is_none() {
                 // Clears the question.
                 transition(&mut job.summary, JobState::Working)?;
+            }
+            if decided != Some(Decision::Ignore) {
+                job.dispatch.stopped = false;
             }
             // No answer to a question of the agent's that is open again.
             let theirs = decided.is_none() || job.summary.question.is_none();
@@ -1178,6 +1182,7 @@ impl JobStore {
                 ));
             }
             transition(&mut job.summary, JobState::Working)?;
+            job.dispatch.stopped = false;
             Ok(None)
         })
     }
@@ -1481,6 +1486,30 @@ impl JobStore {
             if job.summary.agent.as_ref().and_then(|a| a.process_id) == Some(process) {
                 job.dispatch.stopped |=
                     matches!(job.summary.state, JobState::Working | JobState::NeedsYou);
+            }
+        });
+    }
+
+    /// The user starts the agent in `process` again: from here on it is as if
+    /// they never stopped it. Not when Podium or another agent starts it.
+    pub fn user_started(&self, process: ProcessId) {
+        self.amend(|job| {
+            if job.summary.agent.as_ref().and_then(|a| a.process_id) == Some(process) {
+                job.dispatch.stopped = false;
+            }
+        });
+    }
+
+    /// The agent runs, whoever started it: it goes on with what [`stopped`]
+    /// took off the job. One that finished never had that taken off.
+    pub fn runs_again(&self, id: JobId) {
+        self.amend(|job| {
+            if job.summary.id == id
+                && job.summary.state == JobState::Working
+                && job.summary.status_line == STOPPED
+            {
+                job.summary.status_line.clear();
+                job.dispatch.owes = Owes::Result;
             }
         });
     }

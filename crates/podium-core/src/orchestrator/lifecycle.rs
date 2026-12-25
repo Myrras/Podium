@@ -24,7 +24,7 @@ use crate::events::PodiumEvent;
 use crate::ids::{JobId, ProcessId, ProjectId};
 use crate::jobs::{
     at_work, one_line, Asked, DispatchNotes, Job, JobAgent, JobProject, JobState, JobSummary, Owes,
-    OwnWorktree, Place, QuestionTo, ThreadEntry, ThreadFrom, GO_ON,
+    OwnWorktree, Place, QuestionTo, ThreadEntry, ThreadFrom, GO_ON, STOPPED,
 };
 use crate::proactivity::{waiting_agents, Asking};
 use crate::process::scrollback::OutputActivity;
@@ -568,6 +568,11 @@ impl Watch {
                     }
                 }
                 ProcessStatus::Running { .. } => {
+                    // Here, since anyone can start it: the user, an agent, a
+                    // message to its terminal.
+                    if job.status_line == STOPPED {
+                        orch.jobs.runs_again(job.id);
+                    }
                     let activity = activity.get(&process);
                     // For one that does not say itself what it is doing.
                     let silent = activity.is_none_or(|a| a.state.is_none());
@@ -1022,6 +1027,26 @@ mod tests {
         rig.orch.wait_until_stopped(process).await.unwrap();
         let question = trusted("And PLUMS").await.unwrap();
         assert!(question.text.starts_with("You stopped the agent"));
+
+        // Until they want it to go on: not when they say no, nor when
+        // something else starts it.
+        rig.press(id, "Ignore").await;
+        assert!(rig.job(id).dispatch.stopped, "ignored");
+        rig.orch.start_process(process).await.unwrap();
+        rig.until(id, |job| job.summary.status_line.is_empty())
+            .await;
+        assert!(rig.job(id).dispatch.stopped, "started by an agent");
+        for again in ["Restart", "Resume", "a message"] {
+            rig.orch.user_stop_process(process).await.unwrap();
+            rig.orch.wait_until_stopped(process).await.unwrap();
+            assert!(rig.job(id).dispatch.stopped);
+            match again {
+                "Restart" => rig.orch.user_restart_process(process).await.unwrap(),
+                "Resume" => rig.orch.user_start_process(process).await.unwrap(),
+                _ => rig.orch.job_send(id, "Go on").await.unwrap(),
+            }
+            assert!(!rig.job(id).dispatch.stopped, "{again}");
+        }
         rig.orch.shutdown().await;
 
         // Taking it off the list is a stop as well.

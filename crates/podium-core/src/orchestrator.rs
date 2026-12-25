@@ -757,6 +757,22 @@ impl Orchestrator {
         Ok(())
     }
 
+    /// The user's own start of a process, `process_start`. Nothing else may
+    /// come here: it takes back their stop of a job's agent.
+    pub async fn user_start_process(&self, id: ProcessId) -> CoreResult<()> {
+        self.start_process(id).await?;
+        self.jobs.user_started(id);
+        Ok(())
+    }
+
+    /// The user's own restart, `process_restart`. See
+    /// [`Self::user_start_process`].
+    pub async fn user_restart_process(&self, id: ProcessId) -> CoreResult<()> {
+        self.restart_process(id).await?;
+        self.jobs.user_started(id);
+        Ok(())
+    }
+
     /// The user takes a process off the list, which stops it. See
     /// [`Self::user_stop_process`].
     pub async fn user_remove_process(&self, id: ProcessId) -> CoreResult<()> {

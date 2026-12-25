@@ -227,7 +227,7 @@ pub async fn process_start(
 ) -> Result<(), IpcError> {
     state
         .orchestrator
-        .start_process(process_id)
+        .user_start_process(process_id)
         .await
         .map_err(Into::into)
 }
@@ -253,7 +253,7 @@ pub async fn process_restart(
 ) -> Result<(), IpcError> {
     state
         .orchestrator
-        .restart_process(process_id)
+        .user_restart_process(process_id)
         .await
         .map_err(Into::into)
 }

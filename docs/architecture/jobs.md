@@ -378,7 +378,7 @@ in `JobWatchConfig`.
 | `answers` | which question a late answer belongs to, for the wording |
 | `owes` | whether the agent still has to finish with a result or a question, and whether it was told so |
 | `go_on` | it was cut off in its work |
-| `stopped` | the user stopped it, took it off the list or typed `/exit`, at work or with a question open (`JobStore::user_stopped`, only from `user_stop_process`, `user_remove_process` and the watch). A stop of Podium's own (after a result, a restart, allowing changes, tidying up, closing a project, quitting) or of another agent does not count |
+| `stopped` | the user stopped it, took it off the list or typed `/exit`, at work or with a question open (`JobStore::user_stopped`, only from `user_stop_process`, `user_remove_process` and the watch). A stop of Podium's own (after a result, a restart, allowing changes, tidying up, closing a project, quitting) or of another agent does not count. It ends when the user has the agent go on: they write or answer in the thread (not `Ignore`), reopen the job, or press Resume or Restart themselves (`user_start_process`, `user_restart_process`). A start by Podium or by an agent over MCP does not end it |
 | `asked` | what a question of Podium's own was about. `Resume`, `Prompt` and `Silent` are the ones here; the button of a `Resume` is for Podium and never reaches the agent |
 
 **Bringing it back** (`resume_job_agent`, also behind `job_send` and
@@ -416,14 +416,16 @@ job has nothing unheard: its agent comes back and waits.
 | it waits in its terminal | a question with `terminal: true` and no options. It goes by itself with the prompt, leaves nothing in the thread, never replaces an open question, and is not asked about the agent the user looks at |
 | idle for 20 s, still owing a result | one message to finish with `job_done` or `job_ask`; after another 20 s the terminal question "The agent stopped without a result." Once per message. Not after the user started a turn in the terminal, and not while a helper or shell of it runs |
 | exit nobody asked for, at work | resumed once ("Restarted after a crash") and told to go on; a second one within 10 minutes asks `Try again` |
-| stopped on request, or `/exit` | the status line "The agent is stopped. Write something to go on." |
+| stopped on request, or `/exit` | the status line "The agent is stopped. Write something to go on.", and nothing is owed any more |
+| it runs while the job says that | whoever started it: that line goes and it owes a result again (`runs_again`). Not on a `ready` or `done` job, which never says so |
 | `done` for 10 minutes and idle that long | its process goes, the session stays with the job. Not with a draft or message waiting, or on screen. An office agent already ends with its result |
 
 A prompt is read as in [Delivery](#delivery): what Claude Code reports, else what
 the UI or the output shows.
 
 **After a restart of Podium** a remembered agent is linked to its job by
-`sessionId`. At work less than 12 hours ago: told to go on. Longer ago, or with
+`sessionId`. One that was stopped only stands there again: the line goes, but it
+owes nothing, since nobody asked it to go on. At work less than 12 hours ago: told to go on. Longer ago, or with
 "remember sessions" off: a question with `Go on`. A question that was open stays,
 and the agent of a `done` job stays away.
 
@@ -496,7 +498,8 @@ format or another thread id from the model does not bring it back.
 trusted or it is a follow-up of the asker, whom the user let in, for an agent
 that is running on an unfinished job. From anyone it waits once the user
 [allowed changes](#who-asks), and when it would bring back an agent that the user
-stopped at work or with a question open:
+stopped at work or with a question open (until they have it go on, see `stopped`
+under [Lifecycle](#lifecycle)):
 
 | Job | Question | Yes | No |
 | --- | -------- | --- | -- |
@@ -665,7 +668,8 @@ source, kind of conversation and both ids below a draft and a request.
 `D…` in Slack and `…@unq.gbl.spaces` in Teams: an agent wrote the text after
 reading a stranger's, and in a channel others read it and can write in the
 colleague's name. Neither a question nor an answer goes by itself once the user
-allowed changes on the job or stopped its agent. `trust::way` decides, when it
+allowed changes on the job, or stopped its agent and did not have it go on
+since. `trust::way` decides, when it
 is made and again when the post is let through. Nothing goes by itself while the
 assistant is off, or after 10 in the last hour over all jobs. A draft waits for
 the user, also when it could go by itself later.
