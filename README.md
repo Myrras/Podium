@@ -583,7 +583,7 @@ Podium leans on direct manipulation, so a fair amount is not signposted.
   both widths persist.
 - **Collapse** a project header to fold all its subsections away; that too is
   remembered, per project.
-- **Drop or paste** files and images straight onto the job line.
+- **Drop or paste** files and images straight onto the job line, at most five.
 - Right-click is suppressed outside text fields — the webview's "Save as /
   Print" menu is not something a desktop app should offer.
 

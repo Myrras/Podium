@@ -71,7 +71,13 @@ export function JobComposer({
   const create = useJobStore((s) => s.create);
   const enabled = useAssistantStore((s) => s.enabled);
   const [text, setText] = useState("");
-  const [files, setFiles] = useState<Pending[]>([]);
+  const [files, setShown] = useState<Pending[]>([]);
+  // Up to date between two renders, when files come in at once.
+  const kept = useRef<Pending[]>([]);
+  const setFiles = (next: Pending[]) => {
+    kept.current = next;
+    setShown(next);
+  };
   const [busy, setBusy] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const inFlight = useRef(false);
@@ -121,19 +127,26 @@ export function JobComposer({
   }, [focusTick]);
 
   async function add(dropped: File[]) {
+    const tooMany: string[] = [];
     for (const file of dropped) {
-      const item = await toPending(file);
+      // One that cannot be read must not take the rest along.
+      const item = await toPending(file).catch(() => null);
       if (!item) {
         toastError(
           "File not added",
-          `${file.name}: only images and small text files.`,
+          `${file.name || "What you pasted"}: only images and small text files.`,
         );
-        continue;
+      } else if (kept.current.length < MAX_ATTACHMENTS) {
+        setFiles([...kept.current, item]);
+      } else {
+        tooMany.push(item.name);
       }
-      setFiles((current) => {
-        if (current.length < MAX_ATTACHMENTS) return [...current, item];
-        return current;
-      });
+    }
+    if (tooMany.length > 0) {
+      toastError(
+        tooMany.length === 1 ? "File not added" : "Files not added",
+        `${tooMany.join(", ")}: at most ${MAX_ATTACHMENTS} files go with a job.`,
+      );
     }
   }
 
@@ -158,7 +171,7 @@ export function JobComposer({
       .items.some((i) => i.kind === "project" && i.id === target?.id);
     if (stillAttached) setSelectedProject(null);
     // Files added while it was being created stay for the next job.
-    setFiles((current) => current.filter((f) => !sent.includes(f)));
+    setFiles(kept.current.filter((f) => !sent.includes(f)));
     onCreated?.(id);
   }
 
@@ -230,9 +243,7 @@ export function JobComposer({
                 type="button"
                 className="ghost"
                 aria-label={`Remove ${f.name}`}
-                onClick={() =>
-                  setFiles((current) => current.filter((c) => c !== f))
-                }
+                onClick={() => setFiles(kept.current.filter((c) => c !== f))}
               >
                 <CloseIcon />
               </button>
