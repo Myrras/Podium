@@ -2,6 +2,9 @@
 //! agent that only sleeps. The fake router logs what it was given, so a test
 //! can tell that it was never asked.
 
+#[path = "common/exe.rs"]
+mod exe;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -131,12 +134,7 @@ impl Setup {
             "#!/bin/sh\ncat >> '{0}'\necho >> '{0}'\n{body}\n",
             input.display()
         );
-        std::fs::write(&script, body).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        exe::write_exe(&script, &body);
     }
 
     fn router_answers(&self, answer: &str) {

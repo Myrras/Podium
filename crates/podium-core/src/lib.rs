@@ -31,6 +31,9 @@ pub mod rules;
 pub mod scratchpad;
 pub mod subagent;
 pub mod sweep;
+#[cfg(test)]
+#[path = "../tests/common/exe.rs"]
+mod test_exe;
 pub mod todo;
 pub mod trust;
 pub mod worktree;

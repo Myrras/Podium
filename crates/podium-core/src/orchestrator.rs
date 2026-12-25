@@ -7289,12 +7289,10 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     #[cfg(unix)]
     async fn an_agent_whose_args_pick_the_session_is_not_remembered() {
-        use std::os::unix::fs::PermissionsExt;
         let (data, project) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let root = dunce::canonicalize(project.path()).unwrap();
         let script = data.path().join("fake-claude");
-        std::fs::write(&script, "#!/bin/sh\nexec sleep 30\n").unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exe::write_exe(&script, "#!/bin/sh\nexec sleep 30\n");
         let orch = Orchestrator::new();
         orch.set_agent_settings_path(data.path().join("agents.json"));
         orch.set_session_memory_path(data.path().join("session_memory.json"));

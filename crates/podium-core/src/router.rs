@@ -468,13 +468,11 @@ mod tests {
 
     #[cfg(unix)]
     async fn run(body: &str, timeout: Duration) -> (Result<Routed, &'static str>, usize) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("fake-claude");
         let calls = dir.path().join("calls");
         let body = format!("#!/bin/sh\necho call >> {}\n{body}\n", calls.display());
-        std::fs::write(&script, body).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exe::write_exe(&script, &body);
         let config = RouterConfig {
             command: script.to_string_lossy().into_owned(),
             cwd: Some(dir.path().join("router-workspace")),

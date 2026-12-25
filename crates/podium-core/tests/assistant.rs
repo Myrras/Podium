@@ -4,10 +4,14 @@
 //! without needing Claude Code installed.
 #![cfg(unix)]
 
+#[path = "common/exe.rs"]
+mod exe;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use exe::write_exe;
 use podium_core::assistant::{AssistantEvent, AssistantPolling, SweepScope, SweepScopeEntry};
 use podium_core::{
     mcp::McpServer, AssistantConfig, JobOrigin, JobState, McpConnectInfo, Orchestrator,
@@ -142,10 +146,8 @@ fn slack_every_tick(orch: &Orchestrator) {
 }
 
 fn write_fake(dir: &Path, script: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let path = dir.join("fake-claude");
-    std::fs::write(&path, script).expect("write fake cli");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    write_exe(&path, script);
     path
 }
 

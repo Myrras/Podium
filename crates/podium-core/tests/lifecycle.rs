@@ -2,6 +2,9 @@
 //! keeps a status file like Claude Code's, and is `cat -v` on a raw terminal:
 //! it shows every byte it was typed, Enter as `^M`.
 
+#[path = "common/exe.rs"]
+mod exe;
+
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -141,12 +144,7 @@ fn router(dir: &std::path::Path) -> String {
         "type": "result", "subtype": "success", "is_error": false, "result": answer,
     });
     let path = dir.join("router");
-    std::fs::write(&path, format!("#!/bin/sh\necho '{line}'\n")).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    exe::write_exe(&path, &format!("#!/bin/sh\necho '{line}'\n"));
     path.to_string_lossy().into_owned()
 }
 

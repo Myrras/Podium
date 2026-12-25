@@ -1415,7 +1415,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn no_more_than_three_routers_run_at_once() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("fake-claude");
         // Counts the ones that run beside it, itself included.
@@ -1425,8 +1424,7 @@ mkdir -p busy; : > "busy/$$"; ls busy | wc -l >> counts
 sleep 0.1; rm "busy/$$"
 echo '{"type":"result","subtype":"success","is_error":false,"result":"?"}'
 "#;
-        std::fs::write(&script, body).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exe::write_exe(&script, body);
         let orch = started();
         orch.configure_assistant(crate::assistant::AssistantConfig {
             command: script.to_string_lossy().into_owned(),

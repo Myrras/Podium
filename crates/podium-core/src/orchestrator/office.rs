@@ -297,12 +297,7 @@ pub(super) mod tests {
     /// An executable shell script in `dir`; its path.
     pub(in crate::orchestrator) fn script(dir: &Path, name: &str, body: String) -> String {
         let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::test_exe::write_exe(&path, &format!("#!/bin/sh\n{body}\n"));
         path.to_string_lossy().into_owned()
     }
 
