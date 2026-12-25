@@ -608,6 +608,58 @@ async fn a_run_that_cannot_have_its_tools_is_skipped_and_costs_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_run_by_the_clock_that_fails_at_the_last_moment_is_written_down() {
+    let rig = Rig::new().await;
+    let hold = rig.path().join("hold");
+    // The schedule starts a run, and `meanwhile` happens while it gets ready.
+    let due = async |meanwhile: &dyn Fn()| {
+        std::fs::write(&hold, "").unwrap();
+        let asked = rig.asked();
+        rig.pass(5);
+        rig.is("nobody asks", || rig.asked() > asked).await;
+        meanwhile();
+        std::fs::remove_file(&hold).unwrap();
+    };
+
+    // The job cannot be saved.
+    let id = rig.put(rig.office("Office"));
+    let in_the_way = rig.path().join("jobs.json.tmp");
+    std::fs::create_dir(&in_the_way).unwrap();
+    due(&|| {}).await;
+    assert!(rig.newest(id, RoutineOutcome::Skipped).await.why.is_some());
+    std::fs::remove_dir(&in_the_way).unwrap();
+    rig.orch.routine_remove(id).unwrap();
+
+    // The user switched it off: they know why.
+    let id = rig.put(rig.office("Off"));
+    due(&|| {
+        let off = rig.routine(id).fields;
+        rig.orch.routine_put(Some(id), off, false).unwrap();
+    })
+    .await;
+    // Refused until the run of the schedule is out of the way.
+    while let Err(e) = rig.orch.routine_run(id).await {
+        assert!(e.to_string().contains("is starting"), "{e}");
+        sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(rig.outcomes(id), [RoutineOutcome::Running]);
+    rig.orch.routine_remove(id).unwrap();
+
+    // The project was closed.
+    let id = rig.put(rig.fields("Shop"));
+    let project = rig.orch.list_projects()[0].id;
+    std::fs::write(&hold, "").unwrap();
+    let asked = rig.asked();
+    rig.pass(5);
+    rig.is("nobody asks", || rig.asked() > asked).await;
+    rig.orch.close_project(project).await.unwrap();
+    std::fs::remove_file(&hold).unwrap();
+    let run = rig.newest(id, RoutineOutcome::Skipped).await;
+    assert_eq!(run.why.unwrap(), "webshop is not open in Podium.");
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_routine_never_runs_twice_at_once() {
     let rig = Rig::new().await;
     for fields in [rig.fields("Shop"), rig.office("Office")] {

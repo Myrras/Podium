@@ -544,26 +544,50 @@ impl Orchestrator {
                 find(&mut store.kept, id)?.fields.clone()
             };
             if let Some(why) = self.busy(id) {
+                // By hand the user is told; by the clock only the history can.
+                if !by_hand {
+                    self.skip_run(id, why, by_hand);
+                }
                 return Err(refused(why));
             }
             let ready = match self.prepare_run(&fields).await {
                 Ok(grant) => self.clear_old_runs(id).await.map(|()| grant),
                 Err(why) => Err(why),
             };
-            let grant = match ready {
-                Ok(grant) => grant,
-                Err(why) => {
-                    self.change_routines(|kept| {
-                        find(kept, id)?.add(skipped(self.routines.now(), &why));
-                        Ok(())
-                    })?;
-                    return Err(refused(why));
-                }
+            let made = match ready {
+                Ok(grant) => self.make_run(id, &fields, grant, by_hand),
+                Err(why) => Err(refused(why)),
             };
-            if let Some(job) = self.make_run(id, &fields, grant, by_hand)? {
-                return Ok(job);
+            match made {
+                Ok(Some(job)) => return Ok(job),
+                Ok(None) => {}
+                Err(e) => {
+                    let why = match &e {
+                        CoreError::InvalidInput(why) => why.clone(),
+                        e => format!("{}.", sentence(&e.to_string())),
+                    };
+                    self.skip_run(id, &why, by_hand);
+                    return Err(e);
+                }
             }
         }
+    }
+
+    /// Write down that no run came of this turn, unless Podium is stopping or
+    /// the user is why: they removed or switched off the routine, or the
+    /// assistant, meanwhile.
+    fn skip_run(&self, id: RoutineId, why: &str, by_hand: bool) {
+        if self.inner.lock().expect(LOCK_POISONED).shutting_down {
+            return;
+        }
+        let mut store = self.routines.store.lock().expect(LOCK_POISONED);
+        let mut kept = store.kept.clone();
+        let its = kept.iter_mut().find(|routine| routine.id == id);
+        if let Some(routine) = its.filter(|r| by_hand || (r.on && self.assistant_enabled())) {
+            routine.add(skipped(self.routines.now(), why));
+        }
+        // Also when it cannot be saved: a full disk is one of the reasons.
+        self.keep(&mut store, kept);
     }
 
     /// Start a run of the routine as a job. `None` when the user changed the
