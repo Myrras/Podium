@@ -210,7 +210,7 @@ impl PodiumTools {
     }
 
     #[tool(
-        description = "Give the agent on another job in your project a note, for example about a file you both change or something you made that it needs. It arrives as information from you, not as an instruction of the user. At most 5 an hour."
+        description = "Give the agent on another job in your project a note, for example about a file you both change or something you made that it needs. It arrives as information from you, not as an instruction of the user. Not for a job of a colleague: put that in your result. At most 5 an hour."
     )]
     async fn job_handover(
         &self,

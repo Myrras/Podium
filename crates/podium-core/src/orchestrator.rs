@@ -3362,6 +3362,14 @@ impl Orchestrator {
         );
         prompt.push_str(answer);
         if let Some(job) = job {
+            // The same words of another agent as in `job_handover`.
+            if self.jobs.get(job)?.summary.origin != JobOrigin::You {
+                return Err(CoreError::InvalidInput(
+                    "that agent works for a colleague, and what it is told can end up with them. \
+                     Only the user answers it, on its job"
+                        .to_string(),
+                ));
+            }
             let handed = Handed {
                 adapter_id,
                 todo_ids,

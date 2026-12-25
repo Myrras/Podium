@@ -669,7 +669,7 @@ impl PodiumTools {
     }
 
     #[tool(
-        description = "Stop an agent that is stuck waiting on a question and put a fresh one on the same work, with the answer already in its prompt. Nothing can type into a running agent's terminal, so this is the only way to unblock one. The replacement inherits the stuck agent's to-dos and adapter, and gets a new name so the two are told apart; pass `task` as well when the agent owns no to-do. On a job it takes the stuck one's place, with its name and the job's whole thread. Returns the new agent's process snapshot."
+        description = "Stop an agent that is stuck waiting on a question and put a fresh one on the same work, with the answer already in its prompt. Nothing can type into a running agent's terminal, so this is the only way to unblock one. The replacement inherits the stuck agent's to-dos and adapter, and gets a new name so the two are told apart; pass `task` as well when the agent owns no to-do. On a job it takes the stuck one's place, with its name and the job's whole thread; an agent on a colleague's job is refused. Returns the new agent's process snapshot."
     )]
     pub async fn respawn_agent(
         &self,

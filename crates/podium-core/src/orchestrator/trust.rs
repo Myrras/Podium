@@ -558,13 +558,20 @@ mod tests {
         let id = from(&rig, "Ada", "webshop").await;
         press(&rig, id, "Start").await;
         let (process, _) = agent(&rig, id, None).await;
-        let task = Some("Check the export");
-        let next = rig.orch.respawn_agent(process, "Yes", task).await.unwrap();
-        only_reads(&rig, id, next, &rig.argv(next).await).await;
-        // One that lost its session as well.
-        rig.orch.stop_process(next).await.unwrap();
+        // Not with the words of another agent.
+        let task = Some("Check the launch plan");
+        let refused = rig.orch.respawn_agent(process, "Yes", task).await;
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("works for a colleague"), "{refused}");
+        let status = rig.orch.process_info(process).unwrap().status;
+        assert!(matches!(
+            status,
+            crate::process::ProcessStatus::Running { .. }
+        ));
+        // One that lost its session.
+        rig.orch.stop_process(process).await.unwrap();
         rig.orch.job_send(id, "Any news?").await.unwrap();
-        let (last, argv) = agent(&rig, id, Some(next)).await;
+        let (last, argv) = agent(&rig, id, Some(process)).await;
         only_reads(&rig, id, last, &argv).await;
         rig.stop().await;
     }

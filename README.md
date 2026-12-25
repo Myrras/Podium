@@ -337,7 +337,8 @@ place.
   runs in that project. Agents that still change the same files are told about
   each other once, and each thread names the other job. Your agents can see the
   other jobs in their project (`job_list`) and leave one a note (`job_handover`),
-  which you see in its thread. An agent on a colleague's job can do neither.
+  which you see in its thread. An agent on a colleague's job can do neither, and
+  gets no notes: what it hears could end up with that colleague.
 - **From Slack and Teams** — every message there that waits for you becomes a
   job, one per thread, in the colleague's own words (see *External check*). No
   agent starts on it, and an agent that is there gets nothing new of it, until

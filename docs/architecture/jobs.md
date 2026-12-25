@@ -132,7 +132,7 @@ own `--settings`, or on Auggie, the CLI's own rules decide.
 | `job_ask { question, options?, recommended?, to? }` | `job_ask`, then `job_wait_answer` for 90 s. `to` is `user` (default) or `colleague`, the latter only on a colleague's job. More than 6 options is refused |
 | `job_done { result }` | `job_finish`; again after a follow-up is fine |
 | `job_list` | the unfinished jobs in the same project ([Overlap](#overlap)) |
-| `job_handover { to, note }` | a note to the agent on one of those |
+| `job_handover { to, note }` | a note to the agent on one of those, not on a colleague's |
 
 The last two (`PROJECT_JOB_TOOLS`) are only on the agents' route, and only for an
 agent on the user's own job in a project. The server checks the job's origin on
@@ -230,7 +230,8 @@ a job is often one long turn. Git runs on a blocking thread and only reads.
 - **Which folder**: the worktree the agent made with `create_worktree` (kept with
   the job, so also after a restart), else the
   folder its last `Stop` hook named, else where it started. One told to make a
-  worktree that has none yet counts nowhere.
+  worktree that has none yet counts nowhere, and so does an agent that can only
+  read: what changed in its folder is the user's.
 - **Which files** (`worktree::changed_files`): what is not committed, untracked
   files and both names of a rename included, unless it was last touched before
   the job was made. In a linked worktree also the commits since then that no
@@ -250,6 +251,9 @@ a job is often one long turn. Git runs on a blocking thread and only reads.
 note to the other job's thread as Podium's and delivers it quoted, under a label
 that says it is not an instruction of the user. At most 5 an hour per job, 2000
 characters, and only to a job at work with a running agent: a note starts none.
+Never to a job of a colleague: what its agent answers can go out without the
+user, so the note belongs in the result of the one that has it. `respawn_agent`
+refuses that agent for the same reason. No tool lets one agent type to another.
 
 What git cannot show is wrong here too: the user's own edits in a folder while an
 agent works there count as that agent's.
