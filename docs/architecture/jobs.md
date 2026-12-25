@@ -341,7 +341,8 @@ call fails the agent starts with what fits. The thread says once how many were l
 out.
 
 **The agent's prompt** starts with the user's exact words. Podium's part follows
-under a label: later messages (24 KiB, the newest first), attachment paths, the
+under a label: later messages (24 KiB, the newest first; what did not fit and the
+agent still has to get is typed once it runs), attachment paths, the
 rules, and how to report back. An agent that takes over from another also gets what
 that one wrote. Two exceptions put the label or a heading first: a
 colleague's request, which stands between lines with the job's id so it cannot
@@ -447,7 +448,7 @@ job has nothing unheard: its agent comes back and waits.
 | ---- | ---- |
 | it waits in its terminal | a question with `terminal: true` and no options. It goes by itself with the prompt, leaves nothing in the thread, never replaces an open question, and is not asked about the agent the user looks at |
 | idle for 20 s, still owing a result | one message to finish with `job_done` or `job_ask`; after another 20 s the terminal question "The agent stopped without a result." Once per message. Not after the user started a turn in the terminal, and not while a helper or shell of it runs |
-| exit nobody asked for, at work | resumed once ("Restarted after a crash") and told to go on; a second one within 10 minutes asks `Try again` |
+| exit nobody asked for, at work or with a message it did not get | resumed once ("Restarted after a crash") and told to go on; a second one within 10 minutes asks `Try again` |
 | stopped on request, or `/exit` | the status line "The agent is stopped. Write something to go on.", and nothing is owed any more |
 | it runs while the job says that | whoever started it: that line goes and it owes a result again (`runs_again`). Not on a `ready` or `done` job, which never says so |
 | `done` for 10 minutes and idle that long | its process goes, the session stays with the job. Not with a draft or message waiting, or on screen. An office agent already ends with its result |

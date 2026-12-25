@@ -1180,6 +1180,36 @@ mod tests {
 
     #[tokio::test]
     #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
+    async fn what_is_not_in_the_prompt_of_a_new_agent_is_still_to_come() {
+        let rig = Rig::new().await;
+        let (id, process) = rig.working().await;
+        rig.stop(id, process).await;
+        for n in 0..6 {
+            rig.theirs(id, &format!("{n}: {}", "x".repeat(5000))).await;
+        }
+        let before = rig.job(id);
+        let held = before.dispatch.held.clone();
+        let question = before.summary.question.clone().unwrap().id;
+        let place = Place::Project(before.summary.project.clone().unwrap());
+        let start = async |job: &Job| {
+            let open = rig.orch.open_projects();
+            let started = rig.orch.spawn_job_agent(job, &place, &open).await;
+            started.unwrap();
+            rig.job(id).dispatch.unheard
+        };
+        // The user lets them through while a new agent starts without them.
+        let answered = rig.orch.jobs.answer(id, question, GO_ON, false);
+        answered.unwrap();
+        assert_eq!(start(&before).await[..6], held);
+        // The next one gets them, as far as they fit.
+        assert_eq!(start(&rig.job(id)).await, held[..2]);
+        let prompt = rig.cli.prompts.lock().unwrap().last().unwrap().clone();
+        assert!(!prompt.contains("1: xx") && prompt.contains("2: xx"));
+        rig.orch.shutdown().await;
+    }
+
+    #[tokio::test]
+    #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
     async fn a_new_run_starts_nothing_the_user_did_not_say_yes_to() {
         let mut rig = Rig::new().await;
         let waits = rig.asked().await;

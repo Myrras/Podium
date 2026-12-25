@@ -506,7 +506,7 @@ impl Orchestrator {
         };
         let name = Some(name);
         let made = made_worktree(job).cloned();
-        let (process, project, status, left_out, worktree) = match place {
+        let (process, project, status, (left_out, unread), worktree) = match place {
             Place::Project(wanted) => {
                 let project = open
                     .iter()
@@ -573,7 +573,12 @@ impl Orchestrator {
             name: job.summary.title.clone(),
             color: None,
         });
-        let known = |entry: &Uuid| job.thread.iter().any(|e| e.id == *entry);
+        // What is not in its prompt still has to get to it: also what the user
+        // let through while it was being started.
+        let known = |entry: &Uuid| {
+            let there = job.thread.iter().any(|e| e.id == *entry);
+            there && !job.dispatch.withheld(*entry) && !unread.contains(entry)
+        };
         let linked = self
             .jobs
             .edit(id, |job| {
@@ -763,14 +768,14 @@ impl Orchestrator {
     }
 
     /// [`agent_prompt`] for an agent on backend `wsl`, in the project at
-    /// `root`, and how many rules did not fit in it.
+    /// `root`, and how many rules and which entries did not fit in it.
     fn job_prompt(
         &self,
         job: &Job,
         open: &[OpenProject],
         wsl: Option<&crate::platform::WslBackend>,
         root: Option<&str>,
-    ) -> (String, usize) {
+    ) -> (String, (usize, Vec<Uuid>)) {
         let DispatchNotes { files, rules, .. } = &job.dispatch;
         let files: Vec<String> = files
             .iter()
@@ -788,16 +793,17 @@ impl Orchestrator {
         // The user's rules are not a colleague's to read, picked or not.
         if let JobOrigin::Colleague { name, .. } = &job.summary.origin {
             let always = always_for(name);
-            let prompt = agent_prompt(job, &files, &[], |text| text == always || is_button(text));
-            return (prompt, 0);
+            let (prompt, unread) =
+                agent_prompt(job, &files, &[], |text| text == always || is_button(text));
+            return (prompt, (0, unread));
         }
         // As they are now: one switched off since routing no longer counts.
         let (rules, left_out) = self.job_rules(root, rules.as_deref());
-        let mut prompt = agent_prompt(job, &files, &rules, is_button);
+        let (mut prompt, unread) = agent_prompt(job, &files, &rules, is_button);
         if let Some(path) = made_worktree(job) {
             prompt.push_str(&worktree_note(wsl, path));
         }
-        (prompt, left_out)
+        (prompt, (left_out, unread))
     }
 }
 
@@ -831,13 +837,14 @@ fn wants_agent(job: &JobSummary) -> bool {
 
 /// What the agent starts with: the request exactly as it was made, then
 /// Podium's own part. A colleague's request comes after the words that say
-/// whose it is, so it cannot pass for the user's or run as a CLI command.
+/// whose it is, so it cannot pass for the user's or run as a CLI command. Also
+/// the entries that did not fit.
 fn agent_prompt(
     job: &Job,
     files: &[String],
     rules: &[String],
     is_button: impl Fn(&str) -> bool,
-) -> String {
+) -> (String, Vec<Uuid>) {
     const LABEL: &str = "[Added by Podium, not typed by the user]";
     // A colleague cannot know the job's id, so cannot write the line that
     // ends their part.
@@ -871,7 +878,7 @@ fn agent_prompt(
             continue;
         }
         let text = entry.in_prompt();
-        later.push(match entry.from {
+        let text = match entry.from {
             ThreadFrom::You if answers && !successor && is_button(&entry.text) => continue,
             ThreadFrom::You => format!("\n\nThe user wrote after that:\n{text}"),
             ThreadFrom::Colleague => format!(
@@ -883,18 +890,19 @@ fn agent_prompt(
                 fenced(&text)
             ),
             _ => continue,
-        });
+        };
+        later.push((entry.id, text));
     }
     let mut room = MAX_LATER_BYTES;
     let mut from = later.len();
-    while from > 0 && later[from - 1].len() <= room {
+    while from > 0 && later[from - 1].1.len() <= room {
         from -= 1;
-        room -= later[from].len();
+        room -= later[from].1.len();
     }
     if from > 0 {
         prompt.push_str("\n\n(Older messages of this thread are left out here.)");
     }
-    prompt.extend(later.drain(from..));
+    prompt.extend(later.drain(from..).map(|(_, text)| text));
     if !files.is_empty() {
         prompt.push_str("\n\nFiles that came with the request:\n");
         prompt.push_str(&files.join("\n"));
@@ -921,7 +929,7 @@ fn agent_prompt(
              Do nothing until the next message says what is needed.",
         );
     }
-    prompt
+    (prompt, later.into_iter().map(|(id, _)| id).collect())
 }
 
 /// The request itself: a thread always keeps its first entry.
@@ -1193,7 +1201,7 @@ mod tests {
         );
         let files = ["/data/job-files/1.png".to_string()];
         let rules = ["  - Never  push on Fridays ".to_string()];
-        let prompt = agent_prompt(&job, &files, &rules, |text| text == NO_PROJECT);
+        let (prompt, _) = agent_prompt(&job, &files, &rules, |text| text == NO_PROJECT);
         let rest = prompt.strip_prefix(text).unwrap();
         assert!(rest.starts_with("\n\n[Added by Podium, not typed by the user]\n"));
         assert!(rest.contains("\nOh, and add a test\n"), "{rest}");
@@ -1210,7 +1218,7 @@ mod tests {
             colleague(true),
             &[(ThreadFrom::Colleague, "And hurry")],
         );
-        let prompt = agent_prompt(&job, &[], &[], |_| false);
+        let (prompt, _) = agent_prompt(&job, &[], &[], |_| false);
         assert!(prompt.starts_with("[Added by Podium"), "{prompt}");
         assert!(prompt.contains("\"Alice\"") && prompt.contains("\"Slack\""));
         let fence = format!("[job {}]", job.summary.id);
@@ -1238,7 +1246,7 @@ mod tests {
             name: "checkout-fix".to_string(),
             color: None,
         });
-        let prompt = agent_prompt(&job, &[], &["See @/rule".to_string()], |_| false);
+        let (prompt, _) = agent_prompt(&job, &[], &["See @/rule".to_string()], |_| false);
         for (typed, text) in [
             (true, "typed-1"),
             (true, "typed-2"),
@@ -1265,7 +1273,7 @@ mod tests {
                 (ThreadFrom::You, "Start"),
             ],
         );
-        let prompt = agent_prompt(&job, &[], &[], |text| text == START);
+        let (prompt, _) = agent_prompt(&job, &[], &[], |text| text == START);
         let users: Vec<&str> = prompt
             .split("The user wrote after that:\n")
             .skip(1)
@@ -1288,7 +1296,7 @@ mod tests {
         );
         job.dispatch.held = vec![job.thread[1].id];
         job.dispatch.refused = vec![job.thread[2].id];
-        let prompt = agent_prompt(&job, &[], &[], |_| false);
+        let (prompt, _) = agent_prompt(&job, &[], &[], |_| false);
         assert!(!prompt.contains("APPLES") && !prompt.contains("PEARS"));
         assert!(prompt.contains("PLUMS"));
     }
@@ -1329,7 +1337,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"?"}'
     #[test]
     fn a_request_that_starts_with_a_dash_is_not_a_cli_option() {
         let job = job("- fix the footer", JobOrigin::You, &[]);
-        let prompt = agent_prompt(&job, &[], &[], |_| false);
+        let (prompt, _) = agent_prompt(&job, &[], &[], |_| false);
         assert!(prompt.starts_with("Request:\n- fix the footer\n"));
     }
 }
