@@ -57,6 +57,8 @@ pub(crate) struct RestartState {
     attempt: u32,
     recent: Vec<Instant>,
     generation: u64,
+    /// A restart is on its way, also before its task is in `pending`.
+    scheduled: bool,
     pending: Option<AbortHandle>,
 }
 
@@ -82,6 +84,7 @@ impl RestartState {
         self.attempt = self.attempt.saturating_add(1);
         self.recent.push(now);
         self.generation += 1;
+        self.scheduled = true;
         Some((delay, self.generation))
     }
 
@@ -96,11 +99,12 @@ impl RestartState {
 
     /// Whether a supervised restart is scheduled and has not run yet.
     pub(crate) fn is_pending(&self) -> bool {
-        self.pending.is_some()
+        self.scheduled
     }
 
     /// Detach the pending handle without aborting (the task is about to run).
     pub(crate) fn clear_pending(&mut self) {
+        self.scheduled = false;
         self.pending = None;
     }
 
@@ -108,13 +112,10 @@ impl RestartState {
     /// whether a restart was actually pending.
     pub(crate) fn cancel(&mut self) -> bool {
         self.generation += 1;
-        match self.pending.take() {
-            Some(handle) => {
-                handle.abort();
-                true
-            }
-            None => false,
+        if let Some(handle) = self.pending.take() {
+            handle.abort();
         }
+        std::mem::take(&mut self.scheduled)
     }
 
     /// Reset the backoff to the base delay (process ran long enough).
@@ -201,6 +202,11 @@ mod tests {
         let gen_before = s.generation();
         assert!(!s.cancel(), "nothing pending yet");
         assert_eq!(s.generation(), gen_before + 1);
+        // Also in the moment before its task is there.
+        s.try_schedule(Instant::now(), &config()).unwrap();
+        assert!(s.is_pending());
+        assert!(s.cancel());
+        assert!(!s.is_pending() && !s.cancel());
     }
 
     #[test]

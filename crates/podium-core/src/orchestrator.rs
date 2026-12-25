@@ -7625,7 +7625,8 @@ mod tests {
             .get_mut(&id)
             .unwrap()
             .restart
-            .set_pending(pending);
+            .try_schedule(Instant::now(), &SupervisorConfig::default())
+            .unwrap();
 
         assert!(orch.remove_exited_agents(WINDOW).is_empty());
         assert_eq!(orch.list_processes(None).len(), 1);
