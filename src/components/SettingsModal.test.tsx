@@ -485,6 +485,29 @@ describe("SettingsModal — Assistant tab", () => {
     );
   });
 
+  it("changes nothing of Slack and Teams until it is loaded, and says when that fails", async () => {
+    useAssistantStore.setState({ polling: null, pollingError: null });
+    const answer = invoke.getMockImplementation()!;
+    let refused = false;
+    invoke.mockImplementation((cmd, args) => {
+      if (cmd !== "assistant_polling_get" || refused) return answer(cmd, args);
+      refused = true;
+      return Promise.reject({ kind: "io", message: "not now" });
+    });
+    render(<SettingsModal open onClose={() => undefined} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
+
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    expect(screen.getByRole("alert")).toHaveTextContent("not now");
+    expect(screen.queryByLabelText("Check interval")).toBeNull();
+    expect(screen.queryByLabelText("Add Slack channel")).toBeNull();
+
+    fireEvent.click(retry);
+    expect(await screen.findByLabelText("Check interval")).toHaveValue("10");
+    expect(screen.queryByRole("alert")).toBeNull();
+    invoke.mockImplementation(answer);
+  });
+
   it("keeps showing an interval that is none of the choices", async () => {
     pollingInterval = 7;
     render(<SettingsModal open onClose={() => undefined} />);
@@ -905,6 +928,10 @@ describe("SettingsModal — MCP tab", () => {
 
     expect(await screen.findByText("Claude Code")).toBeInTheDocument();
     expect(screen.getByText("Auggie")).toBeInTheDocument();
+    // They cannot message the assistant, so it is not promised.
+    expect(screen.getByRole("dialog")).not.toHaveTextContent(
+      /message the assistant/i,
+    );
     // The hint shows each client's own list command.
     expect(screen.getByText("claude mcp list")).toBeInTheDocument();
     expect(screen.getByText("auggie mcp list")).toBeInTheDocument();

@@ -90,6 +90,12 @@ launch argument 2.1.358 gives neither `!` nor `#`, `&`, `@`, `?`, `-` or `--mode
 at the start a meaning (`live_routine`, below, tries most). On Windows and in WSL
 saving is refused, as the lock does not hold there.
 
+A form that is not saved yet (`RoutineForm`, in `draftStore`) is kept with the
+routine it was made on. A field the user did not touch follows the routine; one
+that both changed keeps the user's, and a notice says what it is now. The tools
+count as one field, and so does the schedule. A proposal is checked by the
+backend instead.
+
 ## When
 
 `RoutineSchedule::next` works in local wall time, from `since`: when the schedule

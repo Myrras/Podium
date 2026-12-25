@@ -311,6 +311,64 @@ describe("the form", () => {
     expect(task).toHaveValue("Look for new questions");
   });
 
+  it("follows a newer change where the user typed nothing, and says where both did", async () => {
+    const user = show([routine()], { id: "r-1" });
+    const change = (over: Partial<Routine>) =>
+      act(() => useRoutineStore.getState().applyRoutines([routine(over)]));
+    await user.type(field("Task"), " today");
+    await user.selectOptions(pick("Model"), "Opus");
+
+    // While the form is open.
+    change({ name: "Questions", model: "haiku" });
+    expect(field("Name")).toHaveValue("Questions");
+    expect(field("Task")).toHaveValue("Look for new questions today");
+    expect(pick("Model")).toHaveDisplayValue("Opus");
+    const notice = () => screen.getByText(/Changed since you began/);
+    expect(notice()).toHaveTextContent(
+      "Changed since you began: Model. Saving replaces that with what you have here.",
+    );
+    expect(notice()).toHaveTextContent("Model now: Haiku");
+
+    // Going on typing keeps the notice, also back on the value of before.
+    await user.selectOptions(pick("Model"), "Sonnet");
+    expect(pick("Model")).toHaveDisplayValue("Sonnet");
+    expect(notice()).toHaveTextContent("Model now: Haiku");
+
+    // And while it is closed; tools are one field.
+    await user.keyboard("{Escape}");
+    const tools = { ...NONE, shell: true };
+    change({ name: "Questions", model: "haiku", tools });
+    await user.click(button("Questions"));
+    expect(notice()).toHaveTextContent("began: Model. Saving");
+
+    await user.click(save());
+    expect(calls("routine_put")[0]).toMatchObject({
+      fields: {
+        name: "Questions",
+        prompt: "Look for new questions today",
+        model: "sonnet",
+        tools,
+      },
+    });
+  });
+
+  it("names all that differs for a draft that does not say what it was made on", () => {
+    useDraftStore.setState({
+      "routine:r-1": {
+        name: "Sample questions",
+        prompt: "Look for old questions",
+        place: routine().place,
+        when: { type: "hand" },
+        tools: NONE,
+        model: "sonnet",
+      },
+    });
+    show([routine()], { id: "r-1" });
+    expect(screen.getByText(/Changed since you began/)).toHaveTextContent(
+      "began: Task, When. Saving",
+    );
+  });
+
   it("asks before it removes one", async () => {
     const user = show([routine()], { id: "r-1" });
     await user.click(button("Remove"));

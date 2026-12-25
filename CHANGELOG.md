@@ -55,6 +55,7 @@ when it merges.
 - Agents no longer see each other's prompts over MCP.
 - Stopping a process right after it crashed no longer says that it is not running.
 - Windows: agents start with a Claude Code that was installed with npm.
+- Settings: a change to the Slack and Teams check can no longer overwrite the stored settings with defaults when those could not be read.
 
 ### Removed
 
