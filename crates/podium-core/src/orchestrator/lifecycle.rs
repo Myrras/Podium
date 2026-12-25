@@ -625,8 +625,10 @@ impl Watch {
                         let on_request = stopped || left || notes.stopped;
                         self.on_exit(orch, &job, &notes, on_request);
                         // An office agent goes after its result, also when a
-                        // message for it was still waiting.
-                        if phase == Some(SubagentPhase::Done) && !notes.unheard.is_empty() {
+                        // message for it was still waiting. After a crash
+                        // `on_exit` decides.
+                        let done = on_request && phase == Some(SubagentPhase::Done);
+                        if done && !notes.unheard.is_empty() {
                             let (orch, id) = (Arc::clone(orch), job.id);
                             tokio::spawn(async move { warn(orch.revive(id).await) });
                         }
@@ -2333,6 +2335,43 @@ mod tests {
             }
             panic!("{self:?} still says {:?}", rig.job(id));
         }
+    }
+
+    /// Also a helper that had handed in its result, with a message waiting.
+    #[tokio::test(flavor = "multi_thread")]
+    #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
+    async fn a_second_crash_is_left_to_the_user() {
+        let rig = Rig::new().await;
+        let case = Case {
+            at: At::ExitedBadly,
+            helper: true,
+            owing: Owing::Result,
+            broken: false,
+        };
+        let (id, _) = case.job(&rig);
+        let job = case.settled(&rig, id).await;
+        let process = job.summary.agent.unwrap().process_id.unwrap();
+        {
+            let mut inner = rig.orch.inner.lock().unwrap();
+            let waits = |job: &mut Job| job.dispatch.unheard.push(job.thread[0].id);
+            rig.orch.jobs.edit(id, waits).unwrap();
+            let (now, phase) = (Utc::now(), SubagentPhase::Done);
+            let book = &mut inner.subagents;
+            book.finish(&process, phase, None, now, Instant::now());
+            inner.processes.get_mut(&process).unwrap().status = ProcessStatus::Exited {
+                code: Some(3),
+                crashed: true,
+                stopped: false,
+                at: now,
+            };
+        }
+        rig.until(id, |job| {
+            job.thread.last().unwrap().text == "The agent crashed again."
+        })
+        .await;
+        let job = case.settled(&rig, id).await;
+        assert_eq!(job.summary.question.unwrap().options, [TRY_AGAIN]);
+        rig.orch.shutdown().await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
