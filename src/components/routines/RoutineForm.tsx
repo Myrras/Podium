@@ -20,8 +20,10 @@ import { OFFICE } from "../../lib/floor/types";
 import {
   DECIDE,
   mayLine,
+  modelName,
   MODELS,
   placeName,
+  scheduleLine,
   toolsOf,
   WEEKDAYS,
 } from "../../lib/routines";
@@ -95,6 +97,54 @@ function scheduleOf(when: When): RoutineSchedule {
   };
 }
 
+const FIELDS = {
+  name: "Name",
+  place: "Place",
+  prompt: "Task",
+  when: "When",
+  model: "Model",
+  tools: "Tools",
+} as const;
+type Field = keyof typeof FIELDS;
+
+/** A draft as it is kept, with what it was made on. */
+interface Kept extends Draft {
+  /** The routine when it was last typed in. */
+  base?: Draft;
+  /** What both had changed by then. */
+  clash?: Field[];
+}
+
+/** A field as it would be saved, to compare. */
+function valueOf(draft: Draft, field: Field): string {
+  if (field === "place")
+    return draft.place.type === "office" ? "" : draft.place.root;
+  if (field === "when") return JSON.stringify(scheduleOf(draft.when));
+  if (field === "tools") {
+    const { mcp, files, shell, subagents } = draft.tools;
+    return JSON.stringify([[...mcp].sort(), files, shell, subagents]);
+  }
+  return draft[field].trim();
+}
+
+/**
+ * The kept form over the routine of now: what the user did not touch follows
+ * the routine. `both` names what the two changed, where the user's stays.
+ */
+function merge({ base, clash = [], ...draft }: Kept, now: Draft) {
+  const shown: Draft = { ...draft };
+  const both: Field[] = [];
+  for (const field of Object.keys(FIELDS) as Field[]) {
+    const mine = valueOf(draft, field);
+    const theirs = valueOf(now, field);
+    if (mine === theirs) continue;
+    const was = base && valueOf(base, field);
+    if (was === mine) Object.assign(shown, { [field]: now[field] });
+    else if (was !== theirs || clash.includes(field)) both.push(field);
+  }
+  return { shown, both };
+}
+
 type Problems = Partial<Record<"name" | "prompt" | "when", string>>;
 
 function problemsOf({ name, prompt, when }: Draft): Problems {
@@ -130,7 +180,12 @@ export function RoutineForm({
     ? `proposal:${proposal.draft.id}`
     : routineDraftKey(routine?.id ?? "new");
   const start = proposal?.fields ?? routine;
-  const [draft, keep] = useDraft<Draft>(key, start ? draftOf(start) : NEW);
+  const [kept, keep] = useDraft<Kept>(key, start ? draftOf(start) : NEW);
+  // A proposal is checked by the backend instead.
+  const stored = proposal || !routine ? undefined : draftOf(routine);
+  const { shown: draft, both } = stored
+    ? merge(kept, stored)
+    : { shown: kept, both: [] };
   const typed = useDraftStore((s) => !!s[key]);
   const projects = useProjectStore((s) => s.projects);
   const [tried, setTried] = useState(false);
@@ -140,7 +195,8 @@ export function RoutineForm({
   const uid = useId();
 
   const { name, prompt, model, tools, when } = draft;
-  const change = (part: Partial<Draft>) => keep({ ...draft, ...part });
+  const change = (part: Partial<Draft>) =>
+    keep({ ...draft, ...part, base: stored, clash: both });
 
   // Only as it is now: a project gets another id every time it opens.
   const place: RoutinePlace =
@@ -157,6 +213,15 @@ export function RoutineForm({
   }
   const from = useInventory(place);
   const known = toolsOf(from.inventory);
+
+  /** A field of the routine as it is now, in words. */
+  function nowIs(field: Field, now: Routine): string {
+    if (field === "place") return placeName(now.place, projects);
+    if (field === "when") return scheduleLine(now.schedule);
+    if (field === "model") return modelName(now.model);
+    if (field === "tools") return mayLine(now.tools, known);
+    return now[field];
+  }
 
   const problems = tried ? problemsOf(draft) : {};
   const errorId = (field: keyof Problems) =>
@@ -193,7 +258,7 @@ export function RoutineForm({
         ? await routineDraftAccept(proposal.job, proposal.draft.id, fields)
         : await put(fields, on, routine?.id);
       // What was typed meanwhile is kept.
-      if (useDraftStore.getState()[key] === draft) keep(undefined);
+      if (useDraftStore.getState()[key] === kept) keep(undefined);
       onBack(`Saved ${fields.name}. ${mayLine(tools, known)}`, saved?.id);
     } catch (e) {
       setError(toIpcError(e).message);
@@ -298,6 +363,21 @@ export function RoutineForm({
           busy={busy}
           error={error}
           label={proposal ? DECIDE[proposal.draft.action] : "Save"}
+          notice={
+            routine &&
+            both.length > 0 && (
+              <div className={styles.may} role="status">
+                Changed since you began:{" "}
+                {both.map((field) => FIELDS[field]).join(", ")}. Saving replaces
+                that with what you have here.
+                {both.map((field) => (
+                  <div key={field}>
+                    {FIELDS[field]} now: {nowIs(field, routine)}
+                  </div>
+                ))}
+              </div>
+            )
+          }
         >
           {routine && <Remove routine={routine} onGone={onBack} />}
         </SaveBar>
@@ -321,6 +401,7 @@ function SaveBar({
   busy,
   error,
   label,
+  notice,
   children,
 }: {
   tools: RoutineTools;
@@ -328,6 +409,7 @@ function SaveBar({
   busy: boolean;
   error: string;
   label: string;
+  notice: React.ReactNode;
   children: React.ReactNode;
 }) {
   return (
@@ -338,6 +420,7 @@ function SaveBar({
         </p>
       )}
       <p className={styles.may}>{mayLine(tools, known)}</p>
+      {notice}
       <div className={styles.actions}>
         {children}
         <button type="submit" className="primary" aria-disabled={busy}>
