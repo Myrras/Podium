@@ -374,6 +374,8 @@ pub fn run() {
             commands::routines::routine_remove,
             commands::routines::routine_run,
             commands::routines::routine_inventory,
+            commands::routines::routine_draft_accept,
+            commands::routines::routine_draft_dismiss,
             commands::worktree::worktree_list,
             commands::worktree::worktree_remove,
             commands::worktree::worktree_open_in_warp,

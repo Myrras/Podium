@@ -559,3 +559,54 @@
 .summary .wide {
   grid-column: 1 / -1;
 }
+
+/* ── Proposal ────────────────────────────────────────────────────────────── */
+
+.draft {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-3);
+  background: var(--surface);
+  border: 1px solid var(--needs-bg);
+  border-radius: var(--radius-lg);
+}
+
+.draftHead {
+  margin: 0;
+  font-size: var(--fs-md);
+  overflow-wrap: anywhere;
+}
+
+.said {
+  margin: 0;
+  padding-left: var(--sp-3);
+  border-left: 2px solid var(--border-strong);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.was {
+  display: block;
+  color: var(--text-muted);
+  text-decoration: line-through;
+  white-space: pre-wrap;
+}
+
+.decide,
+.made {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.made {
+  margin-top: var(--sp-1);
+}
+
+/* A pair in the grid of the summary. */
+.change {
+  display: contents;
+}

@@ -3,6 +3,8 @@
 //! agent keeps what it was started with and sits there.
 #![cfg(unix)] // Such an agent does not start on Windows yet.
 
+#[path = "routines/drafts.rs"]
+mod drafts;
 #[path = "common/exe.rs"]
 mod exe;
 
@@ -73,7 +75,7 @@ case $1 in
   while read -r line; do
     id=${line#*'"request_id":"'}; id=${id%%'"'*}
     case $line in
-      *initialize*) body="{\"claude_code_version\":\"$(cat version)\",\"commands\":[]}" ;;
+      *initialize*) body="{\"claude_code_version\":\"$(cat version)\",\"commands\":$(cat skills)}" ;;
       *) body=$(cat servers) ;;
     esac
     printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":%s}}\n' "$id" "$body"
@@ -120,6 +122,7 @@ impl Rig {
         }
         exe::write_exe(&dir.path().join("claude"), SCRIPT);
         std::fs::write(dir.path().join("version"), "2.1.358").unwrap();
+        std::fs::write(dir.path().join("skills"), "[]").unwrap();
         servers(dir.path(), "connected");
         let cli = Arc::new(FakeCli(AtomicBool::new(true)));
         let now = Arc::new(Mutex::new("2026-06-10T12:00:00Z".parse().unwrap()));
@@ -273,46 +276,21 @@ impl Rig {
 
     /// The agent calls a tool of Podium's, as its CLI would.
     async fn call(&self, process: ProcessId, tool: &str, args: Value) -> Result<String, String> {
+        let server = self.its_server(process);
+        ask(
+            &server,
+            "tools/call",
+            json!({ "name": tool, "arguments": args }),
+        )
+        .await
+    }
+
+    /// Podium's server, as this agent has it in its MCP config.
+    fn its_server(&self, process: ProcessId) -> Value {
         let argv = self.argv(process);
         let config = std::fs::read_to_string(after(&argv, "--mcp-config")).unwrap();
         let config: Value = serde_json::from_str(&config).unwrap();
-        let server = &config["mcpServers"]["podium"];
-        let http = reqwest::Client::new();
-        let mut session = None::<String>;
-        let mut answer = String::new();
-        for body in [
-            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-                "protocolVersion": "2025-06-18", "capabilities": {},
-                "clientInfo": { "name": "podium-test", "version": "0.0.0" },
-            } }),
-            json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
-            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                "params": { "name": tool, "arguments": args } }),
-        ] {
-            let mut post = http
-                .post(server["url"].as_str().unwrap())
-                .header("content-type", "application/json")
-                .header("accept", "application/json, text/event-stream")
-                .body(body.to_string());
-            for (name, value) in server["headers"].as_object().unwrap() {
-                post = post.header(name, value.as_str().unwrap());
-            }
-            if let Some(session) = &session {
-                post = post.header("mcp-session-id", session);
-            }
-            let response = post.send().await.unwrap();
-            if let Some(id) = response.headers().get("mcp-session-id") {
-                session = Some(id.to_str().unwrap().to_string());
-            }
-            answer = response.text().await.unwrap();
-        }
-        let mut data = answer.lines().filter_map(|l| l.strip_prefix("data:"));
-        let answer = data.next_back().unwrap_or(&answer);
-        let answer: Value = serde_json::from_str(answer.trim()).unwrap();
-        match answer["result"]["isError"].as_bool() == Some(true) || !answer["error"].is_null() {
-            true => Err(answer.to_string()),
-            false => Ok(answer["result"].to_string()),
-        }
+        config["mcpServers"]["podium"].clone()
     }
 
     async fn done(&self, process: ProcessId, result: &str) {
@@ -394,6 +372,45 @@ async fn open(
         now: Arc::new(move || *now.lock().unwrap()),
     });
     (orch, server.unwrap(), events)
+}
+
+/// One request to `server`, with what that says about how to reach it.
+async fn ask(server: &Value, method: &str, params: Value) -> Result<String, String> {
+    let http = reqwest::Client::new();
+    let mut session = None::<String>;
+    let mut answer = String::new();
+    for body in [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": { "name": "podium-test", "version": "0.0.0" },
+        } }),
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": method, "params": params }),
+    ] {
+        let mut post = http
+            .post(server["url"].as_str().unwrap())
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .body(body.to_string());
+        for (name, value) in server["headers"].as_object().unwrap() {
+            post = post.header(name, value.as_str().unwrap());
+        }
+        if let Some(session) = &session {
+            post = post.header("mcp-session-id", session);
+        }
+        let response = post.send().await.unwrap();
+        if let Some(id) = response.headers().get("mcp-session-id") {
+            session = Some(id.to_str().unwrap().to_string());
+        }
+        answer = response.text().await.unwrap();
+    }
+    let mut data = answer.lines().filter_map(|l| l.strip_prefix("data:"));
+    let answer = data.next_back().unwrap_or(&answer);
+    let answer: Value = serde_json::from_str(answer.trim()).unwrap();
+    match answer["result"]["isError"].as_bool() == Some(true) || !answer["error"].is_null() {
+        true => Err(answer.to_string()),
+        false => Ok(answer["result"].to_string()),
+    }
 }
 
 /// The servers the CLI has from now on, with `notes` in this state.
@@ -992,6 +1009,80 @@ async fn what_was_missed_while_podium_was_closed_is_one_run() {
     let next = rig.routine(id).next_run.unwrap();
     assert_eq!(next, *rig.now.lock().unwrap() + TimeDelta::minutes(5));
     assert_eq!(rig.launches(), 1);
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_the_assistant_off_only_the_user_starts_a_run() {
+    let mut rig = Rig::new().await;
+    let id = rig.put(rig.fields("Shop"));
+    let off = {
+        let fields = rig.fields("Off");
+        rig.orch.routine_put(None, fields, false).unwrap().id
+    };
+    let power = |rig: &Rig, on| rig.orch.set_assistant_enabled(on).unwrap();
+    // One whose turn came just before does not start any more.
+    std::fs::write(rig.path().join("hold"), "").unwrap();
+    rig.pass(5);
+    rig.is("nobody asks", || rig.asked() == 1).await;
+    let mut events = rig.orch.subscribe_events();
+    power(&rig, false);
+    let told = std::iter::from_fn(|| events.try_recv().ok());
+    let told = told.filter(|e| matches!(e, PodiumEvent::RoutinesChanged { .. }));
+    assert_eq!(told.count(), 1);
+    std::fs::remove_file(rig.path().join("hold")).unwrap();
+    let shown = |id| {
+        let routine = rig.routine(id);
+        (routine.on, routine.paused, routine.next_run)
+    };
+    assert_eq!(shown(id), (true, true, None));
+    assert_eq!(shown(off), (false, false, None));
+
+    // Looks of the clock go by, days of them.
+    for _ in 0..5 {
+        rig.pass(60 * 24);
+        sleep(Duration::from_millis(60)).await;
+    }
+    assert_eq!((rig.launches(), rig.outcomes(id)), (0, vec![]));
+    // By hand it goes, and finishes also when it is switched off meanwhile.
+    power(&rig, true);
+    let job = rig.orch.routine_run(id).await.unwrap();
+    let process = rig.agent(job, None).await;
+    power(&rig, false);
+    rig.done(process, "Done.").await;
+    rig.newest(id, RoutineOutcome::Done).await;
+    let job = rig.orch.routine_run(id).await.unwrap();
+    let process = rig.agent(job, None).await;
+    rig.done(process, "Done.").await;
+    rig.newest(id, RoutineOutcome::Done).await;
+    let runs = rig.outcomes(id).len();
+
+    // Nor after a restart; and on again nothing that was missed comes by.
+    for restart in [false, true] {
+        rig.pass(60 * 24 * 3);
+        if restart {
+            rig.quit().await;
+            rig.pass(60 * 24 * 3);
+            rig.start().await;
+            rig.open_project("webshop").await;
+        }
+        sleep(Duration::from_millis(80)).await;
+        power(&rig, true);
+        let now = *rig.now.lock().unwrap();
+        let next = rig.routine(id).next_run;
+        assert_eq!(next, Some(now + TimeDelta::minutes(5)), "{restart}");
+        sleep(Duration::from_millis(80)).await;
+        assert_eq!(rig.outcomes(id).len(), runs);
+        // Already on: nothing starts anew.
+        rig.pass(1);
+        power(&rig, true);
+        assert_eq!(rig.routine(id).next_run, next);
+        power(&rig, false);
+    }
+    assert_eq!(rig.outcomes(off), []);
+    power(&rig, true);
+    rig.pass(5);
+    rig.started(id).await;
     rig.stop().await;
 }
 

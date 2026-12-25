@@ -187,8 +187,7 @@ export function TerminalPane({
         )}
         {subagent && (
           <span className={styles.subagentKind}>
-            Assistant helper ·{" "}
-            {subagent.kind === "lookup" ? "read-only" : subagent.kind}
+            Assistant helper · {subagent.kind === "full" ? "full" : "read-only"}
           </span>
         )}
         {subagentLive && (

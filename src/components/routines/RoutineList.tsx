@@ -79,7 +79,7 @@ export function RoutineList({
 }
 
 function Row({ routine, focus }: { routine: Routine; focus: boolean }) {
-  const { id, name, on, nextRun, schedule } = routine;
+  const { id, name, on, paused, nextRun, schedule } = routine;
   const show = useRoutineStore((s) => s.show);
   const setOn = useRoutineStore((s) => s.setOn);
   const run = useRoutineStore((s) => s.run);
@@ -106,7 +106,9 @@ function Row({ routine, focus }: { routine: Routine; focus: boolean }) {
     ? null
     : !on
       ? "Off"
-      : nextRun && `Next run ${nextLine(nextRun)}`;
+      : paused
+        ? "Paused: the assistant is off"
+        : nextRun && `Next run ${nextLine(nextRun)}`;
   // Refused by the backend too; the button keeps the focus.
   const blocked =
     last?.outcome === "running"

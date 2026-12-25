@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -24,6 +24,8 @@ import { viewedAgentId } from "../../state/agentActivityStore";
 import { useAssistantStore } from "../../state/assistantStore";
 import { useJobStore } from "../../state/jobStore";
 import { useProcessStore } from "../../state/processStore";
+import { useRoutineStore } from "../../state/routineStore";
+import { proposal, routine } from "../routines/testRoutines";
 import { JobThread } from "./JobThread";
 import {
   asking,
@@ -72,6 +74,53 @@ describe("JobThread", () => {
       return Promise.resolve(null);
     });
     vi.mocked(invoke).mockClear();
+  });
+
+  it("shows a proposed routine in full, and what is typed is a message", async () => {
+    seed({ state: "needsYou", routineDraft: proposal() });
+    await open();
+    const card = within(
+      screen.getByRole("region", {
+        name: "Create the routine “Sample questions”?",
+      }),
+    );
+    expect(card.getByText("Look for new questions")).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.type(input(), "yes{Enter}");
+    expect(calls("job_send")).toHaveLength(1);
+    expect(calls("routine_draft_accept")).toEqual([]);
+    await user.click(card.getByRole("button", { name: "Create" }));
+    expect(calls("routine_draft_accept")).toHaveLength(1);
+  });
+
+  it("links the line about a routine to it, and runs one by hand", async () => {
+    seed({ state: "done" });
+    const made = { id: "r-1", name: "Sample questions" };
+    thread = [
+      { ...entry("1", "podium", "Created the routine."), routine: made },
+    ];
+    const byHand = routine({ schedule: { type: "hand" } });
+    useRoutineStore.setState({ routines: [byHand] });
+    await open();
+    const user = userEvent.setup();
+    const run = screen.getByRole("button", {
+      name: "Run Sample questions now",
+    });
+    await user.click(run);
+    expect(calls("routine_run")).toEqual([["routine_run", { id: "r-1" }]]);
+    refuse = true;
+    await user.click(run);
+    expect(await screen.findByRole("alert")).toHaveTextContent("no");
+    await user.click(
+      screen.getByRole("button", { name: "Routine Sample questions" }),
+    );
+    expect(useRoutineStore.getState()).toMatchObject({
+      open: true,
+      at: { id: "r-1" },
+    });
+    // One with a schedule goes by itself.
+    act(() => useRoutineStore.setState({ routines: [routine()] }));
+    expect(screen.queryByRole("button", { name: /^Run/ })).toBeNull();
   });
 
   it("names each sender and opens links outside the webview", async () => {

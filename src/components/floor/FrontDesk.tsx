@@ -12,7 +12,14 @@ import type { ProcessId } from "../../ipc/types";
 import { formatRelativeTime } from "../../lib/dateFormat";
 import { roomOf, useRooms } from "../../lib/floor/rooms";
 import { personSheet } from "../../lib/floor/sprites";
-import { askerOf, groupJobs, SEND_MARK, toSend, unsent } from "../../lib/jobs";
+import {
+  askerOf,
+  asksYou,
+  groupJobs,
+  SEND_MARK,
+  toSend,
+  unsent,
+} from "../../lib/jobs";
 import { useKeepFocus } from "../../lib/useKeepFocus";
 import { useAssistantStore } from "../../state/assistantStore";
 import { useFloorStore } from "../../state/floorStore";
@@ -147,7 +154,7 @@ export function JobBrief({
   inList?: boolean;
 }) {
   const openJob = useFloorStore((s) => s.openJob);
-  const asks = job.question?.to === "you";
+  const asks = !!asksYou(job);
   const message = toSend(job) && unsent(job);
   const text = message ? `Waits to be sent: ${message.text}` : job.statusLine;
   const asker = askerOf(job);
@@ -175,12 +182,13 @@ export function JobBrief({
           <JobQuestion
             job={job}
             onOpenTerminal={() => openJob(job.id, "terminal")}
+            onOpenThread={() => openJob(job.id)}
           />
         </div>
       ) : (
         text && <p className={styles.text}>{text}</p>
       )}
-      {(!asks || inList) && (
+      {(!asks || (inList && !job.routineDraft)) && (
         <div className={styles.acts}>
           <button
             type="button"
@@ -201,7 +209,7 @@ function JobFigure({ job }: { job: JobSummary }) {
   const openJob = useFloorStore((s) => s.openJob);
   const pid = job.agent?.processId;
   const ring = useRing(pid);
-  const asks = job.question?.to === "you";
+  const asks = !!asksYou(job);
   const message = toSend(job);
   const sender = askerOf(job);
   const kind = asks ? "question" : message ? "message" : "result";

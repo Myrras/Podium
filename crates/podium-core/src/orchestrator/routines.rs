@@ -8,6 +8,10 @@
 //!
 //! Lock order: the routines, then `inner`, then the jobs.
 
+mod drafts;
+
+pub(crate) use drafts::Proposal;
+
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -22,7 +26,7 @@ use crate::agent::CLAUDE_CODE;
 use crate::error::{CoreError, CoreResult};
 use crate::events::PodiumEvent;
 use crate::ids::{JobId, ProcessId, RoutineId};
-use crate::inventory::{server_part, Inventories, Inventory, ServerStatus};
+use crate::inventory::{server_part, Inventories, Inventory, InventoryServer, ServerStatus};
 use crate::jobs::{
     one_line, Asked, DispatchNotes, JobProject, JobState, JobSummary, ThreadFrom, STOPPED,
 };
@@ -112,7 +116,11 @@ fn refused(why: impl Into<String>) -> CoreError {
 
 fn find(kept: &mut [Kept], id: RoutineId) -> CoreResult<&mut Kept> {
     let found = kept.iter_mut().find(|routine| routine.id == id);
-    found.ok_or_else(|| refused("this routine is gone"))
+    found.ok_or_else(gone)
+}
+
+fn gone() -> CoreError {
+    refused("this routine is gone")
 }
 
 /// What the routine says about the run that this job is, and why.
@@ -242,31 +250,67 @@ impl Orchestrator {
         fields: RoutineFields,
         on: bool,
     ) -> CoreResult<Routine> {
-        let mut fields = fields.checked()?;
+        let fields = self.check_fields(fields)?;
+        let id = self.change_routines(|kept| match id {
+            Some(id) => self.change_in(kept, id, fields, on),
+            None => self.add_to(kept, RoutineId::new(), fields, on),
+        })?;
+        self.routine(id)
+    }
+
+    fn routine(&self, id: RoutineId) -> CoreResult<Routine> {
+        let mut listed = self.routines_list().into_iter();
+        listed.find(|routine| routine.id == id).ok_or_else(gone)
+    }
+
+    /// The fields as they are stored, whoever filled them in; the place is
+    /// looked up when that happens.
+    fn check_fields(&self, fields: RoutineFields) -> CoreResult<RoutineFields> {
+        let fields = fields.checked()?;
         let wsl = self.routine_backend(&fields.place);
         fields.tools.grant().check_place(CLAUDE_CODE.id, wsl)?;
+        Ok(fields)
+    }
+
+    fn change_in(
+        &self,
+        kept: &mut [Kept],
+        id: RoutineId,
+        mut fields: RoutineFields,
+        on: bool,
+    ) -> CoreResult<RoutineId> {
+        let routine = find(kept, id)?;
+        fields.place = self.place_to_keep(&fields.place, Some(&routine.fields.place))?;
+        routine.change(fields, on, self.routines.now());
+        Ok(id)
+    }
+
+    fn add_to(
+        &self,
+        kept: &mut Vec<Kept>,
+        id: RoutineId,
+        mut fields: RoutineFields,
+        on: bool,
+    ) -> CoreResult<RoutineId> {
+        fields.place = self.place_to_keep(&fields.place, None)?;
+        if kept.len() >= MAX_ROUTINES {
+            return Err(refused(format!(
+                "there are already {MAX_ROUTINES} routines"
+            )));
+        }
+        kept.push(Kept::new(id, fields, on, self.routines.now()));
+        Ok(id)
+    }
+
+    /// Have every schedule count from now, as if it was just switched on.
+    pub(super) fn restart_schedules(&self) -> CoreResult<()> {
         let now = self.routines.now();
-        let id = self.change_routines(|kept| {
-            let before = id.map(|id| find(kept, id)).transpose()?;
-            let before_place = before.as_ref().map(|routine| &routine.fields.place);
-            fields.place = self.place_to_keep(&fields.place, before_place)?;
-            if let Some(routine) = before {
-                routine.change(fields, on, now);
-                return Ok(routine.id);
+        self.change_routines(|kept| {
+            for routine in kept {
+                routine.since = now;
             }
-            if kept.len() >= MAX_ROUTINES {
-                return Err(refused(format!(
-                    "there are already {MAX_ROUTINES} routines"
-                )));
-            }
-            let id = RoutineId::new();
-            kept.push(Kept::new(id, fields, on, now));
-            Ok(id)
-        })?;
-        let mut listed = self.routines_list().into_iter();
-        listed
-            .find(|routine| routine.id == id)
-            .ok_or_else(|| refused("this routine is gone"))
+            Ok(())
+        })
     }
 
     /// Take a routine away. A run that goes on finishes.
@@ -425,7 +469,7 @@ impl Orchestrator {
     /// CLI with all its servers, twice. None yet when `may_start` is not set: it
     /// stays due.
     fn start_due_routine(self: &Arc<Self>, now: DateTime<Utc>, may_start: bool) -> bool {
-        if self.inner.lock().expect(LOCK_POISONED).shutting_down {
+        if self.inner.lock().expect(LOCK_POISONED).shutting_down || !self.assistant_enabled() {
             return false;
         }
         let mut due: Vec<(DateTime<Utc>, RoutineId)> = Vec::new();
@@ -544,6 +588,10 @@ impl Orchestrator {
         let routine = find(&mut kept, id)?;
         if !by_hand && !routine.on {
             return Err(refused("this routine was switched off"));
+        }
+        // Since its turn came: getting ready takes seconds.
+        if !by_hand && !self.assistant_enabled() {
+            return Err(refused("the assistant was switched off"));
         }
         if routine.fields != *fields {
             return Ok(None);
@@ -734,7 +782,7 @@ impl Orchestrator {
         self.publish_kept(store);
     }
 
-    fn publish_routines(&self) {
+    pub(super) fn publish_routines(&self) {
         self.publish_kept(&self.routines.store.lock().expect(LOCK_POISONED));
     }
 
@@ -752,6 +800,7 @@ impl Orchestrator {
             .map(|open| (open.project.root.clone(), open.project))
             .collect();
         let now = self.routines.now();
+        let paused = !self.assistant_enabled();
         let mut listed: Vec<Routine> = kept
             .iter()
             .map(|routine| {
@@ -765,7 +814,8 @@ impl Orchestrator {
                     id: routine.id,
                     fields,
                     on: routine.on,
-                    next_run: routine.next_run(now, &Local),
+                    paused: routine.on && paused,
+                    next_run: routine.next_run(now, &Local).filter(|_| !paused),
                     runs: routine.runs.clone(),
                 }
             })
@@ -791,10 +841,26 @@ fn sentence(why: &str) -> String {
     first.unwrap_or_default() + chars.as_str()
 }
 
+/// How the names of the tools of this server begin.
+fn prefix(server: &str) -> String {
+    format!("mcp__{}__", server_part(server))
+}
+
+/// Why this server has no tools now; `None` when it is connected.
+fn not_there(server: &InventoryServer) -> Option<String> {
+    let name = &server.name;
+    match server.status {
+        ServerStatus::Connected => None,
+        ServerStatus::Pending => Some(format!("{name} did not connect in time.")),
+        ServerStatus::Failed => Some(format!("{name} could not be reached.")),
+        ServerStatus::NeedsAuth => Some(format!("{name} wants you to sign in again.")),
+        ServerStatus::Disabled => Some(format!("{name} is switched off in Claude Code.")),
+    }
+}
+
 /// `grant` with everything in `there` that was not chosen denied by name, or
 /// what is missing of what was.
 fn with_denied(mut grant: ToolGrant, there: &Inventory) -> Result<ToolGrant, String> {
-    let prefix = |server: &str| format!("mcp__{}__", server_part(server));
     for tool in &grant.mcp {
         if there
             .servers
@@ -812,16 +878,9 @@ fn with_denied(mut grant: ToolGrant, there: &Inventory) -> Result<ToolGrant, Str
             return Err(format!("The MCP server of {tool} is not there."));
         };
         let name = &server.name;
-        return Err(match server.status {
-            ServerStatus::Connected => {
-                let label = tool.strip_prefix(&prefix(name)).unwrap_or(tool);
-                format!("{name} has no tool {label} any more.")
-            }
-            ServerStatus::Pending => format!("{name} did not connect in time."),
-            ServerStatus::Failed => format!("{name} could not be reached."),
-            ServerStatus::NeedsAuth => format!("{name} wants you to sign in again."),
-            ServerStatus::Disabled => format!("{name} is switched off in Claude Code."),
-        });
+        let label = tool.strip_prefix(&prefix(name)).unwrap_or(tool);
+        let gone = || format!("{name} has no tool {label} any more.");
+        return Err(not_there(server).unwrap_or_else(gone));
     }
     // What cannot be the name of one is left to the rest of the lock.
     let fits = |denied: ToolGrant| denied.check().is_ok();

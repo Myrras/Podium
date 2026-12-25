@@ -17,6 +17,7 @@ import { useAssistantStore } from "../../state/assistantStore";
 import { useFloorStore } from "../../state/floorStore";
 import { useJobStore } from "../../state/jobStore";
 import { asking, colleague, job, outgoing } from "../jobs/testJobs";
+import { proposal } from "../routines/testRoutines";
 import { FrontDesk } from "./FrontDesk";
 
 const initialAssistant = useAssistantStore.getState();
@@ -195,6 +196,20 @@ describe("FrontDesk jobs", () => {
     expect(card.queryByRole("button", { name: /^Open/ })).toBeNull();
     await userEvent.click(card.getByRole("button", { name: /Fix the code/ }));
     expect(answer).toHaveBeenCalledWith("job-1", "q-1", "Fix the code");
+  });
+
+  it("counts a proposed routine as a question, decided in the thread", async () => {
+    seed();
+    seedJobs([job({ state: "needsYou", routineDraft: proposal() })]);
+    render(<FrontDesk />);
+    const card = within(
+      screen.getByRole("button", { name: /asks you/ }).parentElement!,
+    );
+    expect(card.getByText(/^Create the routine/)).toBeInTheDocument();
+    await userEvent.click(
+      card.getByRole("button", { name: "Read and decide" }),
+    );
+    expect(useFloorStore.getState().jobId).toBe("job-1");
   });
 
   it("shows a result's status line with Open, and opens from either", async () => {

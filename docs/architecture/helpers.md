@@ -28,7 +28,7 @@ On a colleague's job a helper only reads, with stricter args and settings than
 a lookup's and a folder of its own: see [Who asks](jobs.md#who-asks). On any
 other job a `full` one also gets the rules on pushes, merges and tags.
 
-Both kinds load **only the user's own settings** (`--setting-sources user`):
+All kinds load **only the user's own settings** (`--setting-sources user`):
 no project or local settings files (hooks, permissions), no project/local
 `CLAUDE.md` or `.claude/rules` (the CLI's walk up the parent dirs included) and
 no settings-based approval of a project `.mcp.json`.
@@ -36,7 +36,11 @@ no settings-based approval of a project `.mcp.json`.
 | Kind | Permissions | Podium tools | Disallowed |
 | ---- | ----------- | ------------ | ---------- |
 | `lookup` | `--permission-mode bypassPermissions` (it runs in the background, a prompt for a read would only block it) | The **lookup route** (see [Built-in MCP server](mcp-server.md#routes)) | `--disallowedTools` Bash, Edit, MultiEdit, Write, NotebookEdit, SendMessage, Agent, Task, AskUserQuestion, plus `mcp__podium__<tool>` for every tool not on the lookup route |
+| `routine` | As `lookup` | As `lookup` | As `lookup` |
 | `full` | The normal permission prompts | The agents' route | `--disallowedTools SendMessage,Agent,Task,AskUserQuestion` |
+
+A `routine` helper [proposes a routine](routines.md#asking-for-one): a lookup on a
+better model, with an identity prompt of its own.
 
 For `lookup`, the `mcp__podium__<tool>` list is generated from the router
 (`PodiumTools::all_tool_names` minus `unprompted_podium_tools()`). It is a second
@@ -50,8 +54,8 @@ For `full`, the CLI's own question dialog would sit in a terminal nobody
 watches, so questions go on the job with `job_ask`. A permission prompt shows on
 the job too ([Lifecycle](jobs.md#lifecycle)).
 
-Both kinds' `--settings` allow the read-only Podium tools and the job tools
-unprompted. The identity prompt says that there is no project, to hand in the
+All kinds' `--settings` allow the read-only Podium tools, the job tools and the
+routine tools unprompted. The identity prompt says that there is no project, to hand in the
 result with `job_done`, and to ask with `job_ask` only for a decision that changes
 the outcome.
 
@@ -66,7 +70,7 @@ the outcome.
 
 `launch_args(kind, args, user_default_args)`. Without a `--model` in the
 line so far the user's default-args `--model` is carried over, else the kind's
-`SubagentKind::default_model`: `haiku` for a lookup, `sonnet` for a full one —
+`SubagentKind::default_model`: `haiku` for a lookup, `sonnet` for the others —
 never the user's settings-file model.
 
 It starts with as little as the CLI allows: `--strict-mcp-config` (only Podium's

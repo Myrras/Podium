@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { HTMLAttributes, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,6 +9,7 @@ import { useFloorStore } from "../../state/floorStore";
 import { useJobStore } from "../../state/jobStore";
 import { useLayoutStore } from "../../state/layoutStore";
 import { asking, atPrompt, job as jobOf } from "../jobs/testJobs";
+import { proposal } from "../routines/testRoutines";
 import { Room } from "./Room";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -231,6 +232,15 @@ describe("Room questions", () => {
     await user.click(mark(1));
     rerender(<Room room={roomWith([...jobs, ask(3, 3)])} />);
     expect(bubbles()).toEqual(["Question: Job 3"]);
+  });
+
+  it("leads from the bubble of a proposed routine to its thread", () => {
+    const over = { question: undefined, routineDraft: proposal() };
+    render(<Room room={roomWith([asking(over)])} />);
+    const bubble = within(screen.getByRole("group"));
+    expect(bubble.getByText(/^Create the routine/)).toBeInTheDocument();
+    fireEvent.click(bubble.getByRole("button", { name: "Read and decide" }));
+    expect(useFloorStore.getState().jobId).toBe("job-1");
   });
 
   it("leads from the bubble to the terminal", async () => {

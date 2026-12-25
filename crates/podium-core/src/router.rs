@@ -70,8 +70,15 @@ another one could have such a thing too. When it only names what any project has
 best. Never pick a project just because it is the only one, and never the nearest one for a \
 product that is not listed. `candidates`: only when unsure, at most 4 names \
 from `projects` that could be meant, most likely first. `kind`: \"lookup\" when it only asks for \
-information, else \"full\". `title`: what has to be done, at most 60 characters, in the language of \
-the request. `rules`: the numbers of the `memory` lines that apply to this request.";
+information, \"routine\" when it asks to set up, change, pause, switch on, stop or remove \
+something that an agent of this program itself does by itself, on a schedule or whenever the user \
+starts it: a loop, a routine, a cron, \"every morning ...\", \"keep an eye on ...\", or an agent to \
+make, build or have, such as a standard or standing agent with the tools it may use, whatever \
+project that is about, else \"full\". What the software \
+of a project has to do by itself, now or once it is built, is \"full\" as any work on code: a mail \
+that goes out every night, a cron job, a queue, a loop in its code. A question about the \
+routines there are, which run or what they did, is \"lookup\" and project \"office\". `title`: \
+what has to be done, at most 60 characters, in the language of the request. `rules`: the numbers of the `memory` lines that apply to this request.";
 
 /// How the router runs. The dispatcher fills it from the assistant's setup.
 pub(crate) struct RouterConfig {
@@ -294,6 +301,7 @@ fn parse(answer: &str, request: &Request) -> Routed {
         choice,
         kind: match answer["kind"].as_str() {
             Some("lookup") => SubagentKind::Lookup,
+            Some("routine") => SubagentKind::Routine,
             _ => SubagentKind::Full,
         },
         title: answer["title"]
@@ -355,6 +363,10 @@ mod tests {
         );
         let office = parse(r#"{"project":"office","kind":"full"}"#, &request);
         assert_eq!(office.choice, Choice::Office);
+        assert_eq!(
+            parse(r#"{"project":"unsure","kind":"routine"}"#, &request).kind,
+            SubagentKind::Routine
+        );
         // At most four, no doubles, only known ones, in their order.
         assert_eq!(
             parse(
@@ -607,5 +619,118 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"Webshop?"}
         );
         assert_eq!(wrong, 0);
         assert!(needless <= 1, "{needless} needless unsure");
+    }
+
+    /// `cargo test -p podium-core --lib live_routines_routed -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore = "asks the real model, with the user's own login"]
+    async fn live_routines_routed() {
+        const TIMES: usize = 3;
+        use SubagentKind::{Full, Lookup, Routine};
+        // Where one that is no routine may go; empty for one that is.
+        let cases: [(&str, SubagentKind, &str); 18] = [
+            (
+                "Maak een loop voor shop-vragen die Selene mag lezen",
+                Routine,
+                "",
+            ),
+            (
+                "Make a loop for shop-questions that looks up Slack, only reads in Selene and \
+                 sends messages on Slack",
+                Routine,
+                "",
+            ),
+            (
+                "Bouw een standaard agent die Slack doorzoekt en alleen leest in Selene",
+                Routine,
+                "",
+            ),
+            (
+                "Every morning at 8, give me an overview of new invoices",
+                Routine,
+                "",
+            ),
+            (
+                "Laat de loop voor shop-vragen voortaan elk half uur draaien in plaats van elk \
+                 kwartier",
+                Routine,
+                "",
+            ),
+            ("Pause the invoice routine until I am back", Routine, ""),
+            ("Stop de shop-vragen loop", Routine, ""),
+            ("Remove the daily overview routine", Routine, ""),
+            ("Fix the cron job in the Invoice API", Full, "Invoice API"),
+            ("Which loops are running?", Lookup, "office"),
+            (
+                "De knop 'Afrekenen' in de webshop doet niets op een iPhone, kijk je even?",
+                Full,
+                "Webshop",
+            ),
+            (
+                "Schrijf een berichtje aan Sam dat ik morgen een half uur later ben",
+                Full,
+                "office",
+            ),
+            // Not from the design.
+            (
+                "Hou het supportkanaal in de gaten en geef me een seintje als er iets over de \
+                 Planning app langskomt",
+                Routine,
+                "",
+            ),
+            (
+                "I want an agent I can start myself that checks the open pull requests of the \
+                 webshop",
+                Routine,
+                "",
+            ),
+            (
+                "Zet de loop van de webshop weer aan, en geef hem ook leesrechten op Slack",
+                Routine,
+                "",
+            ),
+            (
+                "Wat heeft de shop-vragen loop vandaag gedaan?",
+                Lookup,
+                "office",
+            ),
+            (
+                "In de Planning app moet elke nacht een mail uitgaan naar wie de volgende dag \
+                 werkt, kun je dat bouwen?",
+                Full,
+                "Planning app",
+            ),
+            (
+                "There is an endless loop in the webshop cart when the last item is removed",
+                Full,
+                "Webshop",
+            ),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let config = RouterConfig::new("claude".to_string(), Some(dir.path().to_path_buf()));
+        let mut right = 0;
+        for (text, kind, place) in cases {
+            let request = request(text, &[]);
+            let mut good = 0;
+            for _ in 0..TIMES {
+                let routed = route(&config, &request).await.expect("an answer");
+                let got = match &routed.choice {
+                    Choice::Project(at) => request.projects[*at].name.as_str(),
+                    Choice::Office => "office",
+                    Choice::Unsure(_) => "unsure",
+                };
+                // A routine goes to its helper wherever it is about.
+                let its = routed.kind == kind && (kind == Routine || got == place);
+                if !its {
+                    println!("  not {kind:?} {place:?} but {:?} {got:?}", routed.kind);
+                }
+                good += usize::from(its);
+            }
+            println!("{good}/{TIMES} {text}");
+            right += good;
+        }
+        let all = cases.len() * TIMES;
+        println!("{right} of {all}");
+        assert!(right * 10 >= all * 9);
     }
 }

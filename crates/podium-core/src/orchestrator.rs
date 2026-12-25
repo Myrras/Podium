@@ -60,6 +60,7 @@ pub(crate) use overlap::COLLEAGUES_JOB;
 pub use delivery::Delivery;
 pub use lifecycle::JobWatchConfig;
 pub use office::OnJob;
+pub(crate) use routines::Proposal;
 pub use routines::RoutineConfig;
 
 /// Capacity (in chunks) of each process's raw-output broadcast channel.
@@ -569,13 +570,15 @@ impl Orchestrator {
     }
 
     /// Turn the assistant on or off; returns what was stored. Agents that
-    /// already work go on.
+    /// already work go on. While it is off no routine runs by its schedule.
     pub fn set_assistant_enabled(&self, enabled: bool) -> CoreResult<bool> {
-        Ok(self
-            .agent_settings
-            .set_assistant_enabled(enabled)?
-            .assistant
-            .enabled)
+        if enabled && !self.assistant_enabled() {
+            // First: once it is on, the clock may look at any moment.
+            self.restart_schedules()?;
+        }
+        let settings = self.agent_settings.set_assistant_enabled(enabled)?;
+        self.publish_routines();
+        Ok(settings.assistant.enabled)
     }
 
     /// Whether Podium sends desktop notifications (Settings → Assistant).
@@ -2621,6 +2624,7 @@ impl Orchestrator {
                 suggest_worktree: global.suggest_worktree && suggest_worktree && !worktree,
                 subagent,
                 on_job: job.is_some(),
+                may_draft: job_now.as_ref().is_some_and(|job| job.may_draft()),
                 only_reads,
                 grant,
                 job_files,

@@ -155,7 +155,7 @@ desktop app); its `installCommand` is the config Podium adds.
 | `assistant_autonomy_set` | `{ mode }`                                 | `AutonomyMode`    |
 | `notices_take`          | –                                           | `string[]` (a file of Podium's own that was unreadable at this start; empty the next time) |
 | `assistant_enabled_get` | –                                           | `boolean`         |
-| `assistant_enabled_set` | `{ enabled }` (off: nothing comes in by itself; agents at work go on) | `boolean` |
+| `assistant_enabled_set` | `{ enabled }` (off: nothing comes in by itself and no [routine](routines.md#when) runs by its schedule; agents at work go on. Sends `routines:changed`) | `boolean` |
 | `assistant_notifications_get` | –                                       | `boolean`         |
 | `assistant_notifications_set` | `{ enabled }`                           | `boolean`         |
 | `assistant_polling_get` | –                                           | `AssistantPolling` |
@@ -183,7 +183,9 @@ See [Jobs](jobs.md).
 | `job_seen`              | `{ id }` (`ready` becomes `done`)           | –                 |
 | `job_reopen`            | `{ id }` (only `ready` or `done`)           | –                 |
 
-`JobSummary.routine` is `{ id, name }` on a run of a routine.
+`JobSummary.routine` is `{ id, name }` on a run of a routine; on a `ThreadEntry`
+it is the routine that a line of Podium's is about. `JobSummary.routineDraft` is
+what the agent proposes (below); the job is `needsYou` while it is there.
 
 ## Routines
 
@@ -191,11 +193,18 @@ See [Routines](routines.md).
 
 | Command                 | Args                                        | Returns           |
 | ----------------------- | ------------------------------------------- | ----------------- |
-| `routines_list`         | –                                           | `Routine[]`       |
+| `routines_list`         | –                                           | `Routine[]`: `paused` is `true`, and `nextRun` left out, for one that is on while the assistant is off |
 | `routine_put`           | `{ id?, fields: RoutineFields, on }` (without an id a new one) | `Routine` |
 | `routine_remove`        | `{ id }` (a run that goes on finishes)      | –                 |
 | `routine_run`           | `{ id }` (also one that is off; refused while a run goes on or waits for the user) | `JobId` |
 | `routine_inventory`     | `{ place, fresh }` (an open project or the office) | `Inventory` |
+| `routine_draft_accept`  | `{ jobId, draftId, fields? }` (refused unless that is the job's open draft, or when the routine changed since; `fields` when the user changed them first) | `Routine`, or `null` once removed |
+| `routine_draft_dismiss` | `{ jobId, draftId }` (closes the job)       | –                 |
+
+`RoutineDraft` is `{ id, action: create|change|remove|on|off, routine?: { id,
+name }, fields?, before?, tools?: InventoryTool[], why? }`: `fields` for `create`
+and `change`, `routine` and `before` for all but `create`, `tools` the marks of
+its MCP tools as the place had them (not for `remove` and `off`).
 
 ## Window
 

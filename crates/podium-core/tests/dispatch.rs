@@ -393,6 +393,39 @@ async fn work_for_no_project_goes_to_a_sub_agent_and_may_wait_its_turn() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "the fake CLIs are POSIX shell")]
+async fn a_request_for_a_routine_goes_to_its_own_helper_wherever_it_will_run() {
+    let s = setup(4).await;
+    // It makes nothing, so nobody is asked.
+    s.orch
+        .set_assistant_autonomy(AutonomyMode::ProposeAll)
+        .unwrap();
+    for project in ["webshop", "office", "unsure"] {
+        s.router_answers(&format!(
+            r#"{{"project":"{project}","kind":"routine","title":"Make a loop"}}"#
+        ));
+        let job = s.create("Make a loop for the shop questions", None).await;
+        let job = s.started(job).await;
+        assert_eq!(job.summary.project, None);
+        let launch = s.launches().pop().unwrap();
+        assert_eq!(launch.1, Some(SubagentKind::Routine), "{project}");
+    }
+    // A colleague cannot have one made: what they ask is work as any other.
+    s.router_answers(r#"{"project":"webshop","kind":"routine"}"#);
+    let theirs = s.create_from("Make a loop", None, colleague(true), vec![]);
+    let theirs = theirs.await;
+    // For the colleague, and for the project.
+    for _ in 0..2 {
+        s.question(theirs).await;
+        s.answer(theirs, "Start").await;
+    }
+    let job = s.started(theirs).await;
+    assert_eq!(project(&job), "webshop");
+    assert_eq!(s.launches().pop().unwrap().1, None);
+    s.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "the fake CLIs are POSIX shell")]
 async fn an_unsure_router_asks_and_the_answer_decides() {
     let s = setup(4).await;
     s.router_answers(r#"{"project":"unsure","candidates":["planning"],"kind":"lookup"}"#);

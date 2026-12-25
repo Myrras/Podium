@@ -194,6 +194,19 @@ describe("jobStore", () => {
       ]);
     });
 
+    it("tells what an agent proposes", () => {
+      const routineDraft = {
+        id: "d",
+        action: "off" as const,
+        routine: { id: "r", name: "Shop" },
+      };
+      const proposes = { state: "needsYou" as const, routineDraft };
+      store().applyJobs([job("a", proposes), job("b")]);
+      expect(pings()).toEqual([
+        ["Needs you", "Job a: Switch off the routine “Shop”?"],
+      ]);
+    });
+
     it("tells once that a question for a colleague waits to be sent", () => {
       const out = {
         id: "o",

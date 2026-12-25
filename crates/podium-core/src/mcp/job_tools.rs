@@ -250,7 +250,7 @@ impl PodiumTools {
 
 impl PodiumTools {
     /// The job of the agent making this call.
-    fn own_job(&self, context: &RequestContext<RoleServer>) -> Result<JobId, McpError> {
+    pub(super) fn own_job(&self, context: &RequestContext<RoleServer>) -> Result<JobId, McpError> {
         self.calling_process(context)
             .and_then(|process| self.orchestrator.job_by_process(process))
             .ok_or_else(|| McpError::invalid_params(NO_JOB, None))

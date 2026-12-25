@@ -25,6 +25,7 @@ import {
 } from "../ipc/jobs";
 import type { Attachment, ProjectId } from "../ipc/types";
 import { unsent } from "../lib/jobs";
+import { draftAsks } from "../lib/routines";
 import { notifyAssistant } from "../lib/notify";
 import { useAssistantStore } from "./assistantStore";
 import { keepDraft, useDraftStore } from "./draftStore";
@@ -160,7 +161,12 @@ function notifyJobs(
     if (job.state === "needsYou")
       notifyAssistant(
         "Needs you",
-        [job.title, job.question?.text].filter(Boolean).join(": "),
+        [
+          job.title,
+          job.routineDraft ? draftAsks(job.routineDraft) : job.question?.text,
+        ]
+          .filter(Boolean)
+          .join(": "),
       );
     else if (job.state === "ready") notifyAssistant("Result ready", job.title);
   }

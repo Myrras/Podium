@@ -14,6 +14,7 @@ pub mod bridge;
 pub mod cli;
 pub mod install;
 mod job_tools;
+mod routine_tools;
 pub mod tools;
 
 use std::net::Ipv4Addr;
@@ -36,6 +37,7 @@ use crate::error::CoreResult;
 use crate::gate;
 use crate::orchestrator::Orchestrator;
 pub(crate) use job_tools::JOB_TOOLS;
+pub(crate) use routine_tools::ROUTINE_TOOLS;
 use tools::PodiumTools;
 
 /// Endpoint a *lookup* sub-agent connects to: same bearer token, but it only

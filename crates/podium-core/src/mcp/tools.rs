@@ -1,10 +1,12 @@
-//! The 35 MCP tools Podium exposes — all thin calls into [`Orchestrator`],
+//! The 37 MCP tools Podium exposes — all thin calls into [`Orchestrator`],
 //! returning JSON (or plain text for output tails). The job tools are in
-//! [`super::job_tools`]. Agents get all of them, or 33 on a job without a
-//! project or on a colleague's once the user allowed changes; before that only
-//! the three job tools. A caller without an agent's key, such as an app outside
-//! Podium, has no job tools. A lookup's route ([`crate::mcp::LOOKUP_PATH`])
-//! gives it the 8 read-only ones and the three job tools (11).
+//! [`super::job_tools`], those for routines in [`super::routine_tools`]. An
+//! agent on the user's own job in a project gets all of them, one without a
+//! project 35. On a colleague's it has only the three job tools, and once the
+//! user allowed changes all but the ones for other jobs and for routines (33).
+//! A caller without an agent's key, such as an app outside Podium, has neither
+//! job nor routine tools. A lookup's route ([`crate::mcp::LOOKUP_PATH`]) gives
+//! it the 8 read-only ones, the three job tools and the two for routines (13).
 
 use std::str::FromStr;
 use std::sync::Arc;
@@ -22,6 +24,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::job_tools::{ANSWER_WAIT, JOB_TOOLS, PROJECT_JOB_TOOLS};
+use super::routine_tools::ROUTINE_TOOLS;
 use crate::error::CoreError;
 use crate::ids::{ProcessId, ProjectId, ScratchpadId, TodoId};
 use crate::jobs::defuse;
@@ -387,6 +390,11 @@ impl PodiumTools {
         agent.is_some_and(|id| self.orchestrator.only_reads(id))
     }
 
+    /// Whether `agent` may propose a routine.
+    fn may_draft(&self, agent: Option<ProcessId>) -> bool {
+        agent.is_some_and(|id| self.orchestrator.may_draft(id))
+    }
+
     /// The tools on this server of an agent with chosen ones.
     fn chosen(&self, agent: Option<ProcessId>) -> Option<&'static [&'static str]> {
         Some(self.orchestrator.grant(agent?)?.podium_tools())
@@ -401,6 +409,9 @@ impl PodiumTools {
     /// - from an agent on a colleague's job, on any route, everything but the
     ///   job tools: what it reads can end up with the colleague, and only the
     ///   user widens what it may do;
+    /// - the tools for routines from whoever is not an ordinary agent on one of
+    ///   the user's own jobs: a proposal of a colleague's or a stranger's could
+    ///   pass for one the user asked for;
     /// - on the lookup route, every tool but its own read-only set;
     /// - a stop of a helper by anyone but itself: those are Podium's and the
     ///   user's to stop.
@@ -434,6 +445,12 @@ impl PodiumTools {
             return Some(format!(
                 "{tool} is not available: on a colleague's job you only have job_update, job_ask \
                  and job_done. When the work needs more, ask the user with job_ask to allow changes"
+            ));
+        }
+        if ROUTINE_TOOLS.contains(&tool) && !self.may_draft(agent) {
+            return Some(format!(
+                "{tool} is not available: only an agent on one of the user's own jobs can propose \
+                 a routine"
             ));
         }
         if self.route == Route::Lookup
@@ -1106,9 +1123,10 @@ impl PodiumTools {
         value
     }
 
-    /// Every tool the server has: the ones here plus [`super::job_tools`].
+    /// Every tool the server has: the ones here plus [`super::job_tools`] and
+    /// [`super::routine_tools`].
     fn router() -> ToolRouter<Self> {
-        Self::tool_router() + Self::job_tool_router()
+        Self::tool_router() + Self::job_tool_router() + Self::routine_tool_router()
     }
 
     /// The name of every tool the server has, on either route. What the
@@ -1180,6 +1198,9 @@ impl ServerHandler for PodiumTools {
         } else if self.hides_project_jobs(&context) {
             tools.retain(|tool| !PROJECT_JOB_TOOLS.contains(&tool.name.as_ref()));
         }
+        if !self.may_draft(agent) {
+            tools.retain(|tool| !ROUTINE_TOOLS.contains(&tool.name.as_ref()));
+        }
         Ok(ListToolsResult::with_all_items(tools))
     }
 
@@ -1194,7 +1215,9 @@ impl ServerHandler for PodiumTools {
                  job_update says what you are doing now, job_ask asks the user, \
                  job_done hands in your result. The others, if you have them, \
                  only read: projects, processes and their terminal output, \
-                 to-dos, scratchpads, worktrees and the Git board."
+                 to-dos, scratchpads, worktrees and the Git board. \
+                 routine_options shows the routines (loops, standing agents) \
+                 there are, and with routine_draft you propose one to the user."
                     .to_string(),
             );
             return info;

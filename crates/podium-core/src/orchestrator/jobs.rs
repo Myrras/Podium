@@ -283,7 +283,11 @@ impl Orchestrator {
     /// `change` comes from the agent itself, so it is at work. Podium may not
     /// have seen that the user told it to go on in its terminal: it gets what
     /// waited for that now.
-    fn went_on<T>(&self, id: JobId, change: impl FnOnce() -> CoreResult<T>) -> CoreResult<T> {
+    pub(super) fn went_on<T>(
+        &self,
+        id: JobId,
+        change: impl FnOnce() -> CoreResult<T>,
+    ) -> CoreResult<T> {
         let agent = self.jobs.get(id)?.summary.agent;
         let process = agent.and_then(|agent| agent.process_id);
         let process = process.filter(|process| self.jobs.goes_on(*process).is_some());

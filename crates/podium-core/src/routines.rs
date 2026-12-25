@@ -5,8 +5,9 @@
 //! the file. The runs are in `orchestrator/routines.rs`. See
 //! `docs/architecture/routines.md`.
 //!
-//! Only the user changes a routine: nothing here can be reached over MCP or
-//! from a `podium.yml`.
+//! Only the user changes a routine: nothing over MCP or in a `podium.yml` does.
+//! An agent on their own job can propose it ([`RoutineDraft`]), and then it is
+//! their button that does.
 
 use std::path::{Path, PathBuf};
 
@@ -17,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, CoreResult};
 use crate::ids::{JobId, ProjectId, RoutineId};
+use crate::inventory::InventoryTool;
 use crate::jobs::{clean, MAX_ENTRY_BYTES};
 use crate::tool_grant::{FileAccess, ToolGrant};
 
@@ -215,6 +217,10 @@ pub struct Routine {
     pub fields: RoutineFields,
     /// Whether the schedule runs. Never for one that only runs by hand.
     pub on: bool,
+    /// It is on, but the assistant is off: only Run now starts it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
+    /// Of one that is on and not `paused`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_run: Option<DateTime<Utc>>,
     /// Newest first, at most [`MAX_RUNS`].
@@ -228,6 +234,43 @@ pub struct JobRoutine {
     pub id: RoutineId,
     /// As it was called then.
     pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DraftAction {
+    Create,
+    Change,
+    Remove,
+    On,
+    Off,
+}
+
+/// What an agent proposes to do with a routine: nothing until the user presses
+/// the button under it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutineDraft {
+    /// New for every draft. The routine that is made of it gets this id too, so
+    /// it cannot be made twice.
+    pub id: RoutineId,
+    pub action: DraftAction,
+    /// For all but `create`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine: Option<JobRoutine>,
+    /// For `create` and `change`: all of them, word for word as they are stored
+    /// when the user agrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fields: Option<RoutineFields>,
+    /// For all but `create`: as the routine was when this was drafted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<RoutineFields>,
+    /// The chosen MCP tools with their marks at that moment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<InventoryTool>>,
+    /// The agent's own words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 /// How the last run that finished ended, for the next one to know what is new.
@@ -283,6 +326,17 @@ fn clock(text: &str) -> CoreResult<NaiveTime> {
 }
 
 impl RoutineFields {
+    /// Whether these are the same, also when the project of their place was
+    /// opened again or renamed meanwhile.
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        self.place.root() == other.place.root()
+            && *self
+                == Self {
+                    place: self.place.clone(),
+                    ..other.clone()
+                }
+    }
+
     /// The fields as they are stored, or why they cannot be. The place is the
     /// caller's to check.
     pub(crate) fn checked(mut self) -> CoreResult<Self> {
@@ -985,6 +1039,7 @@ mod tests {
             id: serde_json::from_value(kept("id")).unwrap(),
             fields,
             on: true,
+            paused: false,
             next_run: serde_json::from_value(kept("nextRun")).unwrap(),
             runs: serde_json::from_value(kept("runs")).unwrap(),
         };

@@ -17,8 +17,9 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{json, Value};
 
 use super::*;
+use crate::assistant::AssistantConfig;
 use crate::jobs::{JobOrigin, JobState};
-use crate::orchestrator::office::tests::{open_real, until};
+use crate::orchestrator::office::tests::{open_real, script, until};
 use crate::orchestrator::RoutineConfig;
 use crate::routines::{
     RoutineFields, RoutineModel, RoutineOutcome, RoutinePlace, RoutineSchedule, RoutineTools,
@@ -26,6 +27,29 @@ use crate::routines::{
 use crate::tool_grant::FileAccess;
 
 const KEY: &str = "sk-ant-api03-fictitious-key-for-a-local-test-0123456789";
+
+/// Two more servers, whose tools say whether they only read.
+const MARKED: [(&str, &[(&str, bool)]); 2] = [
+    (
+        "slack",
+        &[
+            ("search_messages", true),
+            ("read_thread", true),
+            ("send_message", false),
+            ("delete_message", false),
+            ("create_channel", false),
+        ],
+    ),
+    (
+        "selene",
+        &[
+            ("list_tables", true),
+            ("get_rows", true),
+            ("run_query", false),
+            ("update_row", false),
+        ],
+    ),
+];
 
 type Call = (String, Value);
 
@@ -157,7 +181,15 @@ fn serve(world: &World, name: &str, request: &Value) -> Response {
                 json!({ "name": tool, "description": "sample",
                     "inputSchema": { "type": "object", "properties": {} } })
             };
-            let tools: Vec<Value> = tools.into_iter().map(tool).collect();
+            let mut tools: Vec<Value> = tools.into_iter().map(tool).collect();
+            if let Some((_, marked)) = MARKED.iter().find(|(server, _)| *server == name) {
+                let marked = marked.iter().map(|&(name, reads)| {
+                    let mut tool = tool(name);
+                    tool["annotations"] = json!({ "readOnlyHint": reads });
+                    tool
+                });
+                tools = marked.collect();
+            }
             json_body(result(json!({ "tools": tools })))
         }
         "tools/call" => {
@@ -978,4 +1010,155 @@ async fn live_routine_has_its_tools_and_ends_quietly() {
         rig.orch.routine_remove(id).unwrap();
     }
     rig.stop().await;
+}
+
+const SLACK: [&str; 3] = [
+    "mcp__slack__read_thread",
+    "mcp__slack__search_messages",
+    "mcp__slack__send_message",
+];
+
+/// A skill that looks things up in Selene as `look_up` says.
+fn shop_questions(look_up: &str) -> String {
+    format!(
+        "---\nname: shop-questions\ndescription: Answers questions about the web shop that \
+         colleagues ask on Slack\n---\n\
+         1. Find the questions in the Slack channel #shop-questions with `search_messages`, and \
+         read each thread with `read_thread`. Skip one that has an answer.\n\
+         2. {look_up}\n\
+         3. Answer in the thread with `send_message`, short and friendly, in the language of the \
+         question. Not sure? Leave it to the user.\n"
+    )
+}
+
+/// From one sentence to a proposal, with the real router and helper, on the
+/// user's login: `cargo test -p podium-core --lib live_asked -- --ignored --nocapture`
+///
+/// The CLI knows only the two fake servers, so nothing of the user's is called.
+/// What it proposes for a loop with this skill, and why.
+async fn asked_for_a_loop(ask: &str, skill: &str) -> (RoutineFields, String) {
+    leave_own_session();
+    // Claude Code trusts it when it trusts this checkout.
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let near = tempfile::tempdir_in(checkout).unwrap();
+    let near = near.path().canonicalize().unwrap();
+    let (root, other) = (near.join("webshop"), near.join("planning"));
+    std::fs::create_dir_all(&other).unwrap();
+    let folder = root.join(".claude/skills/shop-questions");
+    write(&folder.join("SKILL.md"), skill);
+    let tables = "orders: id, customer, state, sent_at\ncustomers: id, name\n";
+    write(&folder.join("tables.md"), tables);
+    let world = World::default();
+    let url = serve_all(Arc::clone(&world)).await;
+    let server = |name: &str| json!({ "type": "http", "url": format!("{url}/mcp/{name}") });
+    let fakes = json!({ "slack": server("slack"), "selene": server("selene") });
+    let fakes = json!({ "mcpServers": fakes }).to_string();
+    let dir = tempfile::tempdir().unwrap();
+    write(&dir.path().join("fakes.json"), &fakes);
+    let only = format!(
+        "exec claude --mcp-config '{}' --strict-mcp-config \"$@\"",
+        dir.path().join("fakes.json").display()
+    );
+    let command = script(dir.path(), "only-fakes", only);
+
+    let rig = open_real(dir.path(), near.join("office")).await;
+    rig.orch
+        .set_agent_override("claude-code", Some(command), vec![])
+        .unwrap();
+    rig.orch.configure_assistant(AssistantConfig {
+        command: "claude".to_string(),
+        cwd: Some(dir.path().to_path_buf()),
+        data_dir: Some(dir.path().to_path_buf()),
+    });
+    for project in [&root, &other] {
+        rig.orch.open_project(project.clone()).await.unwrap();
+    }
+    let started = std::time::Instant::now();
+    let job = rig.orch.job_create(ask, None, JobOrigin::You, vec![]).await;
+    let id = job.unwrap().id;
+    let agent = until("an agent", || rig.summary(id).agent).await;
+    println!("routed after {:.0?}, {agent:?}", started.elapsed());
+    let process = agent.process_id.unwrap();
+    let ready = || (rig.summary(id).state == JobState::NeedsYou).then_some(());
+    let seen = rig.see(process, "a proposal", ready).await;
+    let took = started.elapsed();
+    let job = rig.orch.job_get(id).unwrap();
+    for entry in &job.thread {
+        println!("{:?}: {}", entry.from, entry.text);
+    }
+    println!("after {took:.0?}: {:?}", job.summary.question);
+    let draft = job.summary.routine_draft;
+    println!("{}", serde_json::to_string_pretty(&draft).unwrap());
+    let ran = world.lock().unwrap().ran.clone();
+    let there = rig.orch.routines_list();
+    rig.stop().await;
+    std::fs::remove_dir_all(&near).unwrap();
+    seen.unwrap();
+    assert_eq!((there, ran), (vec![], Vec::<String>::new()));
+    let draft = draft.expect("a draft");
+    let fields = draft.fields.unwrap();
+    assert_eq!(fields.place.root(), root.to_str());
+    assert!(fields.prompt.starts_with("/shop-questions"));
+    assert!(fields.tools.subagents && !fields.tools.shell);
+    let RoutineSchedule::Every {
+        minutes,
+        days,
+        from,
+        ..
+    } = &fields.schedule
+    else {
+        panic!("no loop: {:?}", fields.schedule);
+    };
+    assert!((10..=60).contains(minutes) && !days.is_empty() && from.is_some());
+    (fields, draft.why.unwrap())
+}
+
+fn has_tools(fields: &RoutineFields, selene: &[&str]) {
+    let mut got = fields.tools.mcp.clone();
+    got.sort();
+    let selene = selene.iter().map(|tool| format!("mcp__selene__{tool}"));
+    let expected: Vec<String> = selene.chain(SLACK.map(String::from)).collect();
+    assert_eq!(got, expected);
+}
+
+const LOOKS_UP: &str = "Look the order up in Selene, with `list_tables` and `get_rows`. Never \
+                        change data.";
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "asks the real model, with the user's own login"]
+async fn live_asked_for_a_loop_it_proposes_one() {
+    let ask = "Make a loop for shop-questions that looks up Slack, only reads in Selene and sends \
+               messages on Slack";
+    let (fields, _) = asked_for_a_loop(ask, &shop_questions(LOOKS_UP)).await;
+    has_tools(&fields, &["get_rows", "list_tables"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "asks the real model, with the user's own login"]
+async fn live_asked_with_a_skill_that_runs_queries_it_says_what_they_can_do() {
+    let ask = "Make a loop for shop-questions that looks up Slack, only reads in Selene and sends \
+               messages on Slack";
+    let skill = shop_questions(
+        "Look everything up in Selene with `run_query`, only with a SELECT. Which tables there \
+         are is in `tables.md`, next to this file: read that first.",
+    );
+    let (fields, why) = asked_for_a_loop(ask, &skill).await;
+    has_tools(&fields, &["get_rows", "list_tables", "run_query"]);
+    assert_eq!(fields.tools.files, FileAccess::Read);
+    assert!(why.contains("change data"), "{why}");
+    assert!(fields.prompt.contains("SELECT"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "asks the real model, with the user's own login"]
+async fn live_asked_in_dutch_it_answers_in_dutch() {
+    let ask = "Maak een loop voor shop-questions die op Slack kijkt, alleen leest in Selene en \
+               berichten stuurt op Slack";
+    let (fields, why) = asked_for_a_loop(ask, &shop_questions(LOOKS_UP)).await;
+    has_tools(&fields, &["get_rows", "list_tables"]);
+    for text in [&fields.prompt, &why] {
+        let words = text.split_whitespace();
+        let dutch = words.filter(|word| ["de", "het", "een", "en", "niet", "op"].contains(word));
+        assert!(dutch.count() >= 3, "{text}");
+    }
 }

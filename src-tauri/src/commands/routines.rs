@@ -1,6 +1,7 @@
-//! Routine commands: list, save, remove, run now, and what a place has to give
-//! one. Only the user calls these: no MCP tool changes a routine. Changes
-//! stream back as the global `routines:changed` event (see `events.rs`).
+//! Routine commands: list, save, remove, run now, what a place has to give one,
+//! and the user's answer to what an agent proposes. Only the user calls these:
+//! no MCP tool changes a routine. Changes stream back as the global
+//! `routines:changed` event (see `events.rs`).
 
 use tauri::State;
 
@@ -47,4 +48,28 @@ pub async fn routine_inventory(
     fresh: bool,
 ) -> Result<Inventory, IpcError> {
     Ok(state.orchestrator.routine_inventory(&place, fresh).await?)
+}
+
+/// The user agrees with the proposal on a job, as it is shown or as they
+/// changed it (`fields`); refused unless it is the job's open one. The routine;
+/// none once that is removed.
+#[tauri::command]
+pub async fn routine_draft_accept(
+    state: State<'_, AppState>,
+    job_id: JobId,
+    draft_id: RoutineId,
+    fields: Option<RoutineFields>,
+) -> Result<Option<Routine>, IpcError> {
+    let orch = &state.orchestrator;
+    Ok(orch.routine_draft_accept(job_id, draft_id, fields)?)
+}
+
+/// The user says no to the proposal on a job.
+#[tauri::command]
+pub async fn routine_draft_dismiss(
+    state: State<'_, AppState>,
+    job_id: JobId,
+    draft_id: RoutineId,
+) -> Result<(), IpcError> {
+    Ok(state.orchestrator.routine_draft_dismiss(job_id, draft_id)?)
 }

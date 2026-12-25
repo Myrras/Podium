@@ -93,7 +93,7 @@ pub(super) struct OpenProject {
     pub(super) project: JobProject,
     /// Its name; with its path when another one has the same, or when it is
     /// one of [`RESERVED`].
-    label: String,
+    pub(super) label: String,
 }
 
 /// What an agent that takes the place of a stuck one gets on top of its job:
@@ -280,6 +280,8 @@ impl Orchestrator {
                         JobOrigin::Colleague { .. } => SubagentKind::Full,
                     };
                     match routed.choice {
+                        // It is about Podium itself, wherever it will run.
+                        _ if kind == SubagentKind::Routine => Place::Office(kind),
                         Choice::Project(at) => Place::Project(open[at].project.clone()),
                         Choice::Office => Place::Office(kind),
                         Choice::Unsure(found) => {
@@ -290,7 +292,7 @@ impl Orchestrator {
                 }
             };
             // One that only looks something up changes nothing.
-            let reads = matches!(place, Place::Office(SubagentKind::Lookup));
+            let reads = matches!(place, Place::Office(kind) if kind.looks_up());
             // They said when a routine starts, and with what.
             let agreed = notes.run.is_some();
             if !reads && !agreed && self.assistant_autonomy() == AutonomyMode::ProposeAll {
@@ -1098,7 +1100,7 @@ fn answer(thread: &[ThreadEntry]) -> Option<&str> {
 }
 
 /// The open project with this label, as clicked or typed.
-fn find<'a>(open: &'a [OpenProject], text: &str) -> Option<&'a OpenProject> {
+pub(super) fn find<'a>(open: &'a [OpenProject], text: &str) -> Option<&'a OpenProject> {
     let text = one_line(text, usize::MAX).to_lowercase();
     open.iter().find(|open| open.label.to_lowercase() == text)
 }

@@ -89,7 +89,9 @@ export interface Routine extends RoutineFields {
   id: RoutineId;
   /** The schedule runs; one that runs by hand has no use for it. */
   on: boolean;
-  /** Only when on and it has a schedule. */
+  /** It is on, but the assistant is off: only Run now starts it. */
+  paused?: boolean;
+  /** Only when on, not paused and it has a schedule. */
   nextRun?: string;
   /** Newest first, at most 20. */
   runs: RoutineRun[];
@@ -115,6 +117,22 @@ export interface Inventory {
   cliVersion: string;
   servers: InventoryServer[];
   skills: { name: string; description: string }[];
+}
+
+/** What an agent proposes; only `routineDraftAccept` does it. */
+export interface RoutineDraft {
+  id: string;
+  action: "create" | "change" | "remove" | "on" | "off";
+  /** Which one it is about; not for `create`. */
+  routine?: { id: RoutineId; name: string };
+  /** For `create` and `change`: the whole of it. */
+  fields?: RoutineFields;
+  /** How the routine was when this was made; not for `create`. */
+  before?: RoutineFields;
+  /** The marks of its MCP tools, as its place had them then. */
+  tools?: InventoryTool[];
+  /** Why, in the agent's own words. */
+  why?: string;
 }
 
 /** Every routine, by name. */
@@ -147,6 +165,26 @@ export function routineInventory(
   fresh: boolean,
 ): Promise<Inventory> {
   return invoke("routine_inventory", { place, fresh });
+}
+
+/**
+ * Agree with the proposal on a job, as shown or as changed (`fields`); refused
+ * unless it is the job's open one. The routine; `null` once it is removed.
+ */
+export function routineDraftAccept(
+  jobId: JobId,
+  draftId: string,
+  fields?: RoutineFields,
+): Promise<Routine | null> {
+  return invoke("routine_draft_accept", { jobId, draftId, fields });
+}
+
+/** Say no to the proposal on a job. */
+export function routineDraftDismiss(
+  jobId: JobId,
+  draftId: string,
+): Promise<void> {
+  return invoke("routine_draft_dismiss", { jobId, draftId });
 }
 
 /** The routines changed: all of them. */

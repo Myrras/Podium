@@ -8,11 +8,66 @@ no others.
 | ----- | ---- |
 | `routines.rs` | the types, the checks on every field, when the next run is due, `routines.json` |
 | `orchestrator/routines.rs` | the clock, the runs and what becomes of them |
+| `orchestrator/routines/drafts.rs`, `mcp/routine_tools.rs` | [what an agent proposes](#asking-for-one) |
 | `orchestrator/chosen_tools.rs`, `tool_grant.rs` | a job with chosen tools, and [the lock](#the-lock) |
 | `inventory.rs` | [what a place has](routines-inventory.md) |
 
 **Only the user changes a routine**: the [commands](tauri-ipc-contract.md) are the
-only way in. There is no MCP tool and nothing in `podium.yml`.
+only way in. No MCP tool changes one, an agent can only
+[propose](#asking-for-one), and there is nothing in `podium.yml`.
+
+## Asking for one
+
+"Make a loop for shop-questions that only reads in Selene" is an ordinary job.
+
+1. **Router.** `kind: "routine"` for a request to make, change, stop, pause or
+   remove one. Work on a cron job in a project's code stays `full`; "which loops
+   are running?" is a `lookup`. `dispatch.rs` gives it to a
+   [`routine` helper](helpers.md#kinds-and-launch) whatever project the router
+   named, without a question. When the router fails nothing changes: the job gets
+   the usual question. A colleague's request is never of this kind.
+2. **`routine_options`** reads. Without arguments: how to propose a good one
+   (`ABOUT`, the only place where that stands), the places, the routines there
+   are. With `place`: its skills, with the path of `SKILL.md` when Podium finds
+   it, and per server its status and how many tools only read. With `server` or
+   `search`: the exact names, at most 150. What comes from a server or skill is
+   on one line, without what nobody sees, and the answer says it is information.
+3. **`routine_draft`** puts a `RoutineDraft` on the job (`JobStore::propose`),
+   which then needs the user. Every field goes through the check of
+   `routine_put`, every tool through a fresh inventory. `read_only_servers`
+   becomes the exact names of the tools that only read; the answer names the
+   others. A tool that runs queries is never among them. When the skill or the
+   task needs it the agent adds it by name: then `why` says that it can change
+   data, and the prompt that it is only for reading. The lock cannot hold it to that. A tool the routine already has, whose server is only away, may stay.
+   A prompt written by an agent is cleaned and defused like other text of theirs:
+   an `@` in it brings no file along.
+4. **The card** (`RoutineDraftCard`) shows all of it, with what changes. Only its
+   button calls `routine_draft_accept { jobId, draftId, fields? }`; `fields` when
+   the user changed it in the form first.
+
+**Who may call the two**: `may_draft`, looked at on every call and every list, on
+both routes. The agent has to be on a job of the user's own, without
+[chosen tools](#the-lock) and not on a run. So not on a colleague's job, also
+once changes are allowed, not without a job, and no external app. Other agents
+on the user's own jobs may, so "make this a loop" works in any thread
+(`ROUTINES_NOTE` in the identity prompt).
+
+**Only the button makes it.**
+
+- The draft's id is new each time and goes with any other change of the job's
+  state: a message ("yes" too), a new draft, a question. An older card is refused.
+- What is stored is what is made. The id of the draft becomes that of the new
+  routine, and the store is held until the job is closed, so a second click, or a
+  crash between the two files, makes no second one.
+- `before` is how the routine was. Is it different now, or gone, then accepting
+  is refused.
+- A result the agent hands in after its draft leaves the draft open.
+
+The helper's session ends after a draft, so it holds no slot; when the user
+writes, it comes back like any [office agent](jobs.md#office).
+
+`live_routines_routed` (router) and `live_asked` (from the sentence to the draft,
+with fake servers) try this on the real models. Ignored by default.
 
 ## What is kept
 
@@ -44,6 +99,12 @@ last had its turn, or when it was set or switched on.
 The clock looks every 5 s and starts at most one routine per 15 s: each starts a
 CLI with all its servers, twice. For a minute after Podium opened or the machine
 woke up nothing starts, as projects and the network have to come back first.
+
+**With the assistant off** no run starts by its schedule, also not one that was
+getting ready. Run now works, a run that goes on finishes, and each routine keeps
+its own `on`; the UI gets `paused` in the place of `nextRun`. Switching the
+assistant on again sets every `since` to now, before the setting is stored: what
+was missed is not caught up, also when Podium was restarted meanwhile.
 
 `since` is saved before anything starts, and nothing starts when that fails. So a
 turn is never taken twice, also when Podium stops halfway.

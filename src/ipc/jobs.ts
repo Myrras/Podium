@@ -7,6 +7,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
+import type { RoutineDraft } from "./routines";
 import type { Attachment, ProcessId, ProjectId } from "./types";
 
 export type JobId = string;
@@ -66,6 +67,8 @@ export interface ThreadEntry {
   picked?: boolean;
   /** Podium's, with a colleague's words in it: plain text. */
   quotes?: boolean;
+  /** Podium's, about this routine. */
+  routine?: { id: string; name: string };
 }
 
 /** A message to the colleague who asked for the job. */
@@ -107,6 +110,8 @@ export interface JobSummary {
   askerId?: string;
   /** The routine it is a run of; its origin stays the user. */
   routine?: { id: string; name: string };
+  /** What its agent proposes to do with a routine; the user decides. */
+  routineDraft?: RoutineDraft;
   /** What goes out to the colleague, or went, oldest first. */
   outgoing?: Outgoing[];
   createdAt: string;
