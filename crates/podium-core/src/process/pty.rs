@@ -95,6 +95,7 @@ impl PtyProcess {
             // sits earlier in `PATH` than its actual binary. See
             // `platform::resolve_windows_executable`.
             let (program, args) = crate::platform::windows_command(&spec.command)?;
+            crate::platform::check_batch_args(&program, &args)?;
             let mut cmd = CommandBuilder::new(program);
             cmd.args(args);
             return Ok(cmd);

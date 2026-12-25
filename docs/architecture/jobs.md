@@ -354,6 +354,14 @@ launch and never change while it runs, so the folder is in them from the start,
 also when it is empty. With the user's own `--settings`, or on Auggie, it asks.
 `live_job_files` tries it on the real CLI (ignored by default).
 
+The prompt travels on the command line. On Windows that has 32,767 characters,
+so a longer one goes to `<process id>.md` in that folder and the agent starts
+with one line that says to read it (`takes_prompt`). The same for a `claude.cmd`
+of the user's own, whatever the length: `cmd.exe` stops at 8,191 characters or a
+newline and acts on `&`. An npm shim is seen through to its program
+(`npm_shim_target`), and `check_batch_args` refuses what is left. macOS and Linux
+have room, so there the agent always gets its prompt itself.
+
 ## Lifecycle
 
 `orchestrator/lifecycle.rs` keeps an agent on its job, whatever happens to the

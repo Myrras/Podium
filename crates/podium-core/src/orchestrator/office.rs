@@ -313,9 +313,12 @@ pub(super) mod tests {
         config: SubagentConfig,
         cli: Arc<FakeCli>,
     ) -> Rig {
-        let orch = Orchestrator::new()
+        let mut orch = Orchestrator::new()
             .with_adapters(AdapterRegistry::new(vec![adapter, Arc::new(AUGGIE)]))
             .with_subagent_config(config);
+        if let Ok(max) = std::fs::read_to_string(dir.join("max-command-line")) {
+            orch.max_command_line = max.parse().unwrap();
+        }
         orch.set_agent_settings_path(dir.join("agents.json"));
         orch.set_assistant_autonomy(AutonomyMode::Full).unwrap();
         orch.set_jobs_path(dir.join("jobs.json"));

@@ -752,7 +752,7 @@ impl Orchestrator {
         }
     }
 
-    fn keep_file(&self, id: JobId, name: &str, bytes: &[u8]) -> CoreResult<String> {
+    pub(super) fn keep_file(&self, id: JobId, name: &str, bytes: &[u8]) -> CoreResult<String> {
         let dir = self.jobs.files_dir(id).ok_or_else(|| {
             CoreError::InvalidInput("jobs are not saved to disk this run".to_string())
         })?;

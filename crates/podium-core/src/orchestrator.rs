@@ -389,6 +389,9 @@ pub struct Orchestrator {
     subagent_config: SubagentConfig,
     /// Whether the sub-agent driver runs yet — started on the first spawn.
     subagent_driver: AtomicBool,
+    /// Longest command line of an agent
+    /// ([`MAX_COMMAND_LINE`](crate::platform::MAX_COMMAND_LINE)).
+    max_command_line: usize,
     /// When each process's reported state last changed, as of the latest
     /// [`Self::output_activity`] poll.
     reported_seen: Mutex<activity::Seen>,
@@ -431,6 +434,7 @@ impl Orchestrator {
             agent_settings: AgentSettingsStore::new(),
             session_memory: SessionMemoryStore::new(),
             subagent_config: SubagentConfig::default(),
+            max_command_line: crate::platform::MAX_COMMAND_LINE,
             subagent_driver: AtomicBool::new(false),
             reported_seen: Mutex::default(),
             neighbours: Mutex::default(),
@@ -2438,9 +2442,9 @@ impl Orchestrator {
             }
             _ => root,
         };
-        let job_files = job_now.map_or(Vec::new(), |job| {
-            readable_files(&job, self.jobs.files_dir(job.summary.id), &root, wsl)
-        });
+        let job_files = |job: &crate::jobs::Job| {
+            readable_files(job, self.jobs.files_dir(job.summary.id), &root, wsl)
+        };
         let process_id = ProcessId::new();
         // To-dos seed a context-rich prompt; failing that, scratchpads;
         // otherwise use the raw one.
@@ -2478,11 +2482,6 @@ impl Orchestrator {
         let user_defaults = ov.map(|o| o.default_args.as_slice()).unwrap_or(&[]);
         if only_reads {
             merged_args = crate::subagent::only_read_args(subagent, &merged_args, user_defaults);
-            // `--restricted` takes no rule for what is outside its folder.
-            for folder in &job_files {
-                let folder = crate::platform::backend_path_in(wsl, Path::new(folder))?;
-                merged_args.extend(["--add-dir".to_string(), folder]);
-            }
         } else if let Some(kind) = subagent {
             let extra = crate::subagent::launch_args(kind, &merged_args, user_defaults);
             merged_args.extend(extra);
@@ -2505,25 +2504,47 @@ impl Orchestrator {
             uuid::Uuid::new_v4().simple(),
             uuid::Uuid::new_v4().simple()
         );
-        let plan = adapter.build_launch(&AgentLaunchCtx {
-            project_id,
-            process_id,
-            project_root: &root,
-            wsl,
-            prompt: final_prompt.as_deref(),
-            extra_args: &merged_args,
-            command_override,
-            mcp: mcp.as_ref(),
-            named,
-            worktree,
-            worktree_name: wt_name,
-            suggest_worktree: global.suggest_worktree && suggest_worktree && !worktree,
-            subagent,
-            on_job: job.is_some(),
-            only_reads,
-            job_files: &job_files,
-            caller_key: Some(&caller_key),
-        })?;
+        let launch = |prompt: Option<&str>, job_files: &[String]| {
+            let mut args = merged_args.clone();
+            // `--restricted` takes no rule for what is outside its folder.
+            for folder in job_files.iter().filter(|_| only_reads) {
+                let folder = crate::platform::backend_path_in(wsl, Path::new(folder))?;
+                args.extend(["--add-dir".to_string(), folder]);
+            }
+            adapter.build_launch(&AgentLaunchCtx {
+                project_id,
+                process_id,
+                project_root: &root,
+                wsl,
+                prompt,
+                extra_args: &args,
+                command_override,
+                mcp: mcp.as_ref(),
+                named,
+                worktree,
+                worktree_name: wt_name,
+                suggest_worktree: global.suggest_worktree && suggest_worktree && !worktree,
+                subagent,
+                on_job: job.is_some(),
+                only_reads,
+                job_files,
+                caller_key: Some(&caller_key),
+            })
+        };
+        let files = job_now.as_ref().map_or(Vec::new(), &job_files);
+        let mut plan = launch(final_prompt.as_deref(), &files)?;
+        let fits = crate::platform::takes_prompt(wsl, &plan.command, self.max_command_line);
+        if let (false, Some(job), Some(prompt)) = (fits, &job_now, &final_prompt) {
+            let name = format!("{process_id}.md");
+            let kept = self.keep_file(job.summary.id, &name, prompt.as_bytes())?;
+            // Without a folder that it may read there is only the long way.
+            let files = job_files(job);
+            if files.iter().any(|file| Path::new(&kept).starts_with(file)) {
+                let kept = crate::platform::backend_path_in(wsl, Path::new(&kept))?;
+                let prompt = format!("Read {kept} first, to the end: your whole task is in it.");
+                plan = launch(Some(&prompt), &files)?;
+            }
+        }
         let mut session = plan.restart.map(|commands| AgentSession {
             commands,
             adapter: Arc::clone(&adapter),
