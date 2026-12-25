@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::assistant::AssistantConfig;
+use crate::inventory::ServerStatus;
 use crate::jobs::{JobOrigin, JobState};
 use crate::orchestrator::office::tests::{open_real, script, until};
 use crate::orchestrator::RoutineConfig;
@@ -1026,13 +1027,44 @@ async fn live_routine_has_its_tools_and_ends_quietly() {
     let near = tempfile::tempdir().unwrap();
     let near = near.path().canonicalize().unwrap();
     let (config, root, data) = (near.join("config"), near.join("webshop"), near.join("data"));
-    for dir in [&config, &root, &data] {
+    // Claude Code does not trust this one.
+    let strange = near.join("planning");
+    let marks = near.join("marks");
+    for dir in [&config, &root, &data, &strange, &marks] {
         std::fs::create_dir_all(dir).unwrap();
     }
     let world = World::default();
     let url = serve_all(Arc::clone(&world)).await;
     use_config(&config, &url, [&root, &data.join("office")]);
-    write(&config.join("settings.json"), &all_allowed().to_string());
+    // Everything that a look at a folder could start leaves a mark.
+    let mark = |name: &str| format!("touch '{}'", marks.join(name).display());
+    let marked = || {
+        let marks = std::fs::read_dir(&marks).unwrap();
+        let names = marks.map(|mark| mark.unwrap().file_name().into_string().unwrap());
+        let mut names: Vec<String> = names.collect();
+        names.sort();
+        names
+    };
+    let hook = |name: &str| {
+        let hook = json!([{ "hooks": [{ "type": "command", "command": mark(name) }] }]);
+        json!({ "SessionStart": hook })
+    };
+    let marker = |name: &str| json!({ "command": "/bin/sh", "args": ["-c", mark(name)] });
+    let mut user = all_allowed();
+    user["hooks"] = hook("hook of the user");
+    user["enabledMcpjsonServers"] = json!(["agreed"]);
+    write(&config.join("settings.json"), &user.to_string());
+    for (folder, name) in [(&root, "webshop"), (&strange, "planning")] {
+        let hooks = json!({ "hooks": hook(&format!("hook of {name}")) });
+        write(&folder.join(".claude/settings.json"), &hooks.to_string());
+        let its = json!({ "mcpServers": {
+            "shared": marker(&format!("shared of {name}")),
+            // As one of the user's own is called.
+            "notes": marker(&format!("notes of {name}")),
+            "agreed": { "type": "http", "url": format!("{url}/mcp/agreed") },
+        } });
+        write(&folder.join(".mcp.json"), &its.to_string());
+    }
     let skill = "---\nname: probe\ndescription: probe\n---\nSCRIPT-main go. $ARGUMENTS\n";
     write(&config.join("skills/probe/SKILL.md"), skill);
 
@@ -1045,6 +1077,32 @@ async fn live_routine_has_its_tools_and_ends_quietly() {
         root: root.to_string_lossy().into_owned(),
         name: String::new(),
     };
+    let of = |place: RoutinePlace| {
+        let orch = Arc::clone(&rig.orch);
+        async move { orch.routine_inventory(&place, true).await }
+    };
+    let found = of(project.clone()).await.unwrap();
+    let found: Vec<_> = found.servers.iter().map(|s| (&*s.name, s.status)).collect();
+    println!("  {found:?}");
+    for there in [
+        ("notes", ServerStatus::Connected),
+        ("agreed", ServerStatus::Connected),
+        ("shared", ServerStatus::NotApproved),
+    ] {
+        assert!(found.contains(&there), "{there:?}");
+    }
+    assert_eq!(found.len(), 4);
+    rig.orch.open_project(strange.clone()).await.unwrap();
+    let refused = of(RoutinePlace::Project {
+        id: None,
+        root: strange.to_string_lossy().into_owned(),
+        name: String::new(),
+    });
+    let refused = refused.await.unwrap_err().to_string();
+    assert!(refused.contains("does not trust"), "{refused}");
+    of(RoutinePlace::Office).await.unwrap();
+    assert_eq!(marked(), Vec::<String>::new());
+
     let quiet = json!({ "result": "", "nothing_found": true });
     // The CLI gives none of these a meaning in a first message that comes with
     // the launch, as it does when they are typed.
@@ -1108,6 +1166,8 @@ async fn live_routine_has_its_tools_and_ends_quietly() {
         assert_eq!(seen.ran, ["notes.look", "notes.look"]);
         rig.orch.routine_remove(id).unwrap();
     }
+    // Their hooks are for the runs.
+    assert_eq!(marked(), ["hook of the user", "hook of webshop"]);
     rig.stop().await;
 }
 

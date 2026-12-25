@@ -119,9 +119,10 @@ turn is never taken twice, also when Podium stops halfway.
    goes on or waits for the user holds up the next, also with Run now. `starting`
    covers the time in which there is no job yet.
 2. **What is there now.** The folder is an open project or the office folder,
-   scrubbed first. A fresh [inventory](routines-inventory.md) gives `deniedTools`
-   and `deniedServers`. A chosen tool or its server that is not there, a CLI that
-   is too old or a closed project skips the run, before any model is asked.
+   scrubbed first. A fresh [inventory](routines-inventory.md) gives `deniedTools`,
+   `deniedServers` and `deniedProjectServers`. A chosen tool or its server that is
+   not there, a CLI that is too old, a closed project or one that Claude Code does
+   [not trust](routines-inventory.md#what-the-user-agreed-to) skips the run, before any model is asked.
 3. **The last one out of the way.** One that failed is closed and its agent
    stopped, else its `Try again` would start it beside the new one.
 4. **The job.** `make_run` looks at the routine once more: changed since, it starts
@@ -184,6 +185,7 @@ It is part of the job's [dispatch notes](jobs.md#shape), so it is in
 | `shell` | `Bash`. **With it there is no real limit**: it does what the user can do, in any folder |
 | `subagents` | Sub-agents of the CLI's own, held to the same tools |
 | `deniedTools`, `deniedServers` | What was known at the start and not chosen. These servers do not start |
+| `deniedProjectServers` | Servers in the project's `.mcp.json` that the user did not approve in Claude Code (`disabledMcpjsonServers`). They do not start and the CLI does not ask about them |
 
 It always has `ToolSearch` and Podium's `job_update`, `job_ask` and `job_done`,
 and with `edit` also `create_worktree`, in its own project only. Without `edit`

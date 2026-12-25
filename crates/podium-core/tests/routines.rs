@@ -69,6 +69,7 @@ const SCRIPT: &str = r#"#!/bin/sh
 cd "$(dirname "$0")"
 case $1 in
 --version) echo "$(cat version) (Claude Code)"; exit ;;
+--plugin-dir) printf '%s:\n  Scope: Dynamic\n  Status: %s\n' "$5" "$(cat trust)"; exit ;;
 -p)
   echo run >> asked
   while [ -e hold ]; do sleep 0.02; done
@@ -122,6 +123,7 @@ impl Rig {
         }
         exe::write_exe(&dir.path().join("claude"), SCRIPT);
         std::fs::write(dir.path().join("version"), "2.1.358").unwrap();
+        std::fs::write(dir.path().join("trust"), "✘ Failed to connect").unwrap();
         std::fs::write(dir.path().join("skills"), "[]").unwrap();
         servers(dir.path(), "connected");
         let cli = Arc::new(FakeCli(AtomicBool::new(true)));
@@ -569,11 +571,16 @@ async fn a_run_that_cannot_have_its_tools_is_skipped_and_costs_nothing() {
     skipped("notes wants you to sign in again.").await;
     servers(rig.path(), "connected");
     std::fs::write(rig.path().join("version"), "2.1.100").unwrap();
+    skipped("This claude CLI is too old for routines; update Claude Code.").await;
+    std::fs::write(rig.path().join("version"), "2.1.358").unwrap();
+    let trust = |status: &str| std::fs::write(rig.path().join("trust"), status).unwrap();
+    trust("- Not checked (folder not trusted; run `claude` here)");
     skipped(
-        "An agent with chosen tools needs Claude Code 2.1.358 or later, and 2.1.100 is installed.",
+        "Claude Code does not trust the folder of this project yet; start an agent in it once and \
+         say yes when Claude Code asks whether you trust the folder.",
     )
     .await;
-    std::fs::write(rig.path().join("version"), "2.1.358").unwrap();
+    trust("✘ Failed to connect");
     let project = rig.orch.list_projects()[0].id;
     rig.orch.close_project(project).await.unwrap();
     skipped("webshop is not open in Podium.").await;
@@ -585,7 +592,7 @@ async fn a_run_that_cannot_have_its_tools_is_skipped_and_costs_nothing() {
     assert!(rig.orch.routine_inventory(&place, true).await.is_err());
 
     // Each reason once, though it came by three times or more.
-    assert_eq!(rig.outcomes(id), [RoutineOutcome::Skipped; 4]);
+    assert_eq!(rig.outcomes(id), [RoutineOutcome::Skipped; 5]);
     assert_eq!((rig.launches(), rig.orch.jobs_list().len()), (0, 0));
 
     // And then everything is there again.

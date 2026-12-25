@@ -33,6 +33,7 @@ const STATUS: Record<InventoryServer["status"], string> = {
   failed: "Down",
   needsAuth: "Needs you to sign in",
   disabled: "Switched off",
+  notApproved: "Not approved in Claude Code yet",
 };
 
 interface Props {

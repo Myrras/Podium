@@ -101,6 +101,9 @@ pub struct ToolGrant {
     pub denied_tools: Vec<String>,
     /// The names of the servers of which nothing was chosen. They do not start.
     pub denied_servers: Vec<String>,
+    /// The servers in the project's `.mcp.json` that the user did not approve in
+    /// Claude Code. Apart, since one of their own can have the same name.
+    pub denied_project_servers: Vec<String>,
 }
 
 fn refused(why: impl Into<String>) -> CoreError {
@@ -338,6 +341,8 @@ impl ToolGrant {
             "disableSkillShellExecution": !self.shell,
             "permissions": permissions,
             "deniedMcpServers": servers,
+            // Also: no question about them, which nobody would answer.
+            "disabledMcpjsonServers": self.denied_project_servers,
             // The CLI writes there without asking, and every later session of
             // the user reads it.
             "autoMemoryEnabled": false,
@@ -500,6 +505,7 @@ mod tests {
         let full = ToolGrant {
             files: FileAccess::Edit,
             denied_servers: vec!["mail".to_string()],
+            denied_project_servers: vec!["podium".to_string(), "a b".to_string()],
             ..ToolGrant::default()
         };
         let wire = serde_json::to_value(&full).unwrap();
@@ -625,10 +631,12 @@ mod tests {
             &ToolGrant {
                 denied_tools: vec!["mcp__notes__send".to_string()],
                 denied_servers: vec!["claude.ai Mail".to_string(), PODIUM.to_string()],
+                denied_project_servers: vec!["mine".to_string(), PODIUM.to_string()],
                 ..grant(&["mcp__notes__look"])
             },
             &[],
         );
+        assert_eq!(settings["disabledMcpjsonServers"], json!(["mine", PODIUM]));
         let allow = rules(&settings, "allow");
         assert_eq!(
             allow,

@@ -1,7 +1,7 @@
 # Routines: what a place has (`inventory.rs`)
 
 What a routine can be given depends on where it runs: a project folder or the
-office folder. `Inventories::of(place, fresh)` answers with an `Inventory`:
+office folder. `Inventories::of(place, ours, fresh)` answers with an `Inventory`:
 the CLI's version, the MCP servers with their status and tools, and the skills.
 The screen asks it for the tool
 picker, and every [run](routines.md#a-run) with `fresh`.
@@ -13,8 +13,10 @@ One headless run in that folder, over the same login shell as the
 function that picks a config folder counts), with the default setting sources:
 
 ```
-claude -p --input-format stream-json --output-format stream-json --verbose --no-session-persistence
+claude -p --input-format stream-json --output-format stream-json --verbose --no-session-persistence --settings '{"disableAllHooks":true,"disabledMcpjsonServers":[…]}'
 ```
+
+In the office folder (`ours`) with `--setting-sources user`, as its agents have.
 
 It is asked over the control channel: `initialize` (version, account, slash
 commands), then `mcp_status` until no server is `pending`, at most 10 s in all.
@@ -29,6 +31,28 @@ the shell gets `+m`.
 
 An answer is kept a minute per place (`fresh` skips it), one run per place at a
 time. An error is Podium's own text.
+
+## What the user agreed to
+
+Headless the CLI asks nobody anything: it runs the hooks and starts every
+`.mcp.json` server of any folder. So, for a project, before that run:
+
+- **Hooks**: none run, also not the user's (`disableAllHooks`). In the routine's
+  own run they do.
+- **Trust**: a folder that Claude Code does not trust is refused, with what to
+  do. Only the CLI knows which config folder counts, so it is asked: `claude
+  --plugin-dir <Probe> mcp get plugin:podium-trust:none`. In an untrusted folder
+  it says "not trusted", else that the server, which does not exist, failed. It
+  runs nothing of the folder. Any other answer is refused too.
+- **`.mcp.json` servers**, of the folder and all above it: `claude mcp get <name>`
+  tells per server whether the user approved it; it starts only those. The others
+  go in `disabledMcpjsonServers`, so they do not start, and are on the list as
+  `notApproved` (or `disabled`) without tools. A server of the user's own with the
+  same name stays. An approved one gets 5 s to answer (`MCP_TIMEOUT`).
+- The run gets the same names in its own settings (`deniedProjectServers`), or the
+  CLI would ask about them and nobody would answer.
+
+The file is read only for the names. One that cannot be read refuses the place.
 
 ## What is taken
 
@@ -49,9 +73,13 @@ passed on, as it can quote the input.
 
 ## Limits
 
-- Listing runs the folder's hooks and project `.mcp.json` servers, and `-p`
-  asks no folder trust. Ask only for a place an agent of the user's starts in,
-  and scrub the office folder first ([helpers](helpers.md#shared-workspace)).
+- Approved servers do start for a look, and the office folder has to be scrubbed
+  first ([helpers](helpers.md#shared-workspace)).
+- Claude Code cannot remember trust for the home folder itself, so a project there
+  has no routines.
+- A user who always runs with permissions bypassed is never asked about project
+  servers. They approve one with `enabledMcpjsonServers` in their settings, or by
+  starting `claude` once without that.
 - In WSL mode with `nativeDriveProjects`, a Windows-drive project is still
   listed in the distro, though its agents run natively.
 - Only Claude Code 2.1.358 has been tried.

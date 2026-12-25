@@ -108,7 +108,13 @@ export interface InventoryTool {
 
 export interface InventoryServer {
   name: string;
-  status: "connected" | "pending" | "failed" | "needsAuth" | "disabled";
+  status:
+    | "connected"
+    | "pending"
+    | "failed"
+    | "needsAuth"
+    | "disabled"
+    | "notApproved";
   tools: InventoryTool[];
 }
 

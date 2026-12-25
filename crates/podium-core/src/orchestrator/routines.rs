@@ -336,7 +336,7 @@ impl Orchestrator {
         fresh: bool,
     ) -> CoreResult<Inventory> {
         let (folder, _) = self.routine_folder(place).map_err(refused)?;
-        let found = self.inventories().of(&folder, fresh).await;
+        let found = self.inventories().of(&folder, ours(place), fresh).await;
         found.map_err(refused)
     }
 
@@ -662,7 +662,10 @@ impl Orchestrator {
         };
         let grant = fields.tools.grant();
         grant.check_place(CLAUDE_CODE.id, wsl).map_err(said)?;
-        let there = self.inventories().of(&folder, true).await;
+        let there = self
+            .inventories()
+            .of(&folder, ours(&fields.place), true)
+            .await;
         let there = there.map_err(|why| format!("{}.", sentence(why)))?;
         let version = format!("{} (Claude Code)", there.cli_version);
         check_version(Some(&version)).map_err(said)?;
@@ -851,6 +854,11 @@ impl Orchestrator {
     }
 }
 
+/// Whether the folder of `place` is Podium's own.
+fn ours(place: &RoutinePlace) -> bool {
+    *place == RoutinePlace::Office
+}
+
 fn skipped(at: DateTime<Utc>, why: &str) -> RoutineRun {
     RoutineRun {
         at,
@@ -881,6 +889,10 @@ fn not_there(server: &InventoryServer) -> Option<String> {
         ServerStatus::Failed => Some(format!("{name} could not be reached.")),
         ServerStatus::NeedsAuth => Some(format!("{name} wants you to sign in again.")),
         ServerStatus::Disabled => Some(format!("{name} is switched off in Claude Code.")),
+        ServerStatus::NotApproved => Some(format!(
+            "{name} is not approved in Claude Code yet: start an agent in the project and say yes \
+             when Claude Code asks about it."
+        )),
     }
 }
 
@@ -921,6 +933,7 @@ fn with_denied(mut grant: ToolGrant, there: &Inventory) -> Result<ToolGrant, Str
         }
         grant.denied_tools.extend(others);
     }
+    grant.denied_project_servers = there.unapproved.clone();
     grant.denied_servers.retain(|name| {
         fits(ToolGrant {
             denied_servers: vec![name.clone()],
@@ -964,8 +977,11 @@ mod tests {
                 server("claude.ai Slack", Connected, &["read", "send"]),
                 server("notes", Connected, &["look"]),
                 server("notes__old", NeedsAuth, &[]),
+                server("shared", NotApproved, &[]),
             ],
             skills: vec![],
+            // The user has one of their own with that name too.
+            unapproved: vec!["notes".to_string(), "shared".to_string()],
         };
         let chosen = |tools: &[&str]| {
             let grant = ToolGrant {
@@ -978,13 +994,21 @@ mod tests {
         assert_eq!(grant.mcp, ["mcp__claude_ai_Slack__read"]);
         let denied = ["mcp__claude_ai_Slack__send", "mcp__notes__look"];
         assert_eq!(grant.denied_tools, denied);
-        assert_eq!(grant.denied_servers, ["notes", "notes__old"]);
+        assert_eq!(grant.denied_servers, ["notes", "notes__old", "shared"]);
+        let own = chosen(&["mcp__notes__look"]).unwrap();
+        assert_eq!(own.denied_project_servers, ["notes", "shared"]);
+        assert!(!own.denied_servers.contains(&"notes".to_string()));
 
         for (tool, why) in [
             ("mcp__notes__gone", "notes has no tool gone any more."),
             (
                 "mcp__notes__old__look",
                 "notes__old wants you to sign in again.",
+            ),
+            (
+                "mcp__shared__look",
+                "shared is not approved in Claude Code yet: start an agent in the project and say \
+                 yes when Claude Code asks about it.",
             ),
             (
                 "mcp__mail__send",

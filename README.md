@@ -453,6 +453,10 @@ office), a model, a schedule or only by hand, and exactly the tools you give it.
   run, on a day and in the hours of the schedule. A run is also skipped, with the
   reason, when its project is not open or a chosen server is down (because its
   app is closed, say).
+- **What you did not agree to stays off.** A project needs your trust in Claude
+  Code first: start an agent there once and say yes. The same goes for each MCP
+  server in its `.mcp.json`; until then the list shows it as *Not approved in
+  Claude Code yet*.
 - **The list** shows each routine's next and last run, with **Run now** and a
   switch for its schedule. A routine keeps its last 20 runs.
 
