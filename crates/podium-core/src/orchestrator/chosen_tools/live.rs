@@ -1,6 +1,8 @@
 //! Whether the lock holds in the real Claude Code. By hand, about three minutes:
 //! `cargo test -p podium-core --lib live_chosen -- --ignored --nocapture`
-//! `PODIUM_LIVE_CASE=shell` runs only the cases with that in their name.
+//! `PODIUM_LIVE_CASE=shell` runs only the cases with that in their name. More
+//! than one test at a time needs `--test-threads=1`: they set the environment of
+//! the whole process, such as the config folder, and undo each other's.
 //!
 //! The CLI runs in Podium's own PTY with a config folder of its own. A model
 //! would be polite, so in the first test a script takes its place and makes
