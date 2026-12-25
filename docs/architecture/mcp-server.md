@@ -15,7 +15,7 @@ Podium manages. It is rmcp streamable-HTTP nested in axum on `127.0.0.1:0`
 | `list_projects` | List projects. |
 | `list_processes` | List processes. An agent comes without its `command`, which holds its whole prompt; so it does from every tool that returns a process. |
 | `get_process_status` | Status of one process, a helper's without its task. |
-| `get_process_output` | Tail, ANSI-stripped, default 100 / max 2000 lines. |
+| `get_process_output` | Tail, ANSI-stripped, default 100 / max 2000 lines. The agent of a [colleague's job](jobs.md#who-asks) shows its own to nobody else, and every tool names it "A colleague's request". |
 | `spawn_agent` | Its `args` param sets the model/reasoning effort for that agent, e.g. `["--model", "opus"]`. |
 | `start_process` | Start a process. |
 | `stop_process` | Stop a process. |

@@ -52,6 +52,7 @@ mod office;
 mod outbox;
 mod overlap;
 mod trust;
+pub(crate) use overlap::COLLEAGUES_JOB;
 
 pub use delivery::Delivery;
 pub use lifecycle::JobWatchConfig;
@@ -209,6 +210,8 @@ struct ManagedProcess {
     caller_key: Option<String>,
     /// For an agent on a colleague's job: started so that it can only read.
     only_reads: bool,
+    /// For the agent of a colleague's job, whatever it may do.
+    for_colleague: bool,
     /// The job it was started for, which knows it only a moment later.
     job: Option<JobId>,
 }
@@ -730,6 +733,13 @@ impl Orchestrator {
                     .is_some_and(|k| crate::mcp::constant_time_eq(k.as_bytes(), key.as_bytes()))
             })
             .map(|(id, _)| *id)
+    }
+
+    /// Whether `id` is the agent of a colleague's job. Its name is the title of
+    /// what they asked, and what it prints is about that too.
+    pub(crate) fn for_colleague(&self, id: ProcessId) -> bool {
+        let inner = self.inner.lock().expect(LOCK_POISONED);
+        inner.processes.get(&id).is_some_and(|p| p.for_colleague)
     }
 
     /// Whether `id` is a helper.
@@ -2679,6 +2689,7 @@ impl Orchestrator {
                 p.spawn_worktree_name = worktree_name.clone();
                 p.caller_key = Some(caller_key.clone());
                 p.only_reads = only_reads;
+                p.for_colleague = from_colleague;
                 p.job = job;
             }
             // Admitted under the same lock as the insert, so two spawns
@@ -4783,6 +4794,7 @@ fn insert_process(
             session: None,
             caller_key: None,
             only_reads: false,
+            for_colleague: false,
             job: None,
         },
     );

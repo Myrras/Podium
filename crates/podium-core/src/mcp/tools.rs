@@ -25,7 +25,7 @@ use super::job_tools::{ANSWER_WAIT, JOB_TOOLS, PROJECT_JOB_TOOLS};
 use crate::error::CoreError;
 use crate::ids::{ProcessId, ProjectId, ScratchpadId, TodoId};
 use crate::jobs::defuse;
-use crate::orchestrator::Orchestrator;
+use crate::orchestrator::{Orchestrator, COLLEAGUES_JOB};
 
 /// Default number of trailing lines returned by `get_process_output`.
 const DEFAULT_OUTPUT_LINES: usize = 100;
@@ -415,11 +415,16 @@ impl PodiumTools {
                 "{tool} is not available to a lookup: it only reads, and hands in its own result"
             ));
         }
-        if tool != "stop_process" {
+        if tool != "stop_process" && tool != "get_process_output" {
             return None;
         }
         let args = request.arguments.as_ref()?;
         let target = ProcessId::from_str(args.get("process_id")?.as_str()?).ok()?;
+        if tool == "get_process_output" {
+            return (agent != Some(target) && self.orchestrator.for_colleague(target)).then(|| {
+                "the output of an agent on a colleague's job is not shown to others".to_string()
+            });
+        }
         (caller != Some(target) && self.orchestrator.is_subagent(target))
             .then(|| "a helper is stopped by Podium or the user, not by another agent".to_string())
     }
@@ -438,7 +443,7 @@ impl PodiumTools {
     ) -> Result<CallToolResult, McpError> {
         let project_id = p.project_id.as_deref().map(parse_project_id).transpose()?;
         let processes = self.orchestrator.list_processes(project_id);
-        json_result(&processes.iter().map(without_prompt).collect::<Vec<_>>())
+        json_result(&processes.iter().map(|p| self.shown(p)).collect::<Vec<_>>())
     }
 
     #[tool(description = "Get the current status snapshot of one process.")]
@@ -447,7 +452,7 @@ impl PodiumTools {
         Parameters(p): Parameters<ProcessParams>,
     ) -> Result<CallToolResult, McpError> {
         let id = parse_process_id(&p.process_id)?;
-        json_result(&without_prompt(&self.find_process(id)?))
+        json_result(&self.shown(&self.find_process(id)?))
     }
 
     #[tool(
@@ -512,7 +517,7 @@ impl PodiumTools {
             )
             .await
             .map_err(core_error)?;
-        json_result(&without_prompt(&self.find_process(id)?))
+        json_result(&self.shown(&self.find_process(id)?))
     }
 
     #[tool(
@@ -650,7 +655,7 @@ impl PodiumTools {
             .start_process(id)
             .await
             .map_err(core_error)?;
-        json_result(&without_prompt(&self.find_process(id)?))
+        json_result(&self.shown(&self.find_process(id)?))
     }
 
     #[tool(
@@ -665,7 +670,7 @@ impl PodiumTools {
             .stop_process(id)
             .await
             .map_err(core_error)?;
-        json_result(&without_prompt(&self.find_process(id)?))
+        json_result(&self.shown(&self.find_process(id)?))
     }
 
     #[tool(
@@ -685,7 +690,7 @@ impl PodiumTools {
             )
             .await
             .map_err(core_error)?;
-        json_result(&without_prompt(&self.find_process(spawned)?))
+        json_result(&self.shown(&self.find_process(spawned)?))
     }
 
     #[tool(description = "Restart a process: stop it if running, wait for exit, start again.")]
@@ -698,7 +703,7 @@ impl PodiumTools {
             .restart_process(id)
             .await
             .map_err(core_error)?;
-        json_result(&without_prompt(&self.find_process(id)?))
+        json_result(&self.shown(&self.find_process(id)?))
     }
 
     #[tool(
@@ -751,9 +756,11 @@ impl PodiumTools {
                     .iter()
                     .find(|t| t.id == id)
                     .ok_or_else(|| core_error(CoreError::TodoNotFound))?;
-                json_result(todo)
+                json_result(&self.unnamed(todo))
             }
-            None => json_result(&todos.iter().map(without_comments).collect::<Vec<_>>()),
+            None => {
+                json_result(&self.unnamed(&todos.iter().map(without_comments).collect::<Vec<_>>()))
+            }
         }
     }
 
@@ -765,12 +772,14 @@ impl PodiumTools {
         Parameters(p): Parameters<AddTodoParams>,
     ) -> Result<CallToolResult, McpError> {
         let project_id = parse_project_id(&p.project_id)?;
-        json_result(&without_comments(
-            &self
-                .orchestrator
-                .add_todo(project_id, &p.text, p.description.as_deref())
-                .map_err(core_error)?,
-        ))
+        json_result(
+            &self.unnamed(&without_comments(
+                &self
+                    .orchestrator
+                    .add_todo(project_id, &p.text, p.description.as_deref())
+                    .map_err(core_error)?,
+            )),
+        )
     }
 
     #[tool(description = "Mark a to-do item as done. Returns the updated to-do.")]
@@ -792,7 +801,7 @@ impl PodiumTools {
             self.orchestrator
                 .agent_finished(agent, &format!("Completed to-do: {}", info.text));
         }
-        json_result(&without_comments(&info))
+        json_result(&self.unnamed(&without_comments(&info)))
     }
 
     #[tool(
@@ -804,12 +813,14 @@ impl PodiumTools {
     ) -> Result<CallToolResult, McpError> {
         let project_id = parse_project_id(&p.project_id)?;
         let todo_id = parse_todo_id(&p.todo_id)?;
-        json_result(&without_comments(
-            &self
-                .orchestrator
-                .set_todo_archived(project_id, todo_id, p.archived)
-                .map_err(core_error)?,
-        ))
+        json_result(
+            &self.unnamed(&without_comments(
+                &self
+                    .orchestrator
+                    .set_todo_archived(project_id, todo_id, p.archived)
+                    .map_err(core_error)?,
+            )),
+        )
     }
 
     #[tool(
@@ -822,12 +833,14 @@ impl PodiumTools {
         let project_id = parse_project_id(&p.project_id)?;
         let todo_id = parse_todo_id(&p.todo_id)?;
         let process_id = parse_process_id(&p.process_id)?;
-        json_result(&without_comments(
-            &self
-                .orchestrator
-                .assign_todo(project_id, todo_id, process_id)
-                .map_err(core_error)?,
-        ))
+        json_result(
+            &self.unnamed(&without_comments(
+                &self
+                    .orchestrator
+                    .assign_todo(project_id, todo_id, process_id)
+                    .map_err(core_error)?,
+            )),
+        )
     }
 
     /// Renames the agent in Podium and, for a Claude Code agent with Podium's
@@ -842,12 +855,8 @@ impl PodiumTools {
         Parameters(p): Parameters<RenameSessionParams>,
     ) -> Result<CallToolResult, McpError> {
         let process_id = parse_process_id(&p.process_id)?;
-        json_result(
-            &self
-                .orchestrator
-                .rename_process(process_id, &p.name)
-                .map_err(core_error)?,
-        )
+        let renamed = self.orchestrator.rename_process(process_id, &p.name);
+        json_result(&self.shown(&renamed.map_err(core_error)?))
     }
 
     #[tool(
@@ -859,17 +868,19 @@ impl PodiumTools {
     ) -> Result<CallToolResult, McpError> {
         let project_id = parse_project_id(&p.project_id)?;
         let todo_id = parse_todo_id(&p.todo_id)?;
-        json_result(&without_comments(
-            &self
-                .orchestrator
-                .update_todo(
-                    project_id,
-                    todo_id,
-                    p.text.as_deref(),
-                    p.description.as_deref(),
-                )
-                .map_err(core_error)?,
-        ))
+        json_result(
+            &self.unnamed(&without_comments(
+                &self
+                    .orchestrator
+                    .update_todo(
+                        project_id,
+                        todo_id,
+                        p.text.as_deref(),
+                        p.description.as_deref(),
+                    )
+                    .map_err(core_error)?,
+            )),
+        )
     }
 
     #[tool(
@@ -882,12 +893,14 @@ impl PodiumTools {
         let project_id = parse_project_id(&p.project_id)?;
         let todo_id = parse_todo_id(&p.todo_id)?;
         let author = comment_author(p.author.as_deref());
-        json_result(&without_comments(
-            &self
-                .orchestrator
-                .comment_todo(project_id, todo_id, author, &p.text)
-                .map_err(core_error)?,
-        ))
+        json_result(
+            &self.unnamed(&without_comments(
+                &self
+                    .orchestrator
+                    .comment_todo(project_id, todo_id, author, &p.text)
+                    .map_err(core_error)?,
+            )),
+        )
     }
 
     #[tool(
@@ -900,12 +913,14 @@ impl PodiumTools {
         let project_id = parse_project_id(&p.project_id)?;
         let todo_id = parse_todo_id(&p.todo_id)?;
         let label = p.label.as_deref().unwrap_or("");
-        json_result(&without_comments(
-            &self
-                .orchestrator
-                .add_todo_link(project_id, todo_id, label, &p.url)
-                .map_err(core_error)?,
-        ))
+        json_result(
+            &self.unnamed(&without_comments(
+                &self
+                    .orchestrator
+                    .add_todo_link(project_id, todo_id, label, &p.url)
+                    .map_err(core_error)?,
+            )),
+        )
     }
 
     #[tool(description = "List a project's active (non-archived) scratchpads.")]
@@ -915,10 +930,12 @@ impl PodiumTools {
     ) -> Result<CallToolResult, McpError> {
         let project_id = parse_project_id(&p.project_id)?;
         json_result(
-            &self
-                .orchestrator
-                .list_scratchpads(project_id)
-                .map_err(core_error)?,
+            &self.unnamed(
+                &self
+                    .orchestrator
+                    .list_scratchpads(project_id)
+                    .map_err(core_error)?,
+            ),
         )
     }
 
@@ -932,10 +949,12 @@ impl PodiumTools {
         let project_id = parse_project_id(&p.project_id)?;
         let author = p.author.as_deref().unwrap_or("agent");
         json_result(
-            &self
-                .orchestrator
-                .add_scratchpad(project_id, author)
-                .map_err(core_error)?,
+            &self.unnamed(
+                &self
+                    .orchestrator
+                    .add_scratchpad(project_id, author)
+                    .map_err(core_error)?,
+            ),
         )
     }
 
@@ -951,10 +970,18 @@ impl PodiumTools {
         let expected_updated_at = parse_timestamp(&p.expected_updated_at)?;
         let author = p.author.as_deref().unwrap_or("agent");
         json_result(
-            &self
-                .orchestrator
-                .update_scratchpad_content(project_id, id, &p.content, expected_updated_at, author)
-                .map_err(core_error)?,
+            &self.unnamed(
+                &self
+                    .orchestrator
+                    .update_scratchpad_content(
+                        project_id,
+                        id,
+                        &p.content,
+                        expected_updated_at,
+                        author,
+                    )
+                    .map_err(core_error)?,
+            ),
         )
     }
 
@@ -966,10 +993,12 @@ impl PodiumTools {
         let project_id = parse_project_id(&p.project_id)?;
         let id = parse_scratchpad_id(&p.id)?;
         json_result(
-            &self
-                .orchestrator
-                .add_scratchpad_tag(project_id, id, &p.tag)
-                .map_err(core_error)?,
+            &self.unnamed(
+                &self
+                    .orchestrator
+                    .add_scratchpad_tag(project_id, id, &p.tag)
+                    .map_err(core_error)?,
+            ),
         )
     }
 
@@ -983,10 +1012,12 @@ impl PodiumTools {
         let project_id = parse_project_id(&p.project_id)?;
         let id = parse_scratchpad_id(&p.id)?;
         json_result(
-            &self
-                .orchestrator
-                .remove_scratchpad_tag(project_id, id, &p.tag)
-                .map_err(core_error)?,
+            &self.unnamed(
+                &self
+                    .orchestrator
+                    .remove_scratchpad_tag(project_id, id, &p.tag)
+                    .map_err(core_error)?,
+            ),
         )
     }
 
@@ -998,10 +1029,12 @@ impl PodiumTools {
         let project_id = parse_project_id(&p.project_id)?;
         let id = parse_scratchpad_id(&p.id)?;
         json_result(
-            &self
-                .orchestrator
-                .set_scratchpad_archived(project_id, id, p.archived)
-                .map_err(core_error)?,
+            &self.unnamed(
+                &self
+                    .orchestrator
+                    .set_scratchpad_archived(project_id, id, p.archived)
+                    .map_err(core_error)?,
+            ),
         )
     }
 
@@ -1014,6 +1047,37 @@ impl PodiumTools {
 }
 
 impl PodiumTools {
+    /// A process as other sessions may see it: [`without_prompt`], and an agent
+    /// on a colleague's job under a name that says nothing about it.
+    fn shown(&self, info: &crate::process::ProcessInfo) -> serde_json::Value {
+        let mut shown = without_prompt(info);
+        if self.orchestrator.for_colleague(info.id) {
+            shown["name"] = COLLEAGUES_JOB.into();
+        }
+        shown
+    }
+
+    /// A to-do or scratchpad, or a list of them: the agent it is assigned to is
+    /// named as in [`Self::shown`].
+    fn unnamed(&self, value: &impl serde::Serialize) -> serde_json::Value {
+        let mut value = serde_json::to_value(value).unwrap_or_default();
+        let items = match &mut value {
+            serde_json::Value::Array(items) => items.iter_mut().collect(),
+            item => vec![item],
+        };
+        for item in items {
+            let Some(agent) = item.get_mut("assignedAgent") else {
+                continue;
+            };
+            let id = agent["processId"].as_str();
+            let id = id.and_then(|id| ProcessId::from_str(id).ok());
+            if id.is_some_and(|id| self.orchestrator.for_colleague(id)) {
+                agent["name"] = COLLEAGUES_JOB.into();
+            }
+        }
+        value
+    }
+
     /// Every tool the server has: the ones here plus [`super::job_tools`].
     fn router() -> ToolRouter<Self> {
         Self::tool_router() + Self::job_tool_router()

@@ -732,6 +732,14 @@ gone is not restored.
 Known limits: a shell alias or function called `claude` that adds flags is outside
 Podium's control; the user's own deny rules do not load.
 
+**Seen by others.** Its agent is named after the title of their request, and its
+terminal is about it. So over MCP it is "A colleague's request" to everyone, in
+a process and in the agent a to-do or scratchpad is assigned to
+(`PodiumTools::shown`, `unnamed`), and `get_process_output` of it is refused to
+all but itself, external apps included, also once changes are allowed
+(`ManagedProcess::for_colleague`). A worktree it makes then has the name it
+chose, as in git.
+
 **Allow changes** (`job_allow_changes`, only from the UI) sets
 `changesAllowed` for the job. The agent is stopped and comes back on the same
 session with the rights of the user's own jobs, and reads so in a message from
