@@ -63,7 +63,7 @@ the frontend's, all behind the "Desktop notifications" setting:
 
 | What | From | Not when |
 | ---- | ---- | -------- |
-| a job needs the user or has its result | `jobStore.ts` | the window is in front |
+| a job needs the user, has its result or has a message to send | `jobStore.ts`, once; also for a job it first hears of after missed events | the window is in front, it is the first list after the window loads, or that new job is `seen` |
 | an agent waits at a prompt | `agentActivityStore.ts`, once per episode | the user views it, or it is on a job (that says so itself), unless the job waits for a colleague |
 | an agent crashed | `noteCrash` in `agentActivityStore.ts`, on `process:status` | the same |
 | an agent without a job finished | `agentFinished` | the user views it; a second one within a minute (its to-do and its result) |

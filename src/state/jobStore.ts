@@ -48,6 +48,8 @@ interface JobStoreState {
   order: JobId[];
   /** Only the threads loaded so far. */
   threads: Record<JobId, ThreadEntry[]>;
+  /** Whether a whole list has come in yet, from a `load` or a snapshot. */
+  loaded: boolean;
   /** Load the list (on app start). */
   load: () => Promise<void>;
   /** Goes up with every `resync`; an open thread loads itself again then. */
@@ -90,6 +92,7 @@ function withJobs(s: JobStoreState, list: JobSummary[]) {
   // A job dropped at the cap takes its thread with it.
   const threads = Object.entries(s.threads).filter(([id]) => jobs[id]);
   return {
+    loaded: true,
     jobs,
     order: list.map((j) => j.id),
     threads: Object.fromEntries(threads),
@@ -98,22 +101,27 @@ function withJobs(s: JobStoreState, list: JobSummary[]) {
 
 /**
  * One desktop ping per job that starts to need the user, while they are
- * elsewhere. A job not seen before is no news: the list was not loaded yet.
+ * elsewhere. The first list is no news: the window (re)loaded, and the user was
+ * told before. A job that is new after that is, unless they have seen it.
  */
-function notifyJobs(before: Record<JobId, JobSummary>, jobs: JobSummary[]) {
+function notifyJobs(
+  { loaded, jobs: before }: JobStoreState,
+  jobs: JobSummary[],
+) {
+  if (!loaded) return;
   // `proactive` is the "Desktop notifications" setting.
   if (document.hasFocus() || !useAssistantStore.getState().proactive) return;
   for (const job of jobs) {
-    const was = before[job.id]?.state;
-    if (was === undefined) continue;
+    const was = before[job.id];
+    if (!was && job.seen) continue;
     // A message for a colleague that only goes out once the user sends it: with
     // a result it says more than that there is one.
     const out = unsent(job);
-    if (out && unsent(before[job.id])?.id !== out.id) {
+    if (out && (!was || unsent(was)?.id !== out.id)) {
       notifyAssistant("Needs you", `${job.title}: ${out.text}`);
       continue;
     }
-    if (was === job.state) continue;
+    if (was?.state === job.state) continue;
     if (job.state === "needsYou")
       notifyAssistant(
         "Needs you",
@@ -138,6 +146,7 @@ export const useJobStore = create<JobStoreState>((set, get) => ({
   jobs: {},
   order: [],
   threads: {},
+  loaded: false,
 
   load: async () => {
     const gen = snapshotGen;
@@ -146,7 +155,7 @@ export const useJobStore = create<JobStoreState>((set, get) => ({
       const jobs = await jobsList();
       // A snapshot that landed while this was in flight is newer.
       if (gen !== snapshotGen || mine !== lastLoad) return;
-      notifyJobs(get().jobs, jobs);
+      notifyJobs(get(), jobs);
       set((s) => withJobs(s, jobs));
     } catch (e) {
       toastError("Could not load jobs", toIpcError(e).message);
@@ -216,7 +225,7 @@ export const useJobStore = create<JobStoreState>((set, get) => ({
 
   applyJobs: (jobs) => {
     snapshotGen++;
-    notifyJobs(get().jobs, jobs);
+    notifyJobs(get(), jobs);
     set((s) => withJobs(s, jobs));
   },
 
