@@ -758,19 +758,31 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn on_a_colleagues_job_only_the_folder_of_that_job_is_added() {
+        // Reached through a symlink, so written in two ways on any platform.
         let dir = tempfile::tempdir().unwrap();
-        let rig = open(dir.path()).await;
-        project(&rig).await;
-        // Podium's data is in this one's folder.
-        std::fs::write(dir.path().join("podium.yml"), "name: home\n").unwrap();
-        rig.orch
-            .open_project(dir.path().to_path_buf())
-            .await
-            .unwrap();
-        let data = crate::agent::absolute_path_rule(&dir.path().to_string_lossy());
-        for (place, added) in [("webshop", true), ("home", false), ("office", true)] {
+        let home = dir.path().canonicalize().unwrap().join("home");
+        std::fs::create_dir_all(home.join("podium-data")).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&home, &link).unwrap();
+        let data = link.join("podium-data");
+        let shop = dir.path().join("shop");
+        std::fs::create_dir(&shop).unwrap();
+        let rig = open(&data).await;
+        // Podium's data is in the folder of the second, and is that of the last.
+        for (name, root) in [("shop", &shop), ("home", &home), ("data", &data)] {
+            std::fs::write(root.join("podium.yml"), format!("name: {name}\n")).unwrap();
+            rig.orch.open_project(root.clone()).await.unwrap();
+        }
+        let spelled = [data.clone(), home.join("podium-data")];
+        let spelled = spelled.map(|p| crate::agent::absolute_path_rule(&p.to_string_lossy()));
+        for (place, added) in [
+            ("shop", true),
+            ("home", false),
+            ("data", false),
+            ("office", true),
+        ] {
             let id = from(&rig, "Ada", place).await;
-            let folder = dir.path().join("job-files").join(id.to_string());
+            let folder = data.join("job-files").join(id.to_string());
             std::fs::create_dir_all(&folder).unwrap();
             // Whatever ends up in the notes: that is not for a colleague.
             rig.orch
@@ -790,8 +802,12 @@ mod tests {
             assert!(rules(&argv, "allow").is_empty());
             let denied = rules(&argv, "deny");
             let has = |rule: String| denied.contains(&rule);
-            assert!(has(format!("Read({data}/mcp/**)")));
-            assert_eq!(has(format!("Read({data}/**)")), !added, "{place}");
+            for data in &spelled {
+                assert!(has(format!("Read({data}/mcp/**)")));
+                assert_eq!(has(format!("Read({data}/**)")), !added, "{place}");
+                // In the office it cannot leave its own folder.
+                assert_eq!(has(format!("Read({data}/*.json*)")), place == "shop");
+            }
         }
         rig.stop().await;
     }

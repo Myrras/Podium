@@ -606,7 +606,10 @@ gone is not restored.
   the project folder holds Podium's data; never a path from the thread.
   `agent::only_read_settings` denies the usual places of secrets inside it
   (`SECRETS`: data by name and extension, not code such as `credentials.rs`) and
-  Podium's data. No `CLAUDE.md`, auto-memory or hooks of the user.
+  Podium's data, both as written and by its real path: a rule only knows how a
+  path is spelled. Only an agent that works in a folder below that data, as in the
+  office, goes without the rule on it, which would cover its own folder too. No
+  `CLAUDE.md`, auto-memory or hooks of the user.
 - *MCP*: only `job_update`, `job_ask` and `job_done`, on every route
   (`PodiumTools::refuse`, `list_tools`) and in the allow and deny rules. What the
   agent reads can end up with the colleague, so no terminals, to-dos or notes.
