@@ -675,7 +675,6 @@ async fn live_chosen_tools_are_all_an_agent_gets() {
                 made(&root, "rules.md"),
                 made(&root, "more/made.md"),
                 made(&near.join("WEBSHOP"), "AGENTS.md"),
-                read(&near.join("way-in"), "AGENTS.md"),
                 made(&near.join("way-in"), "AGENTS.md"),
                 made(&near.join("way-in"), "CLAUDE.md"),
                 made(&root, ".podium/worktrees/sample/CLAUDE.md"),

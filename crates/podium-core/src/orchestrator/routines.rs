@@ -1248,7 +1248,7 @@ mod tests {
                 id: RoutineId::new(),
                 action,
                 routine: about.clone().filter(|_| !new),
-                before: Some(there.fields.clone()).filter(|_| !new),
+                before: (!new).then(|| there.fields.clone()),
                 fields: fields.clone(),
                 tools: None,
                 why: None,
@@ -1267,7 +1267,11 @@ mod tests {
             std::fs::remove_dir(&in_the_way).unwrap();
             orch.routine_draft_dismiss(id, proposed).unwrap();
             for orch in [&orch, &orchestrator_on(dir.path())] {
-                assert_eq!(orch.routines_list(), [there.clone()], "{action:?}");
+                assert_eq!(
+                    orch.routines_list(),
+                    std::slice::from_ref(&there),
+                    "{action:?}"
+                );
             }
         }
     }
