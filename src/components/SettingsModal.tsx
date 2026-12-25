@@ -593,6 +593,7 @@ function ColleaguesSection() {
       </small>
       {trusted.map((c) => {
         const source = SOURCE_LABELS[c.source] ?? c.source;
+        const place = placeOf(c.source, c.conversation);
         return (
           <div
             key={`${c.source} ${c.id}`}
@@ -619,14 +620,21 @@ function ColleaguesSection() {
               person={c.id}
             />
             {hasNamesake(c) && <Namesake />}
-            <SettingToggle
-              label="Answers go out by themselves"
-              help="Only in a direct message, the one where you started trusting them. Short questions go there by themselves too. In a channel or group everything the agent writes waits for you."
-              value={c.autoAnswer}
-              onChange={(enabled) =>
-                run(assistantColleagueAutoAnswer(c.source, c.id, enabled))
-              }
-            />
+            {place === "direct message" ? (
+              <SettingToggle
+                label="Answers go out by themselves"
+                help="Only in this direct message. Short questions always go there by themselves."
+                value={c.autoAnswer}
+                onChange={(enabled) =>
+                  run(assistantColleagueAutoAnswer(c.source, c.id, enabled))
+                }
+              />
+            ) : (
+              <small className={styles.rowHelp}>
+                You trusted them in a {place ?? "place Podium does not know"},
+                so everything the agent writes waits for you.
+              </small>
+            )}
           </div>
         );
       })}

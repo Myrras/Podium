@@ -555,6 +555,35 @@ describe("SettingsModal — Assistant tab", () => {
     });
   });
 
+  it.each([
+    ["slack", "G1", "in a group chat, so"],
+    ["slack", "C1", "in a channel, so"],
+    ["teams", "19:ab@thread.v2", "in a group chat, so"],
+    ["teams", "19:ab@thread.tacv2", "in a channel, so"],
+    ["teams", "elsewhere", "in a place Podium does not know, so"],
+  ])(
+    "has no switch for answers to someone trusted in %s %s",
+    async (source, conversation, where) => {
+      const base = invoke.getMockImplementation()!;
+      onTestFinished(() => void invoke.mockImplementation(base));
+      invoke.mockImplementation((cmd, args) =>
+        cmd === "assistant_colleagues_get"
+          ? Promise.resolve({
+              ...sampleColleagues,
+              trusted: [{ ...ada, source, conversation, autoAnswer: true }],
+            })
+          : base(cmd, args),
+      );
+      render(<SettingsModal open onClose={() => undefined} />);
+      fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
+      const card = await screen.findByRole("group", { name: /^Ada/ });
+      expect(card).toHaveTextContent(
+        `You trusted them ${where} everything the agent writes waits for you.`,
+      );
+      expect(within(card).queryByRole("switch")).toBeNull();
+    },
+  );
+
   it("shows where colleagues write by id, and warns of a name that is taken", async () => {
     const grace = sampleColleagues.known[0]!;
     const taken = { ...grace, job: "job-8", name: "ＡDA", id: "8" };
