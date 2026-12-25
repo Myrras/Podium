@@ -80,6 +80,37 @@ fn git(wsl: Option<&WslBackend>, root: &Path, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// Settings for one git call that keep the programs of the repository's own
+/// config from running: its hooks, `core.fsmonitor` and the filters. They can be
+/// files in the checkout, which an agent without a shell may have changed.
+/// `None` when it cannot be told which there are.
+// shortcut: not the filters of a submodule's own config, ask each submodule for
+// those when somebody has them.
+fn without_programs(wsl: Option<&WslBackend>, root: &Path) -> Option<Vec<String>> {
+    let names = git(wsl, root, &["config", "--list", "--name-only", "-z"])?;
+    let names = names
+        .split('\0')
+        .filter_map(|key| key.strip_prefix("filter."));
+    let filters: BTreeSet<&str> = names
+        .filter_map(|key| Some(key.rsplit_once('.')?.0))
+        .collect();
+    let mut args = Vec::new();
+    let mut set = |setting: String| args.extend(["-c".to_string(), setting]);
+    set("core.hooksPath=/dev/null".to_string());
+    set("core.fsmonitor=false".to_string());
+    for name in filters {
+        // Git would take the first `=` for the end of the key.
+        if name.contains('=') {
+            tracing::warn!("a git filter with this name cannot be switched off: no git here");
+            return None;
+        }
+        for off in ["clean=", "smudge=", "process=", "required=false"] {
+            set(format!("filter.{name}.{off}"));
+        }
+    }
+    Some(args)
+}
+
 /// The current branch checked out at `cwd`, or `None` when it is not a git
 /// repository or is in a detached HEAD (`rev-parse` yields the literal
 /// `HEAD`). Shells out to git — call from a blocking-friendly context.
@@ -132,25 +163,31 @@ pub(crate) fn checkout(wsl: Option<&WslBackend>, folder: &Path) -> Option<Checko
 /// repository; a rename counts as both names. What is not committed, and in a
 /// linked worktree also the commits only its own branch has: the main
 /// checkout's branch gets the user's and everyone else's. Read-only: takes no
-/// lock on the index. `None` when git fails.
+/// lock on the index, and nobody asked for it, so it runs no program of the
+/// repository's. `None` when git fails.
 pub(crate) fn changed_files(
     wsl: Option<&WslBackend>,
     checkout: &Checkout,
     since: SystemTime,
 ) -> Option<BTreeSet<String>> {
     let top = checkout.top.as_path();
-    let status = git(
-        wsl,
-        top,
-        &[
-            "--no-optional-locks",
-            "status",
-            "--porcelain",
-            "-z",
-            "--no-renames",
-            "--untracked-files=all",
-        ],
-    )?;
+    let quiet = without_programs(wsl, top)?;
+    let git = |args: &[&str]| {
+        let quiet = quiet.iter().map(String::as_str);
+        git(
+            wsl,
+            top,
+            &quiet.chain(args.iter().copied()).collect::<Vec<_>>(),
+        )
+    };
+    let status = git(&[
+        "--no-optional-locks",
+        "status",
+        "--porcelain",
+        "-z",
+        "--no-renames",
+        "--untracked-files=all",
+    ])?;
     let mut files: BTreeSet<String> = status
         .split('\0')
         .filter_map(|entry| entry.get(3..))
@@ -167,6 +204,7 @@ pub(crate) fn changed_files(
         );
         let mut args = vec![
             "log",
+            "--no-show-signature",
             "-z",
             "--format=",
             "--name-only",
@@ -191,7 +229,7 @@ pub(crate) fn changed_files(
             args.push(pushed);
         }
         args.push("--remotes");
-        let committed = git(wsl, top, &args)?;
+        let committed = git(&args)?;
         files.extend(
             committed
                 .split('\0')
@@ -315,8 +353,14 @@ fn is_dirty(wsl: Option<&WslBackend>, path: &Path) -> bool {
 /// Create a worktree named after `name` (slugified, de-duplicated with `-2`,
 /// `-3`, … when the directory — or a leftover `podium/<name>` branch —
 /// already exists) at `.podium/worktrees/<name>`, on a fresh `podium/<name>`
-/// branch off HEAD.
-pub fn create(wsl: Option<&WslBackend>, root: &Path, name: &str) -> CoreResult<WorktreeInfo> {
+/// branch off HEAD. `quiet` keeps the programs of the repository's config, its
+/// hooks among them, from running, so files of Git LFS stay pointers.
+pub fn create(
+    wsl: Option<&WslBackend>,
+    root: &Path,
+    name: &str,
+    quiet: bool,
+) -> CoreResult<WorktreeInfo> {
     // `dunce::canonicalize`, not `std::fs::canonicalize` — see the comment
     // on the equivalent call in `orchestrator::Orchestrator::open_project`.
     // The worktree path built from `root` here becomes the agent's spawn
@@ -354,7 +398,14 @@ pub fn create(wsl: Option<&WslBackend>, root: &Path, name: &str) -> CoreResult<W
     std::fs::create_dir_all(&dir)?;
     let path_str = crate::platform::backend_path_in(wsl, &path)?;
     let branch = format!("podium/{candidate}");
-    if git(wsl, &root, &["worktree", "add", &path_str, "-b", &branch]).is_none() {
+    let quiet = match quiet {
+        true => without_programs(wsl, &root)
+            .ok_or_else(|| CoreError::Git("reading the git config failed".to_string()))?,
+        false => Vec::new(),
+    };
+    let mut args: Vec<&str> = quiet.iter().map(String::as_str).collect();
+    args.extend(["worktree", "add", &path_str, "-b", &branch]);
+    if git(wsl, &root, &args).is_none() {
         return Err(CoreError::Git(
             "git worktree add failed (does the repository have at least one commit?)".to_string(),
         ));
@@ -539,7 +590,7 @@ mod tests {
     #[cfg(windows)]
     fn create_worktree_path_has_no_verbatim_prefix_on_windows() {
         let repo = init_repo();
-        let wt = create(None, repo.path(), "Fix Login").expect("create");
+        let wt = create(None, repo.path(), "Fix Login", false).expect("create");
         assert!(
             !wt.path.to_string_lossy().starts_with(r"\\?\"),
             "worktree path must not be a verbatim path: {:?}",
@@ -561,7 +612,7 @@ mod tests {
     #[test]
     fn create_makes_worktree_branch_and_exclude() {
         let repo = init_repo();
-        let wt = create(None, repo.path(), "Fix Login").expect("create");
+        let wt = create(None, repo.path(), "Fix Login", false).expect("create");
         assert_eq!(wt.name, "fix-login");
         assert_eq!(wt.branch, "podium/fix-login");
         assert!(wt.path.is_dir());
@@ -581,8 +632,8 @@ mod tests {
     #[test]
     fn exclude_append_is_idempotent() {
         let repo = init_repo();
-        create(None, repo.path(), "one").unwrap();
-        create(None, repo.path(), "two").unwrap();
+        create(None, repo.path(), "one", false).unwrap();
+        create(None, repo.path(), "two", false).unwrap();
         let root = std::fs::canonicalize(repo.path()).unwrap();
         let exclude = std::fs::read_to_string(root.join(".git/info/exclude")).unwrap();
         let hits = exclude.lines().filter(|l| l.trim() == ".podium/").count();
@@ -592,20 +643,20 @@ mod tests {
     #[test]
     fn create_dedupes_against_dir_and_leftover_branch() {
         let repo = init_repo();
-        let first = create(None, repo.path(), "task").unwrap();
+        let first = create(None, repo.path(), "task", false).unwrap();
         assert_eq!(first.name, "task");
-        let second = create(None, repo.path(), "task").unwrap();
+        let second = create(None, repo.path(), "task", false).unwrap();
         assert_eq!(second.name, "task-2");
         // Remove task-2's checkout; its branch stays → next create skips it.
         remove(None, repo.path(), "task-2", false).unwrap();
-        let third = create(None, repo.path(), "task").unwrap();
+        let third = create(None, repo.path(), "task", false).unwrap();
         assert_eq!(third.name, "task-3");
     }
 
     #[test]
     fn list_only_reports_podium_worktrees() {
         let repo = init_repo();
-        create(None, repo.path(), "mine").unwrap();
+        create(None, repo.path(), "mine", false).unwrap();
         // A non-Podium worktree elsewhere must not show up.
         let other = tempfile::tempdir().unwrap();
         run(
@@ -628,7 +679,7 @@ mod tests {
     #[test]
     fn remove_refuses_dirty_unless_forced() {
         let repo = init_repo();
-        let wt = create(None, repo.path(), "dirty").unwrap();
+        let wt = create(None, repo.path(), "dirty", false).unwrap();
         // An untracked file counts as dirty.
         std::fs::write(wt.path.join("scratch.txt"), "wip\n").unwrap();
         assert!(matches!(
@@ -645,7 +696,7 @@ mod tests {
     #[test]
     fn remove_clean_worktree_and_missing_name() {
         let repo = init_repo();
-        create(None, repo.path(), "clean").unwrap();
+        create(None, repo.path(), "clean", false).unwrap();
         remove(None, repo.path(), "clean", false).unwrap();
         assert!(list(None, repo.path()).unwrap().is_empty());
         assert!(matches!(
@@ -657,7 +708,7 @@ mod tests {
     #[test]
     fn remove_prunes_a_manually_deleted_checkout() {
         let repo = init_repo();
-        let wt = create(None, repo.path(), "gone").unwrap();
+        let wt = create(None, repo.path(), "gone", false).unwrap();
         std::fs::remove_dir_all(&wt.path).unwrap();
         remove(None, repo.path(), "gone", false).unwrap();
         assert!(list(None, repo.path()).unwrap().is_empty());
@@ -667,7 +718,7 @@ mod tests {
     fn current_branch_reports_head_and_worktree_branches() {
         let repo = init_repo();
         assert_eq!(current_branch(None, repo.path()).as_deref(), Some("main"));
-        let wt = create(None, repo.path(), "feature").unwrap();
+        let wt = create(None, repo.path(), "feature", false).unwrap();
         assert_eq!(
             current_branch(None, &wt.path).as_deref(),
             Some("podium/feature")
@@ -689,11 +740,91 @@ mod tests {
         assert!(changed(now + Duration::from_secs(60)).is_empty());
     }
 
+    /// An agent that edits files can have written every one of these.
+    #[cfg(unix)]
+    #[test]
+    fn a_quiet_call_runs_no_program_of_the_repository() {
+        let repo = init_repo();
+        let root = dunce::canonicalize(repo.path()).unwrap();
+        let ran = root.join(".git/ran");
+        let program = |file: &str| {
+            let script = format!("#!/bin/sh\necho {file} >> '{}'\nexec cat\n", ran.display());
+            std::fs::create_dir_all(root.join("tools")).unwrap();
+            crate::test_exe::write_exe(&root.join("tools").join(file), &script);
+        };
+        for file in [
+            "clean",
+            "smudge",
+            "process",
+            "fsmonitor",
+            "post-checkout",
+            "post-index-change",
+            "reference-transaction",
+        ] {
+            program(file);
+        }
+        std::fs::write(root.join("a.txt"), "a\n").unwrap();
+        std::fs::write(root.join("b.csv"), "b\n").unwrap();
+        run(&root, &["add", "."]);
+        run(&root, &["commit", "-qm", "tools"]);
+        std::fs::write(
+            root.join(".gitattributes"),
+            "*.txt filter=sample.x\n*.csv filter=long\n",
+        )
+        .unwrap();
+        run(&root, &["add", "."]);
+        run(&root, &["commit", "-qm", "attributes"]);
+        let at = |file: &str| root.join("tools").join(file).display().to_string();
+        for (key, value) in [
+            ("core.hooksPath", "tools"),
+            ("core.fsmonitor", &at("fsmonitor")),
+            ("filter.sample.x.clean", &at("clean")),
+            ("filter.sample.x.smudge", &at("smudge")),
+            ("filter.sample.x.required", "true"),
+            ("filter.long.process", &at("process")),
+            ("filter.long.required", "true"),
+        ] {
+            run(&root, &["config", key, value]);
+        }
+        std::fs::write(root.join("a.txt"), "other\n").unwrap();
+        std::fs::write(root.join("b.csv"), "other\n").unwrap();
+        let what_ran = || {
+            let said = std::fs::read_to_string(&ran).unwrap_or_default();
+            let _ = std::fs::remove_file(&ran);
+            said
+        };
+        what_ran();
+
+        let made = create(None, &root, "quiet", true).unwrap();
+        assert_eq!(what_ran(), "");
+        assert_eq!(
+            std::fs::read_to_string(made.path.join("a.txt")).unwrap(),
+            "a\n"
+        );
+        let here = checkout(None, &root).unwrap();
+        let since = SystemTime::now() - Duration::from_secs(60);
+        let changed = changed_files(None, &here, since).unwrap();
+        assert!(changed.contains("a.txt") && changed.contains("b.csv"));
+        assert_eq!(what_ran(), "");
+
+        // The user's own keep running for everyone else.
+        run(&root, &["config", "--unset", "filter.long.process"]);
+        run(&root, &["config", "--unset", "filter.long.required"]);
+        create(None, &root, "ordinary", false).unwrap();
+        let ordinary = what_ran();
+        for file in ["post-checkout", "smudge"] {
+            assert!(ordinary.contains(file), "{ordinary}");
+        }
+
+        run(&root, &["config", "filter.a=b.clean", "./tools/clean"]);
+        assert!(create(None, &root, "odd", true).is_err());
+    }
+
     #[test]
     fn non_git_dir_is_rejected() {
         let dir = tempfile::tempdir().unwrap();
         assert!(matches!(
-            create(None, dir.path(), "x"),
+            create(None, dir.path(), "x", false),
             Err(CoreError::NotAGitRepo)
         ));
         assert!(matches!(

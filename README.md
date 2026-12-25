@@ -463,6 +463,8 @@ What it does not do:
 - A tool that runs queries can change data. The tool list says so.
 - With a tool that sends, it sends without asking you.
 - With file changes it can edit what you run later, such as a script or a test.
+  It cannot edit `CLAUDE.md`, `AGENTS.md`, `.mcp.json` or `podium.yml`, only the
+  files those refer to.
 - Every run costs tokens again, also one that finds nothing.
 - Your own Claude Code settings, hooks and skills stay in force. Your allow rules
   do not give it more tools, but settings an administrator manages can switch the

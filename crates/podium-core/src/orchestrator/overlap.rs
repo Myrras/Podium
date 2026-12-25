@@ -630,7 +630,7 @@ mod tests {
         }
 
         fn worktree(&self, name: &str) -> PathBuf {
-            crate::worktree::create(None, &self.shop(), name)
+            crate::worktree::create(None, &self.shop(), name, false)
                 .unwrap()
                 .path
         }

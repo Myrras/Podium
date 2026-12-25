@@ -647,13 +647,16 @@ impl PodiumTools {
     pub async fn create_worktree(
         &self,
         Parameters(p): Parameters<CreateWorktreeParams>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         let project_id = parse_project_id(&p.project_id)?;
+        let by = self.calling_process(&context);
         let orch = Arc::clone(&self.orchestrator);
-        let info = tokio::task::spawn_blocking(move || orch.create_worktree(project_id, &p.name))
-            .await
-            .map_err(|e| McpError::internal_error(format!("worktree task failed: {e}"), None))?
-            .map_err(core_error)?;
+        let info =
+            tokio::task::spawn_blocking(move || orch.create_worktree(project_id, &p.name, by))
+                .await
+                .map_err(|e| McpError::internal_error(format!("worktree task failed: {e}"), None))?
+                .map_err(core_error)?;
         json_result(&info)
     }
 

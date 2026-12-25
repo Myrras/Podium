@@ -237,6 +237,9 @@ The rest stands behind it or covers what is not a tool call:
 | `additionalDirectories` with the skills folders | Else those are outside too. By their real paths as well, for a symlink. `--add-dir` asks a question first |
 | `SECRETS` and Podium's own data | As on a colleague's job |
 | With `edit` no changes in `.claude`, `.git`, `.mcp.json` and `podium.yml` | They would give it, or a next session, a shell |
+| Nor in `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.augment` and `.augment-guidelines`, in any folder | The next run and every ordinary agent there read them as instructions. The CLI's rules see through capitals, look-alikes such as `ſ` and symlinks |
+| Without `shell` git runs no program of the repository's for its `create_worktree`: no hook, `core.fsmonitor` or filter (`worktree::create`, `quiet`) | Those can be files in the project, which it just wrote. So files of Git LFS stay pointers in such a worktree. The [overlap check](jobs.md#overlap) runs none for any job. The CLI's own worktrees and its look at git run none either |
+| `Agent(isolation:remote)` denied, with `subagents` | That one is a session on another machine, without this lock |
 | With `shell` deny rules for merges, tags, releases and force pushes | An ordinary job asks; here nobody answers |
 | `autoMemoryEnabled: false` | The CLI writes there without asking, and every later session reads it |
 | `teammateMode: "in-process"` | In a pane of its own a teammate is another session |
@@ -249,7 +252,10 @@ The rest stands behind it or covers what is not a tool call:
   known at the start, and a tool that a server adds later runs when the user has
   an allow rule for that server.
 - The user's own `additionalDirectories` count as the project's folder.
-- With `edit` it can change what others run: a script in `package.json`, a test.
+- With `edit` it can change what others run or read: a script in `package.json`, a
+  test, a git hook that is a file in the project, a file that a `CLAUDE.md`
+  imports or links to, and files in the worktrees of other agents.
+- A filter in the git config of a submodule still runs in the overlap check.
 - With `shell`: anything. Its deny rules stop the plain forms of a command.
 - What the user does in its terminal, or writes on the job with a `!` in front:
   the CLI runs that as a command of theirs.
