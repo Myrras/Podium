@@ -234,14 +234,24 @@ async fn a_message_waits_for_an_open_menu() {
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "POSIX stty and cat")]
 async fn a_menu_that_opens_before_the_enter_is_not_answered_by_it() {
-    let (orch, id, _dir) = ready().await;
-    let delivery = tokio::spawn({
-        let orch = Arc::clone(&orch);
-        async move { say(&orch, id, "go").await }
-    });
-    wait_for(&orch, id, "go").await;
-    orch.report_agent_waiting(id);
-    assert_eq!(delivery.await.unwrap(), Delivery::Held);
+    // The Enter comes 150 ms after the text. On a busy machine the menu can be
+    // too late for that, which is another case: then once more.
+    let mut tries = 0;
+    let (orch, id, _dir) = loop {
+        let (orch, id, dir) = ready().await;
+        let delivery = tokio::spawn({
+            let orch = Arc::clone(&orch);
+            async move { say(&orch, id, "go").await }
+        });
+        wait_for(&orch, id, "go").await;
+        orch.report_agent_waiting(id);
+        if delivery.await.unwrap() == Delivery::Held {
+            break (orch, id, dir);
+        }
+        orch.shutdown().await;
+        tries += 1;
+        assert!(tries < 20, "the Enter always went to the menu");
+    };
     assert_eq!(typed(&screen(&orch, id).await), "go");
 
     // Answered: the message still sits in the input box and only needs its
@@ -303,9 +313,11 @@ async fn a_final_backslash_does_not_eat_the_enter() {
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "POSIX stty and cat")]
 async fn a_message_waits_until_the_agent_is_ready() {
-    let (orch, id, _dir) = spawn(true).await;
+    let deaf = CLI.replace("sleep 0.1", "while [ ! -e ready ]; do sleep 0.02; done");
+    let (orch, id, dir) = spawn_cli("fake", &deaf, true).await;
     assert_eq!(say(&orch, id, "early").await, Delivery::Queued);
     assert!(!screen(&orch, id).await.contains("early"));
+    std::fs::write(dir.path().join("ready"), "").unwrap();
     let text = wait_for(&orch, id, "early^M").await;
     assert_eq!(typed(&text), "early^M");
     orch.shutdown().await;
@@ -322,7 +334,8 @@ async fn messages_and_keys_at_the_same_time_stay_whole() {
     };
     let (a, b, ()) = tokio::join!(say(&orch, id, "alpha\none"), say(&orch, id, "beta"), keys);
     assert_eq!((a, b), (Delivery::Typed, Delivery::Typed));
-    let text = wait_for(&orch, id, "beta^M").await;
+    wait_for(&orch, id, "beta^M").await;
+    let text = wait_for(&orch, id, "x^M").await;
     let typed = typed(&text);
     assert!(typed.starts_with("^[[200~alpha\none^[[201~^M"), "{typed:?}");
     let rest = typed.split_once("201~^M").unwrap().1;

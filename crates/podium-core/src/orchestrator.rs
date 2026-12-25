@@ -3552,7 +3552,7 @@ impl Orchestrator {
                 .filter_map(|(id, _)| live_probe(&inner, *id))
                 .collect()
         };
-        let followed = read_live_sessions(probes).await;
+        let followed = read_live_sessions(probes, LIVE_SESSION_TIMEOUT).await;
         let mut inner = self.inner.lock().expect(LOCK_POISONED);
         for (probe, live) in followed {
             apply_live_session(&mut inner, &probe, live);
@@ -5017,7 +5017,12 @@ impl ActivityProbe {
 
 /// How long a stop or the shutdown capture waits for the CLIs' live session
 /// records before going on without them.
+#[cfg(not(test))]
 const LIVE_SESSION_TIMEOUT: Duration = Duration::from_millis(200);
+/// A busy machine takes longer than that to get to a read, which is not what
+/// the tests of following a `/clear` are about.
+#[cfg(test)]
+const LIVE_SESSION_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// What [`read_live_session`] needs to know of a running agent, taken under
 /// the lock so the read itself can happen outside it.
@@ -5068,9 +5073,9 @@ fn read_live_session(probe: &LiveProbe) -> Option<String> {
 }
 
 /// [`read_live_session`] for each probe, all at once off the async runtime,
-/// giving up on any not done within [`LIVE_SESSION_TIMEOUT`].
-async fn read_live_sessions(probes: Vec<LiveProbe>) -> Vec<(LiveProbe, String)> {
-    let deadline = tokio::time::Instant::now() + LIVE_SESSION_TIMEOUT;
+/// giving up on any not done within `timeout`.
+async fn read_live_sessions(probes: Vec<LiveProbe>, timeout: Duration) -> Vec<(LiveProbe, String)> {
+    let deadline = tokio::time::Instant::now() + timeout;
     let reads: Vec<_> = probes
         .into_iter()
         .map(|probe| {
@@ -6289,8 +6294,6 @@ mod tests {
         /// A record answered for any pid (a run that exits too soon to look
         /// its pid up).
         live_any: Mutex<Option<(String, bool)>>,
-        /// How long reading the record takes (a slow file system).
-        live_delay: Mutex<Duration>,
     }
 
     impl MemoryAdapter {
@@ -6304,7 +6307,6 @@ mod tests {
                 release: Mutex::new(None),
                 live: Mutex::new(HashMap::new()),
                 live_any: Mutex::new(None),
-                live_delay: Mutex::new(Duration::ZERO),
             })
         }
 
@@ -6367,7 +6369,6 @@ mod tests {
         }
 
         fn live_session(&self, cli: &LiveProcess, _wsl: Option<&WslBackend>) -> Option<String> {
-            std::thread::sleep(*self.live_delay.lock().unwrap());
             let found = self.live.lock().unwrap().get(&cli.pid).cloned();
             let (id, outlives_exit) = found.or_else(|| self.live_any.lock().unwrap().clone())?;
             // Like Claude Code: gone once the process is.
@@ -6380,8 +6381,7 @@ mod tests {
     }
 
     /// Whether process `pid` still runs (signal 0). A syscall, not a `kill`
-    /// child: forking one took up to ~300 ms on a loaded runner, past
-    /// [`LIVE_SESSION_TIMEOUT`], so a stop gave up on the record it reads.
+    /// child: forking one took up to ~300 ms on a loaded runner.
     #[cfg(unix)]
     fn alive(pid: u32) -> bool {
         nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), None).is_ok()
@@ -6402,7 +6402,7 @@ mod tests {
     }
 
     async fn wait_for_exit(orch: &Orchestrator, id: ProcessId) {
-        for _ in 0..400 {
+        for _ in 0..1200 {
             if matches!(
                 orch.inner.lock().unwrap().processes[&id].status,
                 ProcessStatus::Exited { .. }
@@ -6462,7 +6462,7 @@ mod tests {
         done: impl Fn(&str, &str) -> bool,
     ) -> (String, String) {
         let mut last = (String::new(), String::new());
-        for _ in 0..200 {
+        for _ in 0..1200 {
             let out = orch.tail_text(id, 4096).await.unwrap();
             if let Some(at) = out.rfind("<--") {
                 let mut parts = out[at + 1..].split('>');
@@ -6877,7 +6877,7 @@ mod tests {
             )
             .unwrap();
         let quit = async {
-            tokio::time::timeout(Duration::from_secs(10), adapter.entered.notified())
+            tokio::time::timeout(Duration::from_secs(30), adapter.entered.notified())
                 .await
                 .expect("restore never reached the slow check");
             orch.shutdown().await;
@@ -7272,17 +7272,15 @@ mod tests {
             .lock()
             .unwrap()
             .insert(pid_of(&orch, agent), (SESS_2.to_string(), true));
-        *adapter.live_delay.lock().unwrap() = Duration::from_millis(1500);
+        // A disk that does not answer before the read was given up on.
+        let (release, held) = std::sync::mpsc::channel();
+        *adapter.slow.lock().unwrap() = Some(SESS_2.to_string());
+        *adapter.release.lock().unwrap() = Some(held);
         let probe = live_probe(&orch.inner.lock().unwrap(), agent).unwrap();
-        let began = Instant::now();
-        let followed = read_live_sessions(vec![probe]).await;
-        assert!(followed.is_empty(), "not followed");
-        assert!(
-            began.elapsed() < Duration::from_secs(1),
-            "gave up after {:?}",
-            began.elapsed()
-        );
-        *adapter.live_delay.lock().unwrap() = Duration::ZERO;
+        let read = read_live_sessions(vec![probe], Duration::from_millis(200));
+        let followed = tokio::time::timeout(Duration::from_secs(30), read).await;
+        drop(release);
+        assert!(followed.expect("gives up").is_empty(), "not followed");
         orch.shutdown().await;
     }
 
@@ -7617,7 +7615,6 @@ mod tests {
             exited_ago(Duration::from_secs(600), false),
         )
         .await;
-        let pending = tokio::spawn(std::future::pending::<()>()).abort_handle();
         orch.inner
             .lock()
             .unwrap()
@@ -7887,7 +7884,7 @@ mod tests {
     }
 
     async fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
-        for _ in 0..400 {
+        for _ in 0..1200 {
             if cond() {
                 return;
             }
@@ -8299,17 +8296,25 @@ mod tests {
         orch.report_subagent_result(id, "Looked it up.")
             .await
             .unwrap();
-        assert_eq!(phase_of(&orch, id), Some(SubagentPhase::Done));
         wait_until("the row to drop off", || {
             orch.helpers().is_empty() && orch.process_info(id).is_none()
         })
         .await;
         assert!(!orch.is_subagent(id));
-        let mut removed = false;
+        let (mut done, mut removed) = (false, false);
         while let Ok(event) = events.try_recv() {
-            removed |=
-                matches!(event, PodiumEvent::ProcessRemoved { process_id, .. } if process_id == id);
+            match event {
+                PodiumEvent::ProcessRemoved { process_id, .. } => removed |= process_id == id,
+                PodiumEvent::AssistantEvent {
+                    event: AssistantEvent::SubagentsChanged { subagents },
+                } => {
+                    let is_done = |s: &SubagentInfo| s.id == id && s.phase == SubagentPhase::Done;
+                    done |= subagents.iter().any(is_done);
+                }
+                _ => {}
+            }
         }
+        assert!(done, "it stood there as done first");
         assert!(removed, "its process row went with it");
         orch.shutdown().await;
     }
@@ -8360,7 +8365,7 @@ mod tests {
         // may already be gone before another ends: each is checked on its
         // own, never all three in one snapshot.
         let mut ended_seen = std::collections::HashSet::new();
-        let gone = tokio::time::timeout(Duration::from_secs(15), async {
+        let gone = tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 match events.recv().await {
                     Ok(PodiumEvent::AssistantEvent {

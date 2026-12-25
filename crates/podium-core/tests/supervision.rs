@@ -11,11 +11,7 @@ use tokio::sync::broadcast;
 use tokio::time::{sleep, timeout};
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(30);
-// Processes spawn via an interactive login shell (`-lic`), so a spawn can
-// itself take a couple of seconds on a heavier shell profile (oh-my-zsh,
-// p10k, …) — comfortably longer than the fast backoff timings below. The
-// "no more restarts" quiet window must outlast that per-spawn cost.
-const RESTART_QUIET_WINDOW: Duration = Duration::from_secs(8);
+const QUIET: Duration = Duration::from_secs(1);
 
 fn fast_supervisor() -> SupervisorConfig {
     SupervisorConfig {
@@ -66,6 +62,25 @@ async fn wait_for_exit(orch: &Orchestrator, id: ProcessId) -> ProcessStatus {
     .expect("timed out waiting for process to exit")
 }
 
+/// Count the runs of the only process, which starts now, until it has exited
+/// from the last of `expected`. A run takes as long as its login shell does, so
+/// only then can the time tell: one more would follow within `backoff_cap`.
+async fn count_runs(rx: &mut broadcast::Receiver<PodiumEvent>, expected: usize) -> usize {
+    let (mut count, mut running) = (0, false);
+    loop {
+        let settled = count >= expected && !running;
+        let limit = if settled { QUIET } else { TEST_TIMEOUT };
+        match timeout(limit, rx.recv()).await {
+            Ok(Ok(PodiumEvent::ProcessStatusChanged { status, .. })) => {
+                running = matches!(status, ProcessStatus::Running { .. });
+                count += usize::from(running);
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(_)) | Err(_) => return count,
+        }
+    }
+}
+
 /// Count `Running` status events until the bus stays quiet for `quiet`.
 async fn running_events_until_quiet(
     rx: &mut broadcast::Receiver<PodiumEvent>,
@@ -102,12 +117,7 @@ async fn on_crash_policy_restarts_until_breaker_trips() {
     let mut rx = orch.subscribe_events();
     orch.start_process(id).await.expect("start");
 
-    let runs = timeout(
-        TEST_TIMEOUT,
-        running_events_until_quiet(&mut rx, RESTART_QUIET_WINDOW),
-    )
-    .await
-    .expect("timed out counting restarts");
+    let runs = count_runs(&mut rx, 4).await;
     assert_eq!(runs, 4, "1 manual start + breaker_max_restarts(3) restarts");
     let status = status_of(&orch, id);
     assert!(
@@ -134,12 +144,7 @@ async fn always_policy_restarts_clean_exits() {
     let mut rx = orch.subscribe_events();
     orch.start_process(id).await.expect("start");
 
-    let runs = timeout(
-        TEST_TIMEOUT,
-        running_events_until_quiet(&mut rx, RESTART_QUIET_WINDOW),
-    )
-    .await
-    .expect("timed out counting restarts");
+    let runs = count_runs(&mut rx, 4).await;
     assert_eq!(runs, 4, "clean exits are restarted under `always`");
     let status = status_of(&orch, id);
     assert!(
@@ -166,12 +171,7 @@ async fn never_policy_does_not_restart() {
     let mut rx = orch.subscribe_events();
     orch.start_process(id).await.expect("start");
 
-    let runs = timeout(
-        TEST_TIMEOUT,
-        running_events_until_quiet(&mut rx, Duration::from_secs(1)),
-    )
-    .await
-    .expect("timed out counting restarts");
+    let runs = count_runs(&mut rx, 1).await;
     assert_eq!(runs, 1, "no supervised restart under `never`");
 }
 
@@ -211,8 +211,8 @@ async fn stop_cancels_a_pending_restart() {
     let dir = tempfile::tempdir().expect("tempdir");
     // Long backoff so the pending restart is still waiting when we cancel.
     let orch = Orchestrator::with_supervisor_config(SupervisorConfig {
-        backoff_base: Duration::from_secs(1),
-        backoff_cap: Duration::from_secs(1),
+        backoff_base: Duration::from_secs(5),
+        backoff_cap: Duration::from_secs(5),
         ..fast_supervisor()
     });
     let project_id = orch
@@ -228,14 +228,12 @@ async fn stop_cancels_a_pending_restart() {
         .expect("add process");
     orch.start_process(id).await.expect("start");
     wait_for_exit(&orch, id).await;
-    // Give the exit handler a moment to record the pending restart task.
-    sleep(Duration::from_millis(100)).await;
 
     let mut rx = orch.subscribe_events();
     orch.stop_process(id)
         .await
         .expect("cancelling a pending restart is ok");
-    let runs = running_events_until_quiet(&mut rx, Duration::from_millis(2500)).await;
+    let runs = running_events_until_quiet(&mut rx, Duration::from_secs(6)).await;
     assert_eq!(runs, 0, "cancelled restart must never fire");
     assert!(matches!(
         status_of(&orch, id),

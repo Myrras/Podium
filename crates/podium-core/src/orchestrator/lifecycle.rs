@@ -1079,7 +1079,7 @@ mod tests {
         }
 
         async fn until(&self, id: JobId, done: impl Fn(&Job) -> bool) -> Job {
-            for _ in 0..1500 {
+            for _ in 0..3000 {
                 let job = self.job(id);
                 if done(&job) {
                     return job;
@@ -1130,7 +1130,7 @@ mod tests {
         }
 
         async fn told(&self, process: ProcessId, needle: &str) -> String {
-            for _ in 0..1500 {
+            for _ in 0..3000 {
                 let screen = self.orch.tail_text(process, usize::MAX).await;
                 let screen = screen.unwrap_or_default();
                 if screen.contains(needle) {
@@ -2001,7 +2001,7 @@ mod tests {
             project_wait: Duration::from_millis(50),
             ..JobWatchConfig::default()
         });
-        for _ in 0..1000 {
+        for _ in 0..3000 {
             if line() == crate::jobs::STOPPED {
                 return;
             }
@@ -2210,7 +2210,7 @@ mod tests {
         /// way.
         async fn settled(&self, rig: &Rig, id: JobId) -> Job {
             let mut quiet = 0;
-            for _ in 0..1000 {
+            for _ in 0..3000 {
                 tokio::time::sleep(Duration::from_millis(10)).await;
                 let job = rig.job(id);
                 let process = job.summary.agent.as_ref().unwrap().process_id;

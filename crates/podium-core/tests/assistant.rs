@@ -538,21 +538,21 @@ async fn a_hung_sweep_is_killed_and_the_next_one_runs() {
         )),
     )
     .await;
-    let mcp = McpConnectInfo {
-        url: server.url().to_string(),
-        token: server.token().to_string(),
-        config_dir: dir.path().join("mcp"),
-    };
-    orch.configure_sweep(SweepConfig {
+    let sweep = |turn_timeout: Duration| SweepConfig {
         command: dir
             .path()
             .join("fake-claude")
             .to_string_lossy()
             .into_owned(),
         cwd: Some(dir.path().join("sweep-workspace")),
-        mcp: Some(mcp),
-        turn_timeout: Duration::from_secs(2),
-    });
+        mcp: Some(McpConnectInfo {
+            url: server.url().to_string(),
+            token: server.token().to_string(),
+            config_dir: dir.path().join("mcp"),
+        }),
+        turn_timeout,
+    };
+    orch.configure_sweep(sweep(Duration::from_secs(2)));
     orch.set_assistant_polling(AssistantPolling {
         interval_minutes: 1,
         scope: SweepScope {
@@ -564,7 +564,9 @@ async fn a_hung_sweep_is_killed_and_the_next_one_runs() {
     podium_core::proactivity::spawn(&orch, fast_polling());
 
     // The first session hangs past the timeout and is killed; the next sweep
-    // starts fresh and makes a job of what it found.
+    // starts fresh and makes a job of what it found, however long that takes.
+    recorded_lines(dir.path(), "sweep-spawns.txt", 1).await;
+    orch.configure_sweep(sweep(TEST_TIMEOUT));
     let job = timeout(TEST_TIMEOUT, async {
         loop {
             if let Some(job) = orch.jobs_list().into_iter().next() {
