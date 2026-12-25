@@ -55,7 +55,7 @@ What Podium itself has to know again after a restart is in `Job.dispatch`
 | Field | Meaning | See |
 | ----- | ------- | --- |
 | `files` | paths of the attachments | [Dispatch](#dispatch) |
-| `rules` | the rules the router picked; none = it did not run | [Dispatch](#dispatch) |
+| `passedOver` | a hash of each rule the router saw and did not pick; none = it did not run | [Dispatch](#dispatch) |
 | `asked` | what Podium's own last question was about | [Dispatch](#dispatch), [Lifecycle](#lifecycle) |
 | `worktree` | whether the agent still has to make its worktree (`Due`), or its path (`Made`) | [Lifecycle](#lifecycle) |
 | `unheard`, `answers`, `owes`, `goOn` | what the agent still has to get and to give | [Lifecycle](#lifecycle) |
@@ -280,8 +280,8 @@ request.
 
 - On load every `agent.processId` and `project.id` is cleared, because both are
   new each run.
-- Caps: 200 jobs, beside 100 [runs of routines](routines.md#what-becomes-of-it) (the oldest `done` goes first; a job that is not done is never
-  dropped, so the list can grow past it), 200 entries per thread, 16 KiB per entry, 6 options of 80 characters,
+- Caps: 200 jobs, beside 100 [runs of routines](routines.md#what-becomes-of-it) (the oldest `done` goes first; a job that is not done, or whose agent
+  is still there, is never dropped, so the list can grow past it), 200 entries per thread, 16 KiB per entry, 6 options of 80 characters,
   2000 characters per question, 200 for a status line or name.
 - A thread at its cap (`trim`) never loses the request, what is `held` or
   `unheard`, or the entry of an open question or a draft. With more of those than
@@ -356,9 +356,10 @@ that were offered; an answer that makes no sense is `unsure`. `live_routing` tri
 the prompt on the real model (ignored by default). `kind` `routine` goes to
 [a helper of its own](routines.md#asking-for-one).
 
-**Rules.** The router picks the rules that apply to the job (`rules`). An agent
-gets those of its project first, then the picked ones, as they are when it starts:
-one switched off since no longer counts. At most 8 KiB goes along. A job of a known
+**Rules.** The router picks the rules that apply to the job. An agent gets those
+of its project first, then the others, as they are when it starts, without those
+the router saw and did not pick (`passedOver`): one switched off since no longer
+counts, one added or changed since goes along. At most 8 KiB goes along. A job of a known
 project never saw the router, so it gets all of them; only when they do not fit is
 the router asked, and then only its pick of the rules counts (`pick_rules`). If that
 call fails the agent starts with what fits. The thread says once how many were left

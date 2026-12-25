@@ -138,6 +138,11 @@ turn is never taken twice, also when Podium stops halfway.
    over; switched off or removed, there is no run. `job_create_with_tools` is the
    only way to start.
 
+A turn that ends without a job is written down as `skipped`, with why, also when
+the project was closed or the job could not be saved at the last moment
+(`skip_run`). Not when the user is why (they switched the routine or the
+assistant off meanwhile, or removed it) or Podium is stopping.
+
 The job has origin `you`, `routine: { id, name }`, and in its notes the grant and
 `run` (model, last run). It skips the router and the question of "propose all":
 the user agreed when they saved it. An office one shares the cap on

@@ -41,11 +41,13 @@ user's own typed text). No agent can change them.
 
 **Who reads which.** Only rules that are on. The dispatcher's router picks
 from the ones that count everywhere; a job's agent gets the rules of its project
-first, then the picked ones (all of them when none were picked), looked up when
-it starts, at most 8 KiB of text. A job of a known project passes the router
-only when its rules do not fit: then only the router's `rules` count, never its
-project, kind or title, and a failed call starts the agent with what fits. Rules
-still left out are noted once in the job's thread.
+first, then the others, looked up when it starts, at most 8 KiB of text. Of those
+others only what the router saw, with this very text, and did not pick is left
+out: one added or changed since goes along, as do all before the router ran. A
+job of a known project passes the router only when its rules do not fit: then
+only the router's `rules` count, never its project, kind or title, and a failed
+call starts the agent with what fits. Rules still left out are noted once in the
+job's thread.
 
 **The old memory file.** `assistant-memory.md` is turned into rules once
 (`converted` in `rules.json`), and never written again. One rule per non-blank

@@ -397,8 +397,9 @@ place.
   Agents on a job follow the ones that are on. A message in a
   thread that starts with "always", "never" or "from now on" offers to save it as
   one. When there are too many for one agent, Podium picks those that fit the job
-  and says in the thread how many were left out. The memory file of earlier
-  versions was turned into rules once and stays where it was.
+  and says in the thread how many were left out; a rule you add or change after
+  that goes to the job's next agent too. The memory file of earlier versions was
+  turned into rules once and stays where it was.
 - **External check** — every 5 minutes by default, and never more often, the
   Slack channels, Slack direct messages and Teams chats you listed (through your
   *own* MCP servers) are checked by a separate Haiku session. It can only read

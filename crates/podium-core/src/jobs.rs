@@ -442,8 +442,8 @@ pub struct Job {
 pub(crate) struct DispatchNotes {
     /// Absolute paths of the attachments.
     pub files: Vec<String>,
-    /// The memory lines the router picked, verbatim; `None` until it ran.
-    pub rules: Option<Vec<String>>,
+    /// A hash of each rule the router saw and did not pick; `None` until it ran.
+    pub passed_over: Option<Vec<u64>>,
     /// Entries of colleagues who are not trusted that wait for the user's yes.
     pub held: Vec<Uuid>,
     /// Those the user said no to.
@@ -918,17 +918,14 @@ impl JobStore {
         for (runs, most) in [(false, MAX_JOBS), (true, MAX_ROUTINE_JOBS)] {
             let its = |j: &&Job| j.summary.routine.is_some() == runs;
             while jobs.iter().filter(its).count() > most {
-                let seen = jobs
-                    .iter()
-                    .rposition(|j| its(&j) && j.summary.state == JobState::Done);
                 // Not one whose agent is still there: that would have no job.
-                let unseen = || {
-                    let agent = |j: &Job| j.summary.agent.as_ref().and_then(|a| a.process_id);
-                    jobs.iter().rposition(|j| {
-                        runs && its(&j) && j.summary.state == JobState::Ready && agent(j).is_none()
-                    })
+                let agent = |j: &Job| j.summary.agent.as_ref().and_then(|a| a.process_id);
+                let last = |state: JobState| {
+                    jobs.iter()
+                        .rposition(|j| its(&j) && j.summary.state == state && agent(j).is_none())
                 };
-                let Some(oldest) = seen.or_else(unseen) else {
+                let unseen = || last(JobState::Ready).filter(|_| runs);
+                let Some(oldest) = last(JobState::Done).or_else(unseen) else {
                     break;
                 };
                 dropped.push(jobs.remove(oldest).summary.id);
@@ -3109,6 +3106,29 @@ mod tests {
         create(&store, "and another");
         assert_eq!(store.list().len(), MAX_JOBS + 1);
         assert!(store.get(open).is_ok());
+    }
+
+    #[test]
+    fn a_done_job_whose_agent_is_there_is_not_dropped() {
+        let store = store();
+        let done = |text| {
+            let id = create(&store, text);
+            store.finish(id, "ready", None).unwrap();
+            store.seen(id).unwrap();
+            id
+        };
+        let there = done("its agent is there, oldest");
+        store
+            .set_agent(there, agent(Some(ProcessId::new())))
+            .unwrap();
+        store.seen(there).unwrap();
+        assert_eq!(state(&store, there), JobState::Done);
+        let gone = done("its agent is gone");
+        for _ in 2..=MAX_JOBS {
+            create(&store, "New");
+        }
+        assert!(store.get(there).is_ok());
+        assert!(matches!(store.get(gone), Err(CoreError::JobNotFound)));
     }
 
     #[test]

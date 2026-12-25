@@ -656,11 +656,10 @@ mod tests {
         assert!(!argv.iter().any(|a| a.contains("fifty euros")), "{argv:?}");
         // Nor the buttons, as if they were words of the user's.
         assert!(!argv.iter().any(|a| a.contains("always for")), "{argv:?}");
+        // As if the router left no rule out: a colleague still gets none.
         rig.orch
             .jobs
-            .edit(first, |job| {
-                job.dispatch.rules = Some(vec!["Ada owes me fifty euros".to_string()]);
-            })
+            .edit(first, |job| job.dispatch.passed_over = Some(Vec::new()))
             .unwrap();
         rig.orch.stop_process(process).await.unwrap();
         rig.orch.job_allow_changes(first).await.unwrap();
