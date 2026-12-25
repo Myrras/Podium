@@ -421,7 +421,7 @@ place.
 - **Power switch** — the power button in the title bar (next to the assistant
   button; on the front desk in Floor mode) turns the assistant off: Slack and
   Teams are not checked and nothing starts by itself. Agents at work go on. The
-  choice is remembered. [Routines](#routines) keep their schedules.
+  choice is remembered. [Routines](#routines) wait too; **Run now** still works.
 
 ### Routines
 
@@ -467,7 +467,6 @@ What it does not do:
 - Your own Claude Code settings, hooks and skills stay in force. Your allow rules
   do not give it more tools, but settings an administrator manages can switch the
   lock off.
-- The assistant's power button does not stop a schedule. Switch the routine off.
 - It needs Claude Code 2.1.358 or later and does not run on Windows or WSL yet.
 
 ### Built-in MCP server
