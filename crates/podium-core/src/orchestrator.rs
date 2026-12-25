@@ -3274,7 +3274,17 @@ impl Orchestrator {
     /// A helper is refused: Podium starts a queued
     /// one itself when a slot frees, and an ended one stays ended.
     pub async fn start_process(&self, id: ProcessId) -> CoreResult<()> {
-        self.start_unless_stopped(id, None).await
+        self.start_unless_stopped(id, None).await?;
+        self.agent_goes_on(id);
+        Ok(())
+    }
+
+    /// The agent in `id` runs without the answer to whether it may go on: that
+    /// question goes, and it gets what waited for the answer.
+    fn agent_goes_on(&self, id: ProcessId) {
+        if let Some(job) = self.jobs.goes_on(id) {
+            self.post_to_agent(job, id);
+        }
     }
 
     /// [`Self::start_process`], but not once the user has the agent of `job`
@@ -3550,7 +3560,9 @@ impl Orchestrator {
             Err(e) => return Err(e),
         }
         self.wait_until_stopped(id).await?;
-        self.start_unless_stopped(id, job).await
+        self.start_unless_stopped(id, job).await?;
+        self.agent_goes_on(id);
+        Ok(())
     }
 
     async fn wait_until_stopped(&self, id: ProcessId) -> CoreResult<()> {
@@ -3597,6 +3609,7 @@ impl Orchestrator {
         pty.write(bytes)?;
         if starts_turn {
             self.jobs.user_took_over(id);
+            self.agent_goes_on(id);
             self.user_goes_on(id);
         }
         if is_user_input(bytes) {

@@ -139,6 +139,7 @@ impl Orchestrator {
         }
         match self.bring_back(id).await {
             Ok(process) => {
+                self.jobs.goes_on(process);
                 self.post_to_agent(id, process);
                 Ok(())
             }
@@ -1247,6 +1248,63 @@ mod tests {
             rig.told(process, &format!("<--resume {session}>")).await;
             rig.orch.shutdown().await;
         }
+    }
+
+    /// Whoever has it run again, the user or a message, was the answer.
+    #[tokio::test]
+    #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
+    async fn a_question_to_go_on_closes_when_the_agent_does() {
+        for (again, held) in [
+            ("Restart", false),
+            ("Restart", true),
+            ("Resume", false),
+            ("a colleague", false),
+        ] {
+            let rig = Rig::new().await;
+            let (id, process) = rig.working().await;
+            rig.stop(id, process).await;
+            let cut_off = |job: &mut Job| job.dispatch.go_on = true;
+            rig.orch.jobs.edit(id, cut_off).unwrap();
+            rig.orch
+                .ask_to_resume(id, "The agent crashed again.", TRY_AGAIN)
+                .unwrap();
+            if held {
+                rig.theirs(id, "And APPLES").await;
+            }
+            // One that only stands there leaves the question to the user.
+            rig.orch.link_agent(id, process, &[]);
+            assert_eq!(rig.job(id).summary.state, JobState::NeedsYou);
+            match again {
+                "Restart" => rig.orch.user_restart_process(process).await.unwrap(),
+                "Resume" => rig.orch.user_start_process(process).await.unwrap(),
+                _ => {
+                    let said = rig.orch.job_colleague_reply(id, "And PEARS", vec![], true);
+                    said.await.unwrap();
+                }
+            }
+            rig.running(id).await;
+            let job = rig.job(id);
+            if held {
+                let question = job.summary.question.expect("about their text");
+                assert!(question.text.contains("APPLES"), "{again}");
+                rig.press(id, "Ignore").await;
+            }
+            let job = rig.job(id);
+            assert_eq!(job.summary.question, None, "{again} {held}");
+            assert_eq!(job.summary.state, JobState::Working);
+            let screen = rig.told(process, CUT_OFF).await;
+            assert!(!screen.contains("APPLES"), "{screen}");
+            rig.orch.shutdown().await;
+        }
+
+        // The agent's own question is not Podium's to close.
+        let rig = Rig::new().await;
+        let (id, process) = rig.working().await;
+        let asked = rig.orch.job_ask(id, "Which?", &[], None, QuestionTo::You);
+        asked.unwrap();
+        rig.orch.user_restart_process(process).await.unwrap();
+        assert_eq!(rig.job(id).summary.question.unwrap().text, "Which?");
+        rig.orch.shutdown().await;
     }
 
     #[derive(Debug, Clone, Copy)]

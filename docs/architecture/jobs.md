@@ -477,6 +477,13 @@ Then it gets what is `unheard`, in order. Entries that are `withheld`
 goes to the dispatcher, so one that waits for `Start` starts nothing. A reopened
 job has nothing unheard: its agent comes back and waits.
 
+A `Try again` or `Go on` of Podium's own (`Asked::Resume`) closes as soon as the
+agent goes on without it (`JobStore::goes_on`): after a start or restart by hand, a
+message that brought it back, or a turn typed in its terminal. It then gets what
+the button would have got it; after a typed turn not that it was cut off. The
+question stays when the agent only stands there again with its project. A question
+of the agent itself, or about a colleague's held text, is never closed this way.
+
 **What the watch does** for a job with an agent:
 
 | Seen | Then |

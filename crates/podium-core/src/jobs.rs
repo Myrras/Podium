@@ -1547,6 +1547,30 @@ impl JobStore {
         again
     }
 
+    /// The agent runs in `process` and is going on, so whether it may
+    /// ([`Asked::Resume`]) is no question any more, also when that waits behind
+    /// one about a colleague's text. The job, if that was asked.
+    pub fn goes_on(&self, process: ProcessId) -> Option<JobId> {
+        let mut asked = None;
+        self.amend(|job| {
+            if job.summary.agent.as_ref().and_then(|a| a.process_id) != Some(process) {
+                return;
+            }
+            if !resume_is_asked(job) {
+                return;
+            }
+            asked = Some(job.summary.id);
+            if let Some(Asked::Colleague { before, .. }) = &mut job.dispatch.asked {
+                *before = None;
+                return;
+            }
+            job.dispatch.asked = None;
+            job.summary.question = None;
+            job.summary.state = JobState::Working;
+        });
+        asked
+    }
+
     /// The agent runs, whoever started it: it goes on with what [`stopped`]
     /// took off the job. One that finished never had that taken off.
     pub fn runs_again(&self, id: JobId) {
@@ -1576,6 +1600,10 @@ impl JobStore {
         self.amend(|job| {
             if job.summary.agent.as_ref().and_then(|a| a.process_id) == Some(process) {
                 job.dispatch.owes = Owes::Nothing;
+                // They told it themselves, instead of with the button.
+                if resume_is_asked(job) {
+                    job.dispatch.go_on = false;
+                }
             }
         });
     }
@@ -1874,6 +1902,16 @@ fn close_terminal(job: &mut Job) {
         _ => JobState::Working,
     };
     job.summary.seen = job.summary.state == JobState::Done;
+}
+
+/// Whether [`Asked::Resume`] is open, or put aside for a colleague's text.
+fn resume_is_asked(job: &Job) -> bool {
+    match &job.dispatch.asked {
+        Some(Asked::Colleague { before, .. }) => before
+            .as_ref()
+            .is_some_and(|before| before.1 == Some(Asked::Resume)),
+        asked => *asked == Some(Asked::Resume),
+    }
 }
 
 /// Whether the job is the agent's to work on: also while the user is asked

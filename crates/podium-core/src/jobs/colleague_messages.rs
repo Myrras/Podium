@@ -104,6 +104,7 @@ impl Walk {
     fn revive(&mut self) {
         if self.job().summary.agent.is_some() && self.process.is_none() {
             self.runs();
+            self.store.goes_on(self.process.unwrap());
         }
     }
 
@@ -205,7 +206,13 @@ impl Walk {
     fn user_starts(&mut self) {
         if self.job().summary.agent.is_some() && self.process.is_none() {
             self.runs();
-            self.store.user_started(self.process.unwrap());
+            let process = self.process.unwrap();
+            self.store.goes_on(process);
+            self.store.user_started(process);
+            let job = self.job();
+            assert_ne!(job.dispatch.asked, Some(Asked::Resume));
+            let open = (job.summary.question).is_some_and(|q| q.to == QuestionTo::You);
+            assert_eq!(job.summary.state == JobState::NeedsYou, open);
         }
     }
 
