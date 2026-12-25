@@ -280,8 +280,8 @@ request.
 
 - On load every `agent.processId` and `project.id` is cleared, because both are
   new each run.
-- Caps: 200 jobs, beside 100 [runs of routines](routines.md#what-becomes-of-it) (the oldest `done` goes first; a job that is not done is never
-  dropped, so the list can grow past it), 200 entries per thread, 16 KiB per entry, 6 options of 80 characters,
+- Caps: 200 jobs, beside 100 [runs of routines](routines.md#what-becomes-of-it) (the oldest `done` goes first; a job that is not done, or whose agent
+  is still there, is never dropped, so the list can grow past it), 200 entries per thread, 16 KiB per entry, 6 options of 80 characters,
   2000 characters per question, 200 for a status line or name.
 - A thread at its cap (`trim`) never loses the request, what is `held` or
   `unheard`, or the entry of an open question or a draft. With more of those than
