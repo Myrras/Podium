@@ -267,9 +267,13 @@ request.
 - On load every `agent.processId` and `project.id` is cleared, because both are
   new each run.
 - Caps: 200 jobs (the oldest `done` goes first; a job that is not done is never
-  dropped, so the list can grow past it), 200 entries per thread (the first,
-  the request, always stays), 16 KiB per entry, 6 options of 80 characters,
+  dropped, so the list can grow past it), 200 entries per thread, 16 KiB per entry, 6 options of 80 characters,
   2000 characters per question, 200 for a status line or name.
+- A thread at its cap (`trim`) never loses the request, what is `held` or
+  `unheard`, or the entry of an open question or a draft. With more of those than
+  fit it goes over the cap. While 200 entries wait, no more of a colleague's come
+  in (they stay unread in Slack or Teams, and a next check brings them), so a
+  thread stays under about twice the cap.
 - Text from anyone but the user is untrusted: control characters except newline
   and tab are stripped on the way in. What the user typed is kept as is.
 - Job text is never logged.
@@ -589,8 +593,9 @@ colleague:
   does not read as the user's.
 - 4000 characters per message, 30 new messages per check (the rest comes with the
   next), 200 unfinished jobs from colleagues (above that a message makes no job;
-  one warning per check), 3 router calls at a time. A full thread loses the
-  colleague's oldest entries first, and they never push out the user's.
+  one warning per check), 200 messages that wait on one job (the same), 3 router
+  calls at a time. A full [thread](#store) loses the colleague's oldest entries
+  first that nobody has to see any more, and they never push out the user's.
 - `askerOf` marks a name that passes for someone else's ([Shape](#shape)).
 
 What code cannot see: a message can talk the checking model into another

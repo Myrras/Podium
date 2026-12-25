@@ -35,7 +35,8 @@ const LOCK_POISONED: &str = "job store lock poisoned";
 /// done is never dropped, since that would lose a request someone waits on.
 pub const MAX_JOBS: usize = 200;
 /// Most entries kept per thread, so a chatty agent cannot grow the file
-/// without bound. The first one, the request itself, always stays.
+/// without bound. The first one, the request itself, always stays. More only
+/// for what somebody still has to see: see [`trim`].
 pub const MAX_THREAD_ENTRIES: usize = 200;
 /// Largest one entry may be: the file is rewritten on every change, and a
 /// long result belongs in a file or a scratchpad.
@@ -937,6 +938,10 @@ impl JobStore {
     /// that was theirs to answer and puts a finished job back to work.
     /// Otherwise it is held, the user is asked, and there is nothing to pass
     /// on: `None`. `waiting` as for [`Self::answer`].
+    ///
+    /// Refused while [`MAX_THREAD_ENTRIES`] others still wait for the user or
+    /// the agent: those are never dropped, and this one is not marked as
+    /// arrived, so a next check brings it again.
     pub fn colleague_reply(
         &self,
         id: JobId,
@@ -950,6 +955,11 @@ impl JobStore {
         let mut hold = false;
         let about = self.about_asker(id);
         let updated = self.update(id, |job| {
+            if job.dispatch.held.len() + job.dispatch.unheard.len() >= MAX_THREAD_ENTRIES {
+                return Err(CoreError::InvalidInput(
+                    "too many messages already wait on this job".to_string(),
+                ));
+            }
             let intake = &mut job.dispatch.intake;
             // Who writes decides, not whose job it is.
             let another = heard.iter().any(|h| h.sender != intake.asker);
@@ -1727,9 +1737,9 @@ impl JobStore {
         let mut job = inner.jobs[at].clone();
         let entries: Vec<ThreadEntry> = change(&mut job)?.into_iter().collect();
         job.thread.extend(entries.iter().cloned());
-        trim(&mut job.thread, entries.len());
+        trim(&mut job, entries.len());
         let kept = |id: &Uuid| job.thread.iter().any(|entry| entry.id == *id);
-        job.dispatch.unheard.retain(kept);
+        job.dispatch.refused.retain(kept);
         job.dispatch.quotes.retain(kept);
         job.dispatch.answers.retain(|(entry, _)| kept(entry));
         retire_questions(&mut job);
@@ -2238,26 +2248,45 @@ fn close(job: &mut Job) -> CoreResult<()> {
     Ok(())
 }
 
-/// Bring a thread back to its size after `new` entries were added. The request
-/// always stays, what a colleague wrote goes first, and what they add cannot
-/// push out what the user wrote.
-fn trim(thread: &mut Vec<ThreadEntry>, new: usize) {
+/// Bring a thread back to its size after `new` entries were added. What a
+/// colleague wrote goes first, and what they add cannot push out what the user
+/// wrote.
+///
+/// Whatever the size, these stay: the request, what is new, what still has to
+/// get to the user or the agent, and what an open question or draft stands for.
+/// [`JobStore::colleague_reply`] keeps that within bounds.
+fn trim(job: &mut Job, new: usize) {
+    let notes = &job.dispatch;
+    let aside = match &notes.asked {
+        Some(Asked::Colleague { before, .. }) => before.as_ref().map(|before| &before.0),
+        _ => None,
+    };
+    let open = [job.summary.question.as_ref(), aside];
+    let drafts = job.summary.outgoing.iter();
+    let drafts: Vec<_> = drafts
+        .filter(|o| o.state != OutgoingState::Sent)
+        .filter_map(|o| o.entry)
+        .collect();
+    let stays = |entry: &ThreadEntry| {
+        [&notes.held, &notes.unheard, &drafts]
+            .iter()
+            .any(|ids| ids.contains(&entry.id))
+            // Made in one go: see `new_question`.
+            || open.iter().flatten().any(|q| q.at == entry.at)
+    };
+    let thread = &mut job.thread;
     while thread.len() > MAX_THREAD_ENTRIES {
         let added = thread.len().saturating_sub(new).max(1);
         let theirs = thread
             .get(added)
             .is_some_and(|entry| entry.from == ThreadFrom::Colleague);
-        let old = &thread[1..added];
-        let at = old
-            .iter()
-            .position(|entry| entry.from == ThreadFrom::Colleague)
-            .or_else(|| {
-                let other = old.iter().position(|entry| entry.from != ThreadFrom::You);
-                other.filter(|_| theirs)
-            })
-            .map(|at| at + 1);
-        // Nothing but the user's own: then theirs has no place.
-        thread.remove(at.unwrap_or(if theirs { added } else { 1 }));
+        let oldest = |may_go: &dyn Fn(ThreadFrom) -> bool| {
+            (1..added).find(|at| may_go(thread[*at].from) && !stays(&thread[*at]))
+        };
+        let at = oldest(&|from| from == ThreadFrom::Colleague)
+            .or_else(|| oldest(&|from| !theirs || from != ThreadFrom::You));
+        let Some(at) = at else { return };
+        thread.remove(at);
     }
 }
 
@@ -2752,10 +2781,17 @@ mod tests {
         let id = store
             .create("the request", None, colleague("Alice"), vec![])
             .unwrap();
+        store.edit(id, |job| job.dispatch.held.clear()).unwrap();
         let reply = |text: &str| {
-            store
+            let said = store
                 .colleague_reply(id, text, vec![], true, true, false)
-                .unwrap()
+                .unwrap();
+            let entry = said.and_then(|said| said.entry).unwrap();
+            store.heard(&About::Entry(id, entry));
+        };
+        let mine = |text: &str| {
+            let entry = store.send(id, text).unwrap().entry.unwrap();
+            store.heard(&About::Entry(id, entry));
         };
         let texts = |from: ThreadFrom| -> Vec<String> {
             let thread = store.get(id).unwrap().thread.into_iter();
@@ -2764,12 +2800,12 @@ mod tests {
         reply("theirs 0");
         store.add_entry(id, ThreadFrom::Agent, "step").unwrap();
         for i in 0..MAX_THREAD_ENTRIES - 3 {
-            store.send(id, &format!("mine {i}")).unwrap();
+            mine(&format!("mine {i}"));
         }
         // Full. Theirs make room for each other, then what is not the user's.
         reply("theirs 1");
         assert_eq!(texts(ThreadFrom::Colleague), ["the request", "theirs 1"]);
-        store.send(id, "mine too").unwrap();
+        mine("mine too");
         assert_eq!(texts(ThreadFrom::Colleague), ["the request"]);
         reply("theirs 2");
         assert_eq!(texts(ThreadFrom::Agent), [""; 0]);
@@ -2777,10 +2813,76 @@ mod tests {
         store
             .colleague_reply(id, "theirs 3", vec![], false, false, false)
             .unwrap();
-        let thread = store.get(id).unwrap().thread;
-        assert_eq!(thread.len(), MAX_THREAD_ENTRIES);
         assert_eq!(texts(ThreadFrom::You).len(), MAX_THREAD_ENTRIES - 2);
         assert_eq!(texts(ThreadFrom::You)[0], "mine 0");
+        // Nor is it dropped itself, until the user decided about it.
+        assert_eq!(texts(ThreadFrom::Colleague)[1..], ["theirs 3"]);
+        let question = store.get(id).unwrap().summary.question.unwrap();
+        store.answer(id, question.id, IGNORE, false).unwrap();
+        assert_eq!(texts(ThreadFrom::Colleague), ["the request"]);
+        assert_eq!(store.get(id).unwrap().thread.len(), MAX_THREAD_ENTRIES);
+    }
+
+    #[test]
+    fn a_full_thread_keeps_what_nobody_has_seen() {
+        let store = store();
+        let id = store
+            .create("the request", None, colleague("Alice"), vec![])
+            .unwrap();
+        store.edit(id, |job| job.dispatch.held.clear()).unwrap();
+        store.set_agent(id, agent(Some(ProcessId::new()))).unwrap();
+        let reply =
+            |text: &str, trusted| store.colleague_reply(id, text, vec![], trusted, true, false);
+        let busy = || {
+            for _ in 0..MAX_THREAD_ENTRIES + 10 {
+                store.add_entry(id, ThreadFrom::Agent, "Busy").unwrap();
+            }
+        };
+        let has = |text: &str| {
+            let thread = store.get(id).unwrap().thread;
+            thread.iter().any(|e| e.text == text)
+        };
+        store.send(id, "mine").unwrap();
+        let to = QuestionTo::Colleague;
+        store.ask(id, "Which?", &[], None, to).unwrap();
+        reply("on its way", true).unwrap();
+        store.ask(id, "Which one?", &[], None, to).unwrap();
+        store.user_stopped(store.list()[0].agent.as_ref().unwrap().process_id.unwrap());
+        reply("held", true).unwrap();
+        busy();
+        let about = store.get(id).unwrap().summary.question.unwrap();
+        // The agent's question waits behind the one about what is held.
+        for text in [
+            "the request",
+            "mine",
+            "on its way",
+            "Which one?",
+            "held",
+            &about.text,
+        ] {
+            assert!(has(text), "{text}");
+        }
+        assert!(!has("Which?"), "answered");
+        assert_eq!(store.get(id).unwrap().thread.len(), MAX_THREAD_ENTRIES);
+
+        // Nothing but what waits, up to a limit, and none of it is dropped.
+        let mut taken = 0;
+        while reply(&format!("more {taken}"), true).is_ok() {
+            taken += 1;
+        }
+        let job = store.get(id).unwrap();
+        let waits = job.dispatch.held.len() + job.dispatch.unheard.len();
+        assert_eq!(waits, MAX_THREAD_ENTRIES);
+        assert!(has("more 0") && !has(&format!("more {taken}")));
+        assert!(job.thread.len() < MAX_THREAD_ENTRIES + 10);
+        // The user decides, and there is room again.
+        store
+            .answer(id, job.summary.question.unwrap().id, IGNORE, false)
+            .unwrap();
+        busy();
+        assert_eq!(store.get(id).unwrap().thread.len(), MAX_THREAD_ENTRIES);
+        assert!(has("mine") && has("on its way") && !has("held"));
+        assert!(reply("again", true).is_ok());
     }
 
     #[test]
