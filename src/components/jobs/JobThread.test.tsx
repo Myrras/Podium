@@ -25,6 +25,7 @@ import { useAssistantStore } from "../../state/assistantStore";
 import { useJobStore } from "../../state/jobStore";
 import { useProcessStore } from "../../state/processStore";
 import { useRoutineStore } from "../../state/routineStore";
+import { useToastStore } from "../../state/toastStore";
 import { proposal, routine } from "../routines/testRoutines";
 import { JobThread } from "./JobThread";
 import {
@@ -323,6 +324,9 @@ describe("JobThread", () => {
     await userEvent.type(input(), "one{Shift>}{Enter}{/Shift}two{Enter}");
     expect(calls("job_send")[0][1]).toEqual({ id: "job-1", text: "one\ntwo" });
     expect(input()).toHaveValue("one\ntwo");
+    expect(useToastStore.getState().toasts.slice(-1)[0]).toMatchObject({
+      detail: "no",
+    });
     refuse = false;
     await userEvent.type(input(), "{Enter}");
     expect(input()).toHaveValue("");

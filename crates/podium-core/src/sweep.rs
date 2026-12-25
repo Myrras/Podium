@@ -257,6 +257,8 @@ struct RawMessage {
     sender_id: String,
     sender: String,
     text: String,
+    #[serde(default)]
+    cut: bool,
 }
 
 /// The sweep's answer as messages still waiting for the user, newer than
@@ -279,7 +281,7 @@ pub(crate) fn parse_waiting(reply: &str, now: DateTime<Utc>) -> Option<Waiting> 
         };
         count += raw.len();
         for message in &raw {
-            match waiting_message(message, now) {
+            match waiting_message(message, thread.source, now) {
                 Some(message) if message.at < cutoff => {}
                 Some(message) => thread.messages.push(message),
                 None => malformed += 1,
@@ -330,7 +332,11 @@ fn waiting_thread(entry: &serde_json::Value) -> Option<(WaitingThread, Vec<serde
     Some((thread, raw.waiting))
 }
 
-fn waiting_message(entry: &serde_json::Value, now: DateTime<Utc>) -> Option<WaitingMessage> {
+fn waiting_message(
+    entry: &serde_json::Value,
+    source: &str,
+    now: DateTime<Utc>,
+) -> Option<WaitingMessage> {
     let raw = RawMessage::deserialize(entry).ok()?;
     let sender = one_line(&visible(&raw.sender), 40);
     let text = visible(&clean(&raw.text));
@@ -346,8 +352,18 @@ fn waiting_message(entry: &serde_json::Value, now: DateTime<Utc>) -> Option<Wait
             .min(now),
         sender_id: id(&raw.sender_id)?,
         sender,
-        text: truncate(text, MAX_MESSAGE_CHARS),
+        text: heard_text(text, raw.cut, source),
     })
+}
+
+/// A colleague cannot be refused: a long message is kept, cut, and says so to
+/// the user and the agent. `cut` when the check itself already shortened it.
+fn heard_text(text: &str, cut: bool, source: &str) -> String {
+    let kept = truncate(text, MAX_MESSAGE_CHARS);
+    if !cut && kept == text {
+        return kept;
+    }
+    format!("{kept}\n\nThe rest of this message was cut off: read it in {source}.")
 }
 
 fn id(raw: &str) -> Option<String> {
@@ -1255,6 +1271,8 @@ mod tests {
         // A clock the model got wrong: not later than now.
         let mut third = message(now + chrono::Duration::hours(5));
         third["id"] = "3".into();
+        // The check shortened it itself.
+        third["cut"] = true.into();
         let mut entry = entry(now);
         entry["waiting"] = serde_json::json!([third, second, first, first]);
         let found = parse(&[entry], now);
@@ -1262,9 +1280,12 @@ mod tests {
         assert_eq!(messages.len(), 3);
         assert_eq!(messages[0].text, "one\n[31mtwo");
         assert_eq!(messages[0].sender, "Grace H");
-        assert_eq!(messages[1].text.chars().count(), MAX_MESSAGE_CHARS + 1);
-        assert!(messages[1].text.ends_with('…'));
+        assert!(messages[1]
+            .text
+            .ends_with("é…\n\nThe rest of this message was cut off: read it in Teams."));
         assert_eq!(messages[2].at, now);
+        assert!(messages[2].text.contains("cut off: read it in "));
+        assert!(!messages[0].text.contains("cut off"));
     }
 
     #[test]

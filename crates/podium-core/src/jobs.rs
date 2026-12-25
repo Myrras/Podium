@@ -861,6 +861,12 @@ impl JobStore {
                 trusted,
             },
         };
+        if from == ThreadFrom::You {
+            fits(
+                text,
+                "shorten it, or drop the long part on the job line as a text file (up to 100 kB)",
+            )?;
+        }
         let entry = new_entry(from, text)?;
         let held = match origin {
             JobOrigin::Colleague { trusted: false, .. } => vec![entry.id],
@@ -1368,6 +1374,18 @@ impl JobStore {
         recommended: Option<usize>,
         to: QuestionTo,
     ) -> CoreResult<(QuestionId, Updated)> {
+        // An agent's is refused; Podium's own come by `ask_about` and are cut.
+        if clean(text).chars().count() > MAX_QUESTION_CHARS
+            || options
+                .iter()
+                .any(|o| one_line(o, usize::MAX).chars().count() > MAX_OPTION_CHARS)
+        {
+            return Err(CoreError::InvalidInput(format!(
+                "a question is at most {MAX_QUESTION_CHARS} characters and an option at most \
+                 {MAX_OPTION_CHARS}: shorten it, or put the long part in a file or a scratchpad \
+                 and name that"
+            )));
+        }
         self.ask_about(id, text, options, recommended, to, None)
     }
 
@@ -2141,7 +2159,7 @@ pub(crate) fn outgoing_text(text: &str) -> CoreResult<String> {
     // Never clipped: half an answer is another answer.
     if text.chars().count() > MAX_OUTGOING_CHARS {
         return Err(CoreError::InvalidInput(format!(
-            "a message to a colleague is at most {MAX_OUTGOING_CHARS} characters"
+            "a message to a colleague is at most {MAX_OUTGOING_CHARS} characters: shorten it"
         )));
     }
     Ok(text)
@@ -2526,8 +2544,20 @@ fn summaries(jobs: &[Job]) -> Vec<JobSummary> {
     jobs.iter().map(|j| j.summary.clone()).collect()
 }
 
+/// Refused rather than cut: whoever wrote it would not know what is gone.
+fn fits(text: &str, instead: &str) -> CoreResult<()> {
+    if text.len() <= MAX_ENTRY_BYTES {
+        return Ok(());
+    }
+    Err(CoreError::InvalidInput(format!(
+        "the text is at most {} kB (about {} characters): {instead}",
+        MAX_ENTRY_BYTES / 1024,
+        MAX_ENTRY_BYTES / 1000 * 1000
+    )))
+}
+
 /// An entry as stored. What the user typed is kept as is; everyone else's
-/// text is cleaned.
+/// text is cleaned. Too long, the user's and an agent's are refused.
 fn new_entry(from: ThreadFrom, text: &str) -> CoreResult<ThreadEntry> {
     let cleaned = match from {
         ThreadFrom::Colleague => visible(&clean(text)),
@@ -2543,6 +2573,17 @@ fn new_entry(from: ThreadFrom, text: &str) -> CoreResult<ThreadEntry> {
         ThreadFrom::Colleague => defuse(&cleaned),
         _ => cleaned,
     };
+    match from {
+        ThreadFrom::You => fits(
+            &text,
+            "shorten it, or put the long part in a file and name its path",
+        )?,
+        ThreadFrom::Agent => fits(
+            &text,
+            "shorten it, or put the long part in a file or a scratchpad and name that",
+        )?,
+        _ => {}
+    }
     let mut end = MAX_ENTRY_BYTES.min(text.len());
     while !text.is_char_boundary(end) {
         end -= 1;
@@ -3514,9 +3555,40 @@ mod tests {
     fn an_entry_is_clipped_on_a_char_boundary() {
         let store = store();
         // Three bytes each, so the cap falls inside one.
-        let id = create(&store, &"€".repeat(MAX_ENTRY_BYTES));
-        let text = store.get(id).unwrap().thread.remove(0).text;
+        let id = create(&store, "Hi");
+        let long = "€".repeat(MAX_ENTRY_BYTES);
+        store.add_entry(id, ThreadFrom::Podium, &long).unwrap();
+        let text = store.get(id).unwrap().thread.pop().unwrap().text;
         assert_eq!(text, "€".repeat(MAX_ENTRY_BYTES / 3));
+    }
+
+    #[test]
+    fn a_text_too_long_is_refused_and_changes_nothing() {
+        let store = store();
+        let most = "x".repeat(MAX_ENTRY_BYTES);
+        let long = format!("{most}?");
+        let refused = |result: CoreResult<()>, says: &str| {
+            let message = result.unwrap_err().to_string();
+            assert!(message.contains("at most 16 kB"), "{message}");
+            assert!(message.contains(says), "{message}");
+        };
+        let new = store.create(&long, None, JobOrigin::You, vec![]);
+        refused(new.map(|_| ()), "drop the long part on the job line");
+        assert!(store.list().is_empty());
+
+        let id = create(&store, &most);
+        let question = ask(&store, id, QuestionTo::You);
+        let before = store.get(id).unwrap();
+        refused(store.send(id, &long).map(|_| ()), "name its path");
+        let answer = store.answer(id, question, &long, false);
+        refused(answer.map(|_| ()), "name its path");
+        refused(store.finish(id, &long, None).map(|_| ()), "scratchpad");
+        assert_eq!(store.get(id).unwrap(), before);
+
+        store.answer(id, question, &most, false).unwrap();
+        store.send(id, &most).unwrap();
+        store.finish(id, &most, None).unwrap();
+        assert_eq!(store.get(id).unwrap().thread.pop().unwrap().text, most);
     }
 
     #[test]
@@ -3553,8 +3625,9 @@ mod tests {
     fn a_question_is_clipped_and_a_blank_one_refused() {
         let store = store();
         let id = create(&store, "x");
-        let long = "\u{1b}é".repeat(MAX_QUESTION_CHARS + 1);
-        let options = vec!["o".repeat(MAX_OPTION_CHARS + 1); MAX_OPTIONS + 1];
+        // Control characters do not count.
+        let long = "\u{1b}é".repeat(MAX_QUESTION_CHARS);
+        let options = vec!["o".repeat(MAX_OPTION_CHARS); MAX_OPTIONS + 1];
         store
             .ask(id, &long, &options, Some(MAX_OPTIONS), QuestionTo::You)
             .unwrap();
@@ -3565,6 +3638,10 @@ mod tests {
         assert_eq!(store.get(id).unwrap().thread[1].text, q.text);
         let ask =
             |text: &str, options: &[String]| store.ask(id, text, options, None, QuestionTo::You);
+        let before = store.get(id).unwrap();
+        assert!(ask(&"é".repeat(MAX_QUESTION_CHARS + 1), &[]).is_err());
+        assert!(ask("Which?", &["o".repeat(MAX_OPTION_CHARS + 1)]).is_err());
+        assert_eq!(store.get(id).unwrap(), before);
         assert!(ask(" ", &[]).is_err());
         assert!(ask("Which?", &["\n".to_string()]).is_err());
     }
