@@ -348,6 +348,12 @@ characters is refused. Inline images and texts are saved as
 `job-files/<job id>/<n>.<ext>` beside `jobs.json`, 0600, and removed when the job
 drops off the list.
 
+The agent reads that folder and the paths the user attached without asking
+(`readable_files`, allow rules in its `--settings`). The rules are part of the
+launch and never change while it runs, so the folder is in them from the start,
+also when it is empty. With the user's own `--settings`, or on Auggie, it asks.
+`live_job_files` tries it on the real CLI (ignored by default).
+
 ## Lifecycle
 
 `orchestrator/lifecycle.rs` keeps an agent on its job, whatever happens to the
@@ -586,7 +592,9 @@ gone is not restored.
   the user's and project's own args only `--model` and `--effort` stay: some of
   the others would add up with Podium's instead of losing to them.
 - *Files*: `--restricted` keeps the file tools in the project folder, or in
-  `<assistant workspace>/colleagues/<job>` without one, symlinks included.
+  `<assistant workspace>/colleagues/<job>` without one, symlinks included. The
+  job's own `job-files` folder comes with it (`--add-dir`) when it exists, unless
+  the project folder holds Podium's data; never a path from the thread.
   `agent::only_read_settings` denies the usual places of secrets inside it
   (`SECRETS`: data by name and extension, not code such as `credentials.rs`) and
   Podium's data. No `CLAUDE.md`, auto-memory or hooks of the user.

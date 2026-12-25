@@ -2302,9 +2302,10 @@ impl Orchestrator {
         // Whoever asks decides what it may do. Read from the job here, so no
         // way to start an agent can forget it.
         let job_now = job.map(|id| self.jobs.get(id)).transpose()?;
-        let job_now = job_now.map(|job| job.summary);
-        let from_colleague = job_now.as_ref().is_some_and(|j| j.origin != JobOrigin::You);
-        let only_reads = job_now.is_some_and(|job| job.only_reads());
+        let from_colleague = job_now
+            .as_ref()
+            .is_some_and(|j| j.summary.origin != JobOrigin::You);
+        let only_reads = job_now.as_ref().is_some_and(|j| j.summary.only_reads());
         if only_reads {
             subagent = subagent.map(|_| SubagentKind::Lookup);
         }
@@ -2437,6 +2438,9 @@ impl Orchestrator {
             }
             _ => root,
         };
+        let job_files = job_now.map_or(Vec::new(), |job| {
+            readable_files(&job, self.jobs.files_dir(job.summary.id), &root, wsl)
+        });
         let process_id = ProcessId::new();
         // To-dos seed a context-rich prompt; failing that, scratchpads;
         // otherwise use the raw one.
@@ -2474,6 +2478,11 @@ impl Orchestrator {
         let user_defaults = ov.map(|o| o.default_args.as_slice()).unwrap_or(&[]);
         if only_reads {
             merged_args = crate::subagent::only_read_args(subagent, &merged_args, user_defaults);
+            // `--restricted` takes no rule for what is outside its folder.
+            for folder in &job_files {
+                let folder = crate::platform::backend_path_in(wsl, Path::new(folder))?;
+                merged_args.extend(["--add-dir".to_string(), folder]);
+            }
         } else if let Some(kind) = subagent {
             let extra = crate::subagent::launch_args(kind, &merged_args, user_defaults);
             merged_args.extend(extra);
@@ -2512,6 +2521,7 @@ impl Orchestrator {
             subagent,
             on_job: job.is_some(),
             only_reads,
+            job_files: &job_files,
             caller_key: Some(&caller_key),
         })?;
         let mut session = plan.restart.map(|commands| AgentSession {
@@ -3711,6 +3721,42 @@ fn subagent_unstarted(inner: &Inner, id: ProcessId) -> bool {
             .is_some_and(|p| matches!(p.status, ProcessStatus::NotStarted)),
         _ => false,
     }
+}
+
+/// What the agent on `job` may read outside `root`, the folder it works in:
+/// `folder`, with this job's files, and what the user attached. The rules are
+/// part of how it is started and nothing changes them later, so the folder is
+/// among them before there is anything in it.
+///
+/// One that may only read gets just that folder, and only when it is there.
+/// Not when it works in a folder that holds Podium's data: a rule against the
+/// rest of that would be against these files as well.
+fn readable_files(
+    job: &crate::jobs::Job,
+    folder: Option<PathBuf>,
+    root: &Path,
+    wsl: Option<&crate::platform::WslBackend>,
+) -> Vec<String> {
+    let only_reads = job.summary.only_reads();
+    let holds = |folder: &Path| {
+        let real = |path: &Path| path.canonicalize().unwrap_or(path.to_path_buf());
+        let seen = |path: &Path| crate::platform::backend_path_in(wsl, path).ok();
+        real(folder).starts_with(real(root))
+            || seen(folder)
+                .zip(seen(root))
+                .is_some_and(|(folder, root)| Path::new(&folder).starts_with(root))
+    };
+    let folder = folder.filter(|folder| !only_reads || (folder.is_dir() && !holds(folder)));
+    let kept = |file: &str| {
+        let folder = folder.as_ref();
+        folder.is_some_and(|folder| Path::new(file).starts_with(folder))
+    };
+    let attached = job.dispatch.files.iter();
+    let attached = attached.filter(|file| !only_reads && !kept(file));
+    let folder = folder
+        .iter()
+        .map(|folder| folder.to_string_lossy().into_owned());
+    folder.chain(attached.cloned()).collect()
 }
 
 /// Request a graceful stop (SIGTERM, then SIGKILL after a grace period) and
