@@ -125,6 +125,7 @@ Notes live in `docs/architecture/`, not here. Read the matching file before chan
 - `docs/architecture/git-board.md` — issues and PRs/MRs board, cache
 - `docs/architecture/helpers.md` — helpers, the agents of jobs without a project: kinds, launch, cap, ending
 - `docs/architecture/assistant-rules-and-check.md` — the assistant's settings, the user's rules, notifications, the routine Slack/Teams check
+- `docs/architecture/routines-inventory.md` — routines: which MCP servers, tools and skills a place has, which tools only read
 - `docs/architecture/wsl-backend.md` — Windows WSL-backend mode, path translation
 - `docs/architecture/tauri-ipc-contract.md` — Tauri commands, events, wire casing; read when adding a command
 - `docs/architecture/podium-yml.md` — `podium.yml` format
