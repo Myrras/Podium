@@ -744,6 +744,10 @@ merging, `git tag` and making a release are `ask` rules (`JOB_ASK_RULES`), which
 also hold in `bypassPermissions` and show on the job as a question. With the
 user's own `--settings`, all of them go along as `--disallowedTools`. The rules
 match the command's text, so another spelling gets past them. Not on Auggie.
+Over `gh api` and `glab api` only what merges is asked (a path ending in
+`/merge` or `/merges`, the GraphQL mutations), so reading merge requests is not.
+`git tag` is asked as a whole, since a tag can have any name; the agent is told
+to read tags with `git for-each-ref` or `git describe`.
 
 `live_colleague` tries it on a real Claude Code session, run by hand:
 `cargo test -p podium-core --lib live_colleague -- --ignored --nocapture`
