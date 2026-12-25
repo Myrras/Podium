@@ -407,7 +407,15 @@ While `stopped` is set Podium does not bring the agent back (`resume_job_agent`,
 message waits for the user, whoever wrote it, and nothing goes out to them by
 itself. Every way of the user's own goes through a `user_*` function or a method of
 the job, so a new button only has to call one of those. With a result there it
-does not count: that is tidying up. A stop is noted while the agent is still in
+does not count: that is tidying up, unless a message still has to get to the agent.
+
+A stop is the last word, also while the agent is coming back or restarting: every
+start for a job looks at `stopped` in `do_start` (`unless_stopped`), under the lock
+the stop is noted under. A refused start asks the user nothing (`resume_failed`).
+Not refused: a start the user or an agent asks for after the stop, and an agent
+that only stands there again with its project (`stands_there_again`).
+
+A stop is noted while the agent is still in
 the list and under its lock (`user_stops`): the watch takes an agent that is gone
 off its job, which nobody finds by that process any more. An agent whose job does
 not name it yet (it was started a moment ago) counts as well.

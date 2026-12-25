@@ -76,6 +76,9 @@ const MAX_FINISHED_TEXT: usize = 500;
 const SUBAGENT_MANAGED: &str =
     "this is a helper, which Podium starts and ends itself: write on its job instead";
 
+/// Why nothing but the user starts an agent that they stopped.
+const STOPPED_BY_USER: &str = "the user stopped the agent on this job, so only they have it go on";
+
 /// How often a fresh sub-agent's output is checked for the folder-trust
 /// prompt, and how much of it (see [`Hub::watch_trust_prompt`]).
 const TRUST_POLL: Duration = Duration::from_millis(200);
@@ -687,6 +690,7 @@ impl Orchestrator {
                 subagent: Some(kind),
                 job: Some(on.job),
                 color: on.color,
+                stands_there_again: false,
             })
             .await?;
         Ok(SubagentSpawned {
@@ -1188,7 +1192,15 @@ impl Orchestrator {
             });
         }
         for pid in auto_start {
-            if let Err(e) = do_start(&self.inner, &self.events, self.supervisor, pid, false, None) {
+            if let Err(e) = do_start(
+                &self.inner,
+                &self.events,
+                self.supervisor,
+                pid,
+                false,
+                None,
+                None,
+            ) {
                 tracing::warn!(process_id = %pid, "auto-start failed: {e}");
             }
         }
@@ -1326,12 +1338,14 @@ impl Orchestrator {
                 subagent: None,
                 job: None,
                 color: None,
+                stands_there_again: false,
             },
         };
         let process_id = self
             .spawn_agent_inner(AgentSpawn {
                 adapter_id: Some(entry.adapter_id.clone()),
                 resume_session_id: Some(entry.session_id.clone()),
+                stands_there_again: true,
                 ..spawn
             })
             .await?;
@@ -2221,7 +2235,15 @@ impl Orchestrator {
             });
         }
         for pid in auto_start {
-            if let Err(e) = do_start(&self.inner, &self.events, self.supervisor, pid, false, None) {
+            if let Err(e) = do_start(
+                &self.inner,
+                &self.events,
+                self.supervisor,
+                pid,
+                false,
+                None,
+                None,
+            ) {
                 tracing::warn!(process_id = %pid, "auto-start failed: {e}");
             }
         }
@@ -2308,6 +2330,7 @@ impl Orchestrator {
             subagent: None,
             job: None,
             color: None,
+            stands_there_again: false,
         })
         .await
     }
@@ -2335,6 +2358,7 @@ impl Orchestrator {
             mut subagent,
             job,
             color,
+            stands_there_again,
         } = req;
         // Whoever asks decides what it may do. Read from the job here, so no
         // way to start an agent can forget it.
@@ -2697,6 +2721,8 @@ impl Orchestrator {
             process_id,
             true,
             relaunch,
+            job.filter(|_| !stands_there_again)
+                .map(|job| (&*self.jobs, job)),
         );
         match &started {
             // The quit began between the insert and the start: drop the row,
@@ -3246,6 +3272,12 @@ impl Orchestrator {
     /// A helper is refused: Podium starts a queued
     /// one itself when a slot frees, and an ended one stays ended.
     pub async fn start_process(&self, id: ProcessId) -> CoreResult<()> {
+        self.start_unless_stopped(id, None).await
+    }
+
+    /// [`Self::start_process`], but not once the user has the agent of `job`
+    /// stopped, up to the very moment of the start.
+    async fn start_unless_stopped(&self, id: ProcessId, job: Option<JobId>) -> CoreResult<()> {
         let restart = {
             let inner = self.inner.lock().expect(LOCK_POISONED);
             let proc = inner.processes.get(&id).ok_or(CoreError::ProcessNotFound)?;
@@ -3283,6 +3315,7 @@ impl Orchestrator {
             id,
             true,
             relaunch,
+            job.map(|job| (&*self.jobs, job)),
         )
     }
 
@@ -3404,6 +3437,7 @@ impl Orchestrator {
             subagent: None,
             job: None,
             color: None,
+            stands_there_again: false,
         })
         .await
     }
@@ -3422,9 +3456,7 @@ impl Orchestrator {
             return Err(CoreError::ProcessNotFound);
         }
         if self.jobs.get(id)?.dispatch.stopped {
-            return Err(CoreError::InvalidInput(
-                "the user stopped the agent on this job, so only they have it go on".to_string(),
-            ));
+            return Err(CoreError::InvalidInput(STOPPED_BY_USER.to_string()));
         }
         match self.stop_process(old).await {
             Ok(()) | Err(CoreError::ProcessNotRunning) => {}
@@ -3498,12 +3530,15 @@ impl Orchestrator {
         if self.is_subagent(id) {
             return Err(CoreError::InvalidInput(SUBAGENT_MANAGED.to_string()));
         }
+        // A stop of the user's while this is under way is the last word.
+        let job = self.jobs.by_process(id);
+        let job = job.filter(|job| !self.jobs.is_stopped(*job));
         match self.stop_process(id).await {
             Ok(()) | Err(CoreError::ProcessNotRunning) => {}
             Err(e) => return Err(e),
         }
         self.wait_until_stopped(id).await?;
-        self.start_process(id).await
+        self.start_unless_stopped(id, job).await
     }
 
     async fn wait_until_stopped(&self, id: ProcessId) -> CoreResult<()> {
@@ -3764,6 +3799,9 @@ struct AgentSpawn {
     job: Option<JobId>,
     /// Its colour; picked when `None`.
     color: Option<String>,
+    /// It only stands there again with its project, so also when the user had
+    /// the agent of its job stopped: it is told nothing.
+    stands_there_again: bool,
 }
 
 /// What [`Orchestrator::spawn_agent_core`] made: the process, and for a
@@ -4032,7 +4070,19 @@ impl Hub {
             };
             for id in promoted {
                 self.scrub_workspace();
-                match do_start(&self.inner, &self.events, self.supervisor, id, true, None) {
+                let job = {
+                    let inner = self.inner.lock().expect(LOCK_POISONED);
+                    inner.subagents.get(&id).map(|r| (&*self.jobs, r.job))
+                };
+                match do_start(
+                    &self.inner,
+                    &self.events,
+                    self.supervisor,
+                    id,
+                    true,
+                    None,
+                    job,
+                ) {
                     Ok(()) => self.watch_trust_prompt(id),
                     Err(e) => {
                         self.fail(id, format!("it could not start: {e}"));
@@ -4716,6 +4766,11 @@ fn insert_process(
 /// Spawn a process's PTY. A free function (not `&self`) so supervised
 /// restart tasks can call it too. `manual` marks an explicit user start: it
 /// cancels any pending supervised restart and resets the backoff/breaker.
+///
+/// `unless_stopped`: the job this start is for, when Podium or an agent brings
+/// its agent back: refused once the user has that stopped. Looked at under the
+/// lock a stop is noted under ([`Orchestrator::user_stops`]), so a stop comes
+/// before this and it does not start, or after it and finds it running.
 fn do_start(
     inner: &Arc<Mutex<Inner>>,
     events: &EventBus,
@@ -4723,6 +4778,7 @@ fn do_start(
     id: ProcessId,
     manual: bool,
     relaunch: Option<Relaunch>,
+    unless_stopped: Option<(&JobStore, JobId)>,
 ) -> CoreResult<()> {
     // The project's backend, read under a short lock of its own: the gate
     // below depends on it, and must be taken before `inner`.
@@ -4741,6 +4797,9 @@ fn do_start(
     let mut guard = inner.lock().expect(LOCK_POISONED);
     if guard.shutting_down {
         return Err(CoreError::ShuttingDown);
+    }
+    if unless_stopped.is_some_and(|(jobs, job)| jobs.is_stopped(job)) {
+        return Err(CoreError::InvalidInput(STOPPED_BY_USER.to_string()));
     }
     // A sub-agent stopped between getting its slot and this start stays
     // stopped (see `subagent_unstarted`).
@@ -5188,7 +5247,7 @@ fn schedule_restart(
                 }
                 p.restart.clear_pending();
             }
-            if let Err(e) = do_start(&task_inner, &events, supervisor, id, false, None) {
+            if let Err(e) = do_start(&task_inner, &events, supervisor, id, false, None, None) {
                 tracing::warn!(process_id = %id, "supervised restart failed: {e}");
             }
         })
@@ -8413,7 +8472,15 @@ mod tests {
         // …then the user's stop gets in before the start.
         orch.user_stop_process(id).await.unwrap();
         assert_eq!(phase_of(&orch, id), Some(SubagentPhase::Stopped));
-        let started = do_start(&orch.inner, &orch.events, orch.supervisor, id, true, None);
+        let started = do_start(
+            &orch.inner,
+            &orch.events,
+            orch.supervisor,
+            id,
+            true,
+            None,
+            None,
+        );
         assert!(
             matches!(started, Err(CoreError::InvalidInput(_))),
             "{started:?}"

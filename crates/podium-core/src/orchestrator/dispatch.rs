@@ -125,6 +125,7 @@ pub(super) fn job_spawn(job: &Job, project_id: ProjectId) -> AgentSpawn {
         subagent: None,
         job: Some(job.summary.id),
         color: before.and_then(|agent| agent.color.clone()),
+        stands_there_again: false,
     }
 }
 

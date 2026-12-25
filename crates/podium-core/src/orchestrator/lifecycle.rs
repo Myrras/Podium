@@ -233,7 +233,7 @@ impl Orchestrator {
         }
         if let Some(process) = row.as_ref().map(|p| p.id) {
             if self.can_resume(process).await.unwrap_or(false) {
-                match self.start_process(process).await {
+                match self.start_unless_stopped(process, Some(id)).await {
                     Ok(()) | Err(CoreError::ProcessAlreadyRunning) => {
                         self.link_agent(id, process, &[]);
                         return Ok(process);
@@ -330,8 +330,13 @@ impl Orchestrator {
             .map(|adapter| adapter.id().to_string())
     }
 
-    /// Ask how to go on with a job whose agent could not start.
+    /// Ask how to go on with a job whose agent could not start. Not when the
+    /// user stopped it while it was on its way: that is their answer.
     fn resume_failed(&self, id: JobId, e: CoreError) -> CoreResult<()> {
+        if self.jobs.is_stopped(id) {
+            self.jobs.agent_stopped(id);
+            return Ok(());
+        }
         let why = match e {
             CoreError::InvalidInput(why) => why,
             e => e.to_string(),
@@ -876,7 +881,7 @@ fn warn(result: CoreResult<()>) {
 /// can write as a colleague.
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use super::*;
     use crate::agent::{
@@ -897,6 +902,9 @@ mod tests {
         /// make a worktree.
         launches: Arc<Mutex<Vec<(String, bool)>>>,
         stored: Arc<AtomicBool>,
+        /// Whoever asks for a session waits; and how many did.
+        slow: Arc<AtomicBool>,
+        asked: Arc<AtomicUsize>,
         /// No start works.
         broken: Arc<AtomicBool>,
     }
@@ -952,6 +960,10 @@ mod tests {
         }
 
         fn session_exists(&self, _: &str, _: Option<&WslBackend>) -> bool {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            while self.slow.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
             self.stored.load(Ordering::SeqCst)
         }
 
@@ -1009,6 +1021,8 @@ mod tests {
                 prompts: Arc::default(),
                 launches: Arc::default(),
                 stored: Arc::new(AtomicBool::new(true)),
+                slow: Arc::default(),
+                asked: Arc::default(),
                 broken: Arc::default(),
             });
             let (orch, project) = start(dir.path(), &cli).await;
@@ -1205,6 +1219,91 @@ mod tests {
             assert_eq!(rig.orch.list_projects().len(), usize::from(!closes));
             rig.orch.shutdown().await;
         }
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Stop {
+        Process,
+        Remove,
+        CloseProject,
+    }
+
+    /// The user stops the agent just when Podium brings it back after a crash,
+    /// on its session or as a new one.
+    #[tokio::test(flavor = "multi_thread")]
+    #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
+    async fn no_agent_starts_after_a_stop_while_it_was_coming_back() {
+        for (how, stored) in [
+            (Stop::Process, true),
+            (Stop::Process, false),
+            (Stop::Remove, true),
+            (Stop::Remove, false),
+            (Stop::CloseProject, true),
+        ] {
+            let rig = Rig::new().await;
+            let (id, process) = rig.working().await;
+            let pid = rig.pid(id).unwrap().1.to_string();
+            rig.cli.slow.store(true, Ordering::SeqCst);
+            rig.cli.stored.store(stored, Ordering::SeqCst);
+            let asked = rig.cli.asked.load(Ordering::SeqCst);
+            let kill = std::process::Command::new("kill")
+                .args(["-9", &pid])
+                .status();
+            assert!(kill.unwrap().success());
+            rig.until(id, |_| rig.cli.asked.load(Ordering::SeqCst) > asked)
+                .await;
+            match how {
+                Stop::Process => {
+                    // It crashed, so there is nothing to stop but its return.
+                    let stopped = rig.orch.user_stop_process(process).await;
+                    assert!(matches!(stopped, Err(CoreError::ProcessNotRunning)));
+                }
+                Stop::Remove => rig.orch.user_remove_process(process).await.unwrap(),
+                Stop::CloseProject => rig.orch.close_project(rig.project).await.unwrap(),
+            }
+            rig.cli.slow.store(false, Ordering::SeqCst);
+            let job = rig
+                .until(id, |job| {
+                    job.summary.status_line == crate::jobs::STOPPED && !rig.orch.on_its_way(id)
+                })
+                .await;
+            assert_eq!(job.summary.question, None, "{how:?} {stored}");
+            assert!(job.dispatch.stopped);
+            let rows = rig.orch.list_processes(None);
+            assert_eq!(rows.len(), usize::from(matches!(how, Stop::Process)));
+            assert!(
+                rows.iter()
+                    .all(|p| matches!(p.status, ProcessStatus::Exited { .. })),
+                "{how:?} {stored}: {rows:?}"
+            );
+            // The user is the one who can.
+            if !matches!(how, Stop::CloseProject) {
+                rig.orch.job_send(id, "Go on").await.unwrap();
+                rig.running(id).await;
+            }
+            rig.orch.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
+    async fn a_stop_during_a_restart_is_the_last_word() {
+        let rig = Rig::new().await;
+        let (id, process) = rig.working().await;
+        rig.cli.slow.store(true, Ordering::SeqCst);
+        let asked = rig.cli.asked.load(Ordering::SeqCst);
+        let restart = {
+            let orch = Arc::clone(&rig.orch);
+            tokio::spawn(async move { orch.restart_process(process).await })
+        };
+        rig.until(id, |_| rig.cli.asked.load(Ordering::SeqCst) > asked)
+            .await;
+        let _ = rig.orch.user_stop_process(process).await;
+        rig.cli.slow.store(false, Ordering::SeqCst);
+        let refused = restart.await.unwrap().unwrap_err().to_string();
+        assert!(refused.contains("the user stopped"), "{refused}");
+        assert_eq!(rig.pid(id), None);
+        rig.orch.shutdown().await;
     }
 
     #[tokio::test]

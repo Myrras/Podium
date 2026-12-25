@@ -1511,16 +1511,23 @@ impl JobStore {
         });
     }
 
+    /// Whether the user has the agent of this job stopped.
+    pub fn is_stopped(&self, id: JobId) -> bool {
+        let inner = self.inner.lock().expect(LOCK_POISONED);
+        let mut jobs = inner.jobs.iter();
+        jobs.any(|j| j.summary.id == id && j.dispatch.stopped)
+    }
+
     /// The user stops the agent in `process`, takes it away or closes its
     /// project. `starting`: the job it was just started for and that does not
     /// have it yet. Not when Podium does that itself, and not with a result
-    /// there: that is tidying up.
+    /// there: that is tidying up, unless a message still has to get to it.
     pub fn user_stopped(&self, process: ProcessId, starting: Option<JobId>) {
         self.amend(|job| {
             let its = job.summary.agent.as_ref().and_then(|a| a.process_id) == Some(process);
             if its || starting == Some(job.summary.id) {
-                job.dispatch.stopped |=
-                    !matches!(job.summary.state, JobState::Ready | JobState::Done);
+                let finished = matches!(job.summary.state, JobState::Ready | JobState::Done);
+                job.dispatch.stopped |= !finished || !job.dispatch.unheard.is_empty();
             }
         });
     }
@@ -2957,6 +2964,25 @@ mod tests {
             // The user brought it back: it is theirs to talk to again.
             assert!(reply(true).unwrap().is_some());
         }
+    }
+
+    #[test]
+    fn a_stop_after_the_result_counts_while_a_message_waits() {
+        let store = store();
+        let id = store
+            .create("the request", None, JobOrigin::You, vec![])
+            .unwrap();
+        let process = ProcessId::new();
+        store.set_agent(id, agent(Some(process))).unwrap();
+        store.finish(id, "It works", None).unwrap();
+        store.user_stopped(process, None);
+        assert!(!store.is_stopped(id), "tidying up");
+        // Its result came before it read this.
+        let sent = store.send(id, "And the header?").unwrap();
+        store.finish(id, "It works", None).unwrap();
+        store.user_stopped(process, None);
+        assert!(store.is_stopped(id));
+        assert!(!store.wants(&About::Entry(id, sent.entry.unwrap())));
     }
 
     #[test]
