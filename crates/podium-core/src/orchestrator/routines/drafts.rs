@@ -68,8 +68,9 @@ every tool of that server that only reads. Give single tools by their exact name
 add one that the user did not ask for, unless the task cannot do without: then say so in `why`. A \
 tool that runs a query can change data, so it is not among those that only read: leave it out when \
 the user asked to only read, and say so in `why` when the task may need it.
-- files: `none`; `read`, the project folder and the user's skills, when the task or its skill needs \
-files; `edit` only when it has to change files.
+- files: `none`, unless the task needs them: the skill that the prompt starts with is there without \
+it. `read`, the project folder and the user's skills, when it has to look in files, or when its \
+SKILL.md leads to other files; `edit` only when it has to change files.
 - shell: only when the user asks for it. With a shell there is no real limit to what it can do.
 - subagents: true when it both reads customer data or messages and can send something. The prompt \
 then says that before it sends anything, a second agent checks the text with fresh eyes: is it \
