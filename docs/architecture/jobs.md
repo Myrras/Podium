@@ -377,7 +377,8 @@ also when it is empty. With the user's own `--settings`, or on Auggie, it asks.
 
 The prompt travels on the command line. On Windows that has 32,767 characters,
 so a longer one goes to `<process id>.md` in that folder and the agent starts
-with one line that says to read it (`takes_prompt`). The same for a `claude.cmd`
+with one line that says to read it (`prompt_by_file`, on every start that has a
+prompt on the line, a restart by hand included). The same for a `claude.cmd`
 of the user's own, whatever the length: `cmd.exe` stops at 8,191 characters or a
 newline and acts on `&`. An npm shim is seen through to its program
 (`npm_shim_target`), and `check_batch_args` refuses what is left. macOS and Linux
@@ -731,6 +732,14 @@ gone is not restored.
 Known limits: a shell alias or function called `claude` that adds flags is outside
 Podium's control; the user's own deny rules do not load.
 
+**Seen by others.** Its agent is named after the title of their request, and its
+terminal is about it. So over MCP it is "A colleague's request" to everyone, in
+a process and in the agent a to-do or scratchpad is assigned to
+(`PodiumTools::shown`, `unnamed`), and `get_process_output` of it is refused to
+all but itself, external apps included, also once changes are allowed
+(`ManagedProcess::for_colleague`). A worktree it makes then has the name it
+chose, as in git.
+
 **Allow changes** (`job_allow_changes`, only from the UI) sets
 `changesAllowed` for the job. The agent is stopped and comes back on the same
 session with the rights of the user's own jobs, and reads so in a message from
@@ -746,8 +755,14 @@ merging, `git tag` and making a release are `ask` rules (`JOB_ASK_RULES`), which
 also hold in `bypassPermissions` and show on the job as a question. With the
 user's own `--settings`, all of them go along as `--disallowedTools`. The rules
 match the command's text, so another spelling gets past them. Not on Auggie.
-Over `gh api` and `glab api` only what merges is asked (a path ending in
-`/merge` or `/merges`, the GraphQL mutations), so reading merge requests is not.
+Over `gh api` and `glab api` only what merges (a path ending in `/merge` or
+`/merges`, the GraphQL mutations) and what writes a tag or release is asked, so
+reading them is not. A write is told by its field (`tag_name`, `ref=refs/tags/…`,
+`object`, `draft=false`), the mutation (`createRef`, `releaseCreate`,
+`tagCreate`, …), or `-X`/`--method`/`--input` next to a tag or release path.
+Still past it: a body or `ref` read from a file with an unrelated name, flags
+glued together (`-iXPOST`), a change to an existing release through `-f` alone,
+and anything that is not `gh`/`glab` (`curl`).
 `git tag` is asked as a whole, since a tag can have any name; the agent is told
 to read tags with `git for-each-ref` or `git describe`.
 

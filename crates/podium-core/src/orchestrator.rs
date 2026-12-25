@@ -52,6 +52,7 @@ mod office;
 mod outbox;
 mod overlap;
 mod trust;
+pub(crate) use overlap::COLLEAGUES_JOB;
 
 pub use delivery::Delivery;
 pub use lifecycle::JobWatchConfig;
@@ -209,6 +210,8 @@ struct ManagedProcess {
     caller_key: Option<String>,
     /// For an agent on a colleague's job: started so that it can only read.
     only_reads: bool,
+    /// For the agent of a colleague's job, whatever it may do.
+    for_colleague: bool,
     /// The job it was started for, which knows it only a moment later.
     job: Option<JobId>,
 }
@@ -730,6 +733,13 @@ impl Orchestrator {
                     .is_some_and(|k| crate::mcp::constant_time_eq(k.as_bytes(), key.as_bytes()))
             })
             .map(|(id, _)| *id)
+    }
+
+    /// Whether `id` is the agent of a colleague's job. Its name is the title of
+    /// what they asked, and what it prints is about that too.
+    pub(crate) fn for_colleague(&self, id: ProcessId) -> bool {
+        let inner = self.inner.lock().expect(LOCK_POISONED);
+        inner.processes.get(&id).is_some_and(|p| p.for_colleague)
     }
 
     /// Whether `id` is a helper.
@@ -2593,16 +2603,12 @@ impl Orchestrator {
         };
         let files = job_now.as_ref().map_or(Vec::new(), job_files);
         let mut plan = launch(final_prompt.as_deref(), &files)?;
-        let fits = crate::platform::takes_prompt(wsl, &plan.command, self.max_command_line);
-        if let (false, Some(job), Some(prompt)) = (fits, &job_now, &final_prompt) {
-            let name = format!("{process_id}.md");
-            let kept = self.keep_file(job.summary.id, &name, prompt.as_bytes())?;
-            // Without a folder that it may read there is only the long way.
-            let files = job_files(job);
-            if files.iter().any(|file| Path::new(&kept).starts_with(file)) {
-                let kept = crate::platform::backend_path_in(wsl, Path::new(&kept))?;
-                let prompt = format!("Read {kept} first, to the end: your whole task is in it.");
-                plan = launch(Some(&prompt), &files)?;
+        if let (Some(job), Some(prompt)) = (&job_now, &final_prompt) {
+            let readable = || job_files(job);
+            let line = &plan.command;
+            let short = self.prompt_by_file(job, process_id, prompt, line, wsl, readable)?;
+            if let Some(short) = short {
+                plan = launch(Some(&short), &job_files(job))?;
             }
         }
         let mut session = plan.restart.map(|commands| AgentSession {
@@ -2683,6 +2689,7 @@ impl Orchestrator {
                 p.spawn_worktree_name = worktree_name.clone();
                 p.caller_key = Some(caller_key.clone());
                 p.only_reads = only_reads;
+                p.for_colleague = from_colleague;
                 p.job = job;
             }
             // Admitted under the same lock as the insert, so two spawns
@@ -3306,6 +3313,7 @@ impl Orchestrator {
                         adapter.clone(),
                         session.clone(),
                         project_backend(&inner, proc.project_id),
+                        proc.spec.cwd.clone(),
                     ))
                 }
                 _ => None,
@@ -3313,14 +3321,15 @@ impl Orchestrator {
         };
         let mut told = None;
         let relaunch = match restart {
-            Some((adapter, mut session, wsl)) => {
+            Some((adapter, mut session, wsl, cwd)) => {
                 let stored = self.session_stored(&adapter, &session.id, wsl).await;
                 let stored = stored && !session.resume_failed;
                 // Nothing about a worktree for the agent of a job, unless it
                 // still has to make it.
                 let job = self.jobs.by_process(id).and_then(|j| self.jobs.get(j).ok());
                 if let Some(job) = job.as_ref().filter(|_| !stored) {
-                    let knows = self.tell_thread(job, &mut session.commands, wsl)?;
+                    let commands = &mut session.commands;
+                    let knows = self.tell_thread(job, id, &cwd, commands, wsl)?;
                     told = Some((job.summary.id, knows));
                 }
                 let settled = job.is_some_and(|j| j.dispatch.worktree != OwnWorktree::Due);
@@ -4785,6 +4794,7 @@ fn insert_process(
             session: None,
             caller_key: None,
             only_reads: false,
+            for_colleague: false,
             job: None,
         },
     );
@@ -7289,12 +7299,10 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     #[cfg(unix)]
     async fn an_agent_whose_args_pick_the_session_is_not_remembered() {
-        use std::os::unix::fs::PermissionsExt;
         let (data, project) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let root = dunce::canonicalize(project.path()).unwrap();
         let script = data.path().join("fake-claude");
-        std::fs::write(&script, "#!/bin/sh\nexec sleep 30\n").unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exe::write_exe(&script, "#!/bin/sh\nexec sleep 30\n");
         let orch = Orchestrator::new();
         orch.set_agent_settings_path(data.path().join("agents.json"));
         orch.set_session_memory_path(data.path().join("session_memory.json"));

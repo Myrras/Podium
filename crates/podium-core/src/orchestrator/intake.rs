@@ -231,7 +231,6 @@ impl WaitingMessage {
 /// answers what the test wrote down.
 #[cfg(all(test, unix))]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::time::Duration as Time;
@@ -286,8 +285,7 @@ mod tests {
     fn rig() -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("fake-claude");
-        std::fs::write(&script, fake::SCRIPT).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exe::write_exe(&script, fake::SCRIPT);
         let polling = AssistantPolling {
             interval_minutes: 5,
             scope: SweepScope {

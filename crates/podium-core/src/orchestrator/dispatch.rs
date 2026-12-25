@@ -15,11 +15,11 @@ use tokio::sync::{watch, Semaphore};
 use uuid::Uuid;
 
 use super::office::{OnJob, WAITING_IN_LINE};
-use super::{AgentSpawn, Orchestrator, LOCK_POISONED};
+use super::{readable_files, AgentSpawn, Orchestrator, LOCK_POISONED};
 use crate::agent::RestartCommands;
 use crate::assistant::{attachment_problem, Attachment, AutonomyMode, MAX_ATTACHMENTS};
 use crate::error::{CoreError, CoreResult};
-use crate::ids::{JobId, ProjectId, TodoId};
+use crate::ids::{JobId, ProcessId, ProjectId, TodoId};
 use crate::jobs::{
     always_for, at_work, defuse, one_line, Asked, DispatchNotes, Job, JobAgent, JobOrigin,
     JobProject, JobState, JobSummary, Owes, OwnWorktree, Place, QuestionTo, ThreadEntry,
@@ -655,6 +655,8 @@ impl Orchestrator {
     pub(super) fn tell_thread(
         &self,
         job: &Job,
+        process: ProcessId,
+        cwd: &Path,
         commands: &mut RestartCommands,
         wsl: Option<&crate::platform::WslBackend>,
     ) -> CoreResult<Vec<ThreadEntry>> {
@@ -665,10 +667,28 @@ impl Orchestrator {
         }
         let root = job.summary.project.as_ref().map(|p| p.root.as_str());
         let (prompt, (_, unread)) = self.job_prompt(&job, &self.open_projects(), wsl, root);
-        commands.prompt = Some(crate::platform::quote_arg_in(wsl, &prompt)?);
+        let quote = |arg: &str| crate::platform::quote_arg_in(wsl, arg);
+        commands.prompt = Some(quote(&prompt)?);
         if made_worktree(&job).is_some() {
             if let Some(tail) = commands.tail_on_job.take() {
                 commands.tail = tail;
+            }
+        }
+        let folder = self.jobs.files_dir(job.summary.id);
+        let readable = || readable_files(&job, folder.clone(), cwd, wsl);
+        // Any id spells a line as long as the one of the new session.
+        let line = commands.fresh(&process.to_string());
+        let short = self.prompt_by_file(&job, process, &prompt, &line, wsl, readable)?;
+        if let Some(short) = short {
+            commands.prompt = Some(quote(&short)?);
+            // One that may only read got the folder at its start only if it was
+            // there then.
+            for folder in readable().iter().filter(|_| job.summary.only_reads()) {
+                let folder = crate::platform::backend_path_in(wsl, Path::new(folder))?;
+                let added = format!("{} {}", quote("--add-dir")?, quote(&folder)?);
+                if !commands.tail.contains(&added) {
+                    commands.tail = format!("{} {added}", commands.tail);
+                }
             }
         }
         let Job {
@@ -817,6 +837,35 @@ impl Orchestrator {
                 tracing::warn!("the attachments of a job could not be saved: {e}");
             }
         }
+    }
+
+    /// What stands on the command line of the agent `process` on `job` in place
+    /// of `prompt`, when `line`, the launch that has it there, cannot carry that
+    /// (`takes_prompt`): one line that says to read it. `None` when it can, or
+    /// there is no folder it may read the file from, so only the long way.
+    pub(super) fn prompt_by_file(
+        &self,
+        job: &Job,
+        process: ProcessId,
+        prompt: &str,
+        line: &str,
+        wsl: Option<&crate::platform::WslBackend>,
+        readable: impl Fn() -> Vec<String>,
+    ) -> CoreResult<Option<String>> {
+        if crate::platform::takes_prompt(wsl, line, self.max_command_line) {
+            return Ok(None);
+        }
+        let name = format!("{process}.md");
+        let kept = self.keep_file(job.summary.id, &name, prompt.as_bytes())?;
+        // Asked now: the folder is there only since that.
+        let readable = readable();
+        if !readable.iter().any(|f| Path::new(&kept).starts_with(f)) {
+            return Ok(None);
+        }
+        let kept = crate::platform::backend_path_in(wsl, Path::new(&kept))?;
+        Ok(Some(format!(
+            "Read {kept} first, to the end: your whole task is in it."
+        )))
     }
 
     pub(super) fn keep_file(&self, id: JobId, name: &str, bytes: &[u8]) -> CoreResult<String> {
@@ -1366,7 +1415,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn no_more_than_three_routers_run_at_once() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("fake-claude");
         // Counts the ones that run beside it, itself included.
@@ -1376,8 +1424,7 @@ mkdir -p busy; : > "busy/$$"; ls busy | wc -l >> counts
 sleep 0.1; rm "busy/$$"
 echo '{"type":"result","subtype":"success","is_error":false,"result":"?"}'
 "#;
-        std::fs::write(&script, body).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exe::write_exe(&script, body);
         let orch = started();
         orch.configure_assistant(crate::assistant::AssistantConfig {
             command: script.to_string_lossy().into_owned(),

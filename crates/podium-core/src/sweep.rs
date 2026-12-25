@@ -1121,10 +1121,8 @@ mod tests {
     /// shell starts it, with `timeout` per turn.
     #[cfg(unix)]
     fn manager_running(dir: &std::path::Path, body: &str, timeout: Duration) -> Arc<SweepManager> {
-        use std::os::unix::fs::PermissionsExt;
         let script = dir.join("fake-claude");
-        std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).expect("write fake cli");
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        crate::test_exe::write_exe(&script, &format!("#!/bin/sh\n{body}\n"));
         let manager = Arc::new(SweepManager::new());
         manager.configure(SweepConfig {
             command: script.to_string_lossy().into_owned(),

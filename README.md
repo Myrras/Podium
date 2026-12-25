@@ -352,7 +352,8 @@ place.
   from Podium, until you write in the thread or the terminal or start it again.
   The question and
   Settings show where someone writes and their id, and warn when another account
-  has the same name.
+  has the same name. Other agents see such an agent only as "A colleague's
+  request" and cannot read its terminal.
 - **Writing back** — the agent on a colleague's job drafts its answer, and its
   questions for them, in the job: **Send**, **Edit** or **Don't send**. Your
   changes are kept when you close the thread, also when the agent writes a newer

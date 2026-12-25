@@ -2,6 +2,10 @@
 //! is `cat -v` on a raw terminal: it shows every byte it was typed, ESC as
 //! `^[` and Enter as `^M`.
 
+#[cfg(unix)]
+#[path = "common/exe.rs"]
+mod exe;
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -402,15 +406,13 @@ async fn a_message_that_can_never_arrive_is_an_error() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn claude_codes_own_status_decides_when_a_message_goes() {
-    use std::os::unix::fs::PermissionsExt;
     use std::time::SystemTime;
 
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path().canonicalize().unwrap();
     let cli = dir.join("claude");
     let script = "#!/bin/sh\nstty raw -echo; printf '\\033[?2004h'; exec cat -v\n";
-    std::fs::write(&cli, script).unwrap();
-    std::fs::set_permissions(&cli, PermissionsExt::from_mode(0o755)).unwrap();
+    exe::write_exe(&cli, script);
 
     let orch = Arc::new(Orchestrator::new());
     let mcp = dir.join("mcp");
