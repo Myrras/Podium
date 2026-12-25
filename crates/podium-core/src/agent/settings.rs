@@ -199,6 +199,10 @@ impl AgentSettingsStore {
     /// that something was [lost](Self::lost). `false` when the file could not
     /// be read: it is kept as `.bad`.
     pub fn set_path(&self, path: PathBuf) -> bool {
+        // An earlier version wrote it for everyone to read.
+        #[cfg(unix)]
+        let _ =
+            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600));
         let loaded = load(&path);
         let readable = loaded.is_ok();
         let (path, mut settings) = match loaded {
@@ -433,7 +437,7 @@ fn save(inner: &Inner) -> CoreResult<()> {
     let json = serde_json::to_string_pretty(&inner.settings)
         .map_err(|e| CoreError::InvalidInput(format!("failed to encode agent settings: {e}")))?;
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json)?;
+    crate::agent::write_private(&tmp, &json)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
@@ -794,6 +798,23 @@ mod tests {
         let again = AgentSettingsStore::new();
         assert!(again.set_path(file));
         assert_eq!(again.get(), store.get());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_user_can_read_the_file_whatever_was_there() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("agents.json");
+        let mode = || std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        std::fs::write(&file, "{}").unwrap();
+        std::fs::set_permissions(&file, PermissionsExt::from_mode(0o644)).unwrap();
+        let store = AgentSettingsStore::new();
+        assert!(store.set_path(file.clone()));
+        assert_eq!(mode(), 0o600);
+        std::fs::remove_file(&file).unwrap();
+        store.set_assistant_enabled(false).unwrap();
+        assert_eq!(mode(), 0o600);
     }
 
     #[test]

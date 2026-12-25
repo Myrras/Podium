@@ -530,6 +530,7 @@ impl Orchestrator {
                 return End::Refused(NO_CLI);
             }
         };
+        let text = input["text"].as_str().unwrap_or_default();
         // Claude Code puts the file of an `@path` in the prompt by itself.
         // Escaped it reads the same to the model.
         let input = input.to_string().replace('@', "\\u0040");
@@ -593,7 +594,7 @@ impl Orchestrator {
             );
         }
         match results.iter().find(|r| r["tool_use_id"] == call.as_str()) {
-            Some(result) => judge(result),
+            Some(result) => judge(result, text),
             None => End::Broken(NOT_POSTED),
         }
     }
@@ -645,9 +646,11 @@ fn find(job: &mut Job, id: OutgoingId) -> CoreResult<&mut Outgoing> {
         .ok_or_else(|| CoreError::InvalidInput("this message is gone".to_string()))
 }
 
-/// What the sending tool answered. Only a plain yes counts as sent, and only
-/// an error that means that nothing was posted as failed.
-fn judge(result: &Value) -> End {
+/// What the sending tool answered to `text`. A no is an error of the call, or
+/// one at the top of the answer: the message comes back in it, and that can say
+/// anything. It counts as failed only with a code that means that nothing was
+/// posted. In doubt it is not known.
+fn judge(result: &Value, text: &str) -> End {
     /// Slack's and Microsoft's own codes for a message they did not take.
     const NOT_TAKEN: [&str; 16] = [
         "channel_not_found",
@@ -667,16 +670,43 @@ fn judge(result: &Value) -> End {
         "Unauthorized",
         "NotFound",
     ];
-    let answer = result["content"].to_string();
-    // As text, or as JSON in a text, with its quotes escaped or not.
-    let plain = answer.replace(['\\', ' '], "");
-    let says_no = plain.contains("\"ok\":false") || plain.contains("\"error\":");
-    if result["is_error"] != true && !says_no {
-        return End::Sent;
+    let said = match &result["content"] {
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        content => content.as_str().unwrap_or_default().to_string(),
+    };
+    let answer = serde_json::from_str::<Value>(&said).unwrap_or_default();
+    let given = |error: &Value| !matches!(error, Value::Null | Value::Bool(false));
+    let failed = result["is_error"] == true;
+    let error = &answer["error"];
+    if failed || answer["ok"] == false || given(error) {
+        // Without an answer to read it in, the whole text is the error.
+        let why = match given(error) {
+            true => error.to_string(),
+            false => said,
+        };
+        let not_taken = |code: &&str| why.contains(*code) && !text.contains(*code);
+        return match NOT_TAKEN.iter().any(not_taken) {
+            true => End::Refused("It was refused there. Check that you can still write in it."),
+            false => End::Broken(NOT_POSTED),
+        };
     }
-    match NOT_TAKEN.iter().any(|code| answer.contains(code)) {
-        true => End::Refused("It was refused there. Check that you can still write in it."),
-        false => End::Broken(NOT_POSTED),
+    // Deeper down, or in words: not a no, and not a yes either. A quote inside
+    // a text is escaped here.
+    let inside = answer.to_string();
+    let doubt = match answer.is_object() {
+        true => answer["ok"] != true && inside.contains("\"ok\":false"),
+        false => {
+            let words = said.trim().to_lowercase();
+            words.is_empty() || words.starts_with("error") || words.starts_with("fail")
+        }
+    };
+    match doubt {
+        true => End::Broken(NOT_POSTED),
+        false => End::Sent,
     }
 }
 
@@ -714,6 +744,57 @@ mod tests {
             thread: thread.to_string(),
             trusted: true,
         })
+    }
+
+    #[test]
+    fn a_no_is_an_error_of_the_call_and_not_a_word_in_the_message() {
+        let judged = |text: &str, is_error: bool, sent: &str| {
+            let block =
+                json!({ "content": [{ "type": "text", "text": text }], "is_error": is_error });
+            let end = judge(&block, sent);
+            // Some servers' answers come as they are.
+            let plain = json!({ "content": text, "is_error": is_error });
+            assert_eq!(judge(&plain, sent), end, "{text}");
+            match end {
+                End::Sent => "sent",
+                End::Refused(_) => "failed",
+                End::Broken(_) => "unknown",
+            }
+        };
+        for (text, is_error, end) in [
+            (r#"{"ok":true,"ts":"1.1"}"#, false, "sent"),
+            (r#"{"ok":true,"error":null}"#, false, "sent"),
+            ("Message sent", false, "sent"),
+            // What was posted comes back in it.
+            (
+                r#"{"ok":true,"message":{"text":"{\"ok\":false,\"error\":\"is_archived\"}"}}"#,
+                false,
+                "sent",
+            ),
+            (
+                r#"{"id":"1","body":{"content":"it says \"error\": \"Forbidden\""}}"#,
+                false,
+                "sent",
+            ),
+            (r#"{"ok":false,"error":"is_archived"}"#, false, "failed"),
+            (r#"{"error":{"code":"Forbidden"}}"#, false, "failed"),
+            ("Error: channel_not_found", true, "failed"),
+            (r#"{"ok":false,"error":"internal_error"}"#, false, "unknown"),
+            (
+                r#"{"ok":false,"error":"internal_error","text":"is_archived"}"#,
+                false,
+                "unknown",
+            ),
+            ("Timed out", true, "unknown"),
+            ("Error: channel_not_found", false, "unknown"),
+            (r#"{"result":{"ok":false}}"#, false, "unknown"),
+            ("", false, "unknown"),
+        ] {
+            assert_eq!(judged(text, is_error, "Hi"), end, "{text}");
+        }
+        // The error can have the message in it.
+        let timed_out = "Timed out on: the page says NotFound";
+        assert_eq!(judged(timed_out, true, "the page says NotFound"), "unknown");
     }
 
     #[test]

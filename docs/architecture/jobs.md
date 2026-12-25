@@ -602,7 +602,8 @@ gone is not restored.
 - *Files*: `--restricted` keeps the file tools in the project folder, or in
   `<assistant workspace>/colleagues/<job>` without one, symlinks included.
   `agent::only_read_settings` denies the usual places of secrets inside it
-  (`SECRETS`) and Podium's data. No `CLAUDE.md`, auto-memory or hooks of the user.
+  (`SECRETS`: data by name and extension, not code such as `credentials.rs`) and
+  Podium's data. No `CLAUDE.md`, auto-memory or hooks of the user.
 - *MCP*: only `job_update`, `job_ask` and `job_done`, on every route
   (`PodiumTools::refuse`, `list_tools`) and in the allow and deny rules. What the
   agent reads can end up with the colleague, so no terminals, to-dos or notes.
@@ -656,7 +657,7 @@ is made and again when the post is let through. Nothing goes by itself while the
 assistant is off, or after 10 in the last hour over all jobs. A draft waits for
 the user, also when it could go by itself later.
 
-**Settings.** `assistant.onItText` in `agents.json` (Settings → Assistant →
+**Settings.** `assistant.onItText` in `agents.json` (0600; Settings → Assistant →
 Colleagues; empty = no "On it") and each colleague's `autoAnswer`.
 
 **One post, enforced outside the model.** Slack and Teams are only reachable
@@ -677,7 +678,8 @@ Podium cannot be reached, the CLI refuses the call.
   a copy (`canReach`).
 - *States*: `draft` → `sending` (stored before the CLI starts) → `posting`
   (stored before the call is let through) → `sent`. `sent` needs that call's own
-  success; `failed` means certainly not posted. Anything else is `unknown`, and only
+  success (`judge`: an error of the call or at the top of its answer, never a
+  text further down); `failed` means certainly not posted. Anything else is `unknown`, and only
   the user sends that again. After a restart `sending` is `failed` and `posting`
   is `unknown`.
 - *Text*: `harmless` takes the mentions out of an agent's text, and for Teams the
@@ -686,7 +688,8 @@ Podium cannot be reached, the CLI refuses the call.
 - *Questions*: one that is over is dropped when it did not go out. When the
   user does not send it, the agent reads so in a message.
 - *Loops*: the routine check is told that messages with that last line are the
-  user's own and count as a reply. `JobSummary::sent` skips one that it lists
+  user's own and count as a reply, if the user's own account sent them: anyone
+  can type that line. `JobSummary::sent` skips one that it lists
   anyway, and a job on which Podium wrote is never closed as "answered".
 
 Known limits: a tool that a connector marks as "always ask" cannot run without a
