@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -13,6 +13,7 @@ vi.mock("../../lib/terminalRegistry", () => ({ focusTerminal: vi.fn() }));
 import { invoke } from "@tauri-apps/api/core";
 
 import type { JobSummary, ThreadEntry } from "../../ipc/jobs";
+import { useDraftStore } from "../../state/draftStore";
 import { useJobStore } from "../../state/jobStore";
 import { JobThread } from "./JobThread";
 import { colleague, entry, job, outgoing } from "./testJobs";
@@ -24,8 +25,9 @@ let refuse: boolean;
 async function open(over: Partial<JobSummary>) {
   const j = job({ origin: colleague, ...over });
   useJobStore.setState({ jobs: { [j.id]: j }, order: [j.id] });
-  render(<JobThread id="job-1" />);
+  const view = render(<JobThread id="job-1" />);
   await act(async () => {});
+  return view;
 }
 
 const button = (name: string) => screen.getByRole("button", { name });
@@ -38,6 +40,7 @@ const calls = (command: string) =>
 describe("JobOutgoing", () => {
   beforeEach(() => {
     useJobStore.setState(initial, true);
+    useDraftStore.setState({}, true);
     thread = [];
     refuse = false;
     vi.mocked(invoke).mockReset();
@@ -47,6 +50,13 @@ describe("JobOutgoing", () => {
       return Promise.resolve(null);
     });
   });
+
+  const drafts = () =>
+    Object.values(useDraftStore.getState()).filter((d) => d !== undefined);
+  const field = () =>
+    screen.queryByRole<HTMLTextAreaElement>("textbox", {
+      name: "Message to Sanne",
+    });
 
   it("shows a draft word for word and sends it as it is", async () => {
     await open({ state: "ready", outgoing: [outgoing()] });
@@ -63,10 +73,8 @@ describe("JobOutgoing", () => {
   it("sends the user's own words and keeps them when that is refused", async () => {
     await open({ outgoing: [outgoing({ text: "Yes" })] });
     await userEvent.click(button("Edit"));
-    const field = () =>
-      screen.getByRole("textbox", { name: "Message to Sanne" });
     expect(field()).toHaveValue("Yes");
-    await userEvent.type(field(), ", @here");
+    await userEvent.type(field()!, ", @here");
     refuse = true;
     await userEvent.click(button("Send to Sanne"));
     expect(field()).toHaveValue("Yes, @here");
@@ -75,6 +83,109 @@ describe("JobOutgoing", () => {
     ]);
     await userEvent.click(button("Undo changes"));
     expect(screen.getByText("Yes")).toBeInTheDocument();
+  });
+
+  it("keeps a changed text when the thread closes, and says it is not sent", async () => {
+    const { unmount } = await open({ outgoing: [outgoing({ text: "Yes" })] });
+    await userEvent.click(button("Edit"));
+    await userEvent.type(field()!, ", tomorrow");
+    unmount();
+
+    const again = render(<JobThread id="job-1" />);
+    await act(async () => {});
+    const draft = screen.getByRole("group", { name: "Draft for Sanne" });
+    expect(within(draft).getByText("Yes, tomorrow")).toBeInTheDocument();
+    expect(draft).toHaveTextContent("You changed this. It is not sent yet.");
+    expect(within(draft).queryByText("Yes")).toBeNull();
+    await userEvent.click(button("Edit"));
+    expect(field()).toHaveValue("Yes, tomorrow");
+    await userEvent.click(button("Send to Sanne"));
+    expect(calls("job_outgoing_send")).toEqual([
+      { id: "job-1", outgoingId: "o-1", text: "Yes, tomorrow" },
+    ]);
+    expect(drafts()).toEqual([]);
+    again.unmount();
+  });
+
+  it("ends the edit with Esc, with the text kept and the focus on Edit", async () => {
+    await open({ outgoing: [outgoing({ text: "Yes" })] });
+    const host = vi.fn();
+    const onKey = (e: KeyboardEvent) => host(e.defaultPrevented);
+    window.addEventListener("keydown", onKey);
+    await userEvent.click(button("Edit"));
+    fireEvent.change(field()!, { target: { value: "No" } });
+    fireEvent.keyDown(field()!, { key: "Escape" });
+    window.removeEventListener("keydown", onKey);
+    // Both hosts close the thread unless it was handled.
+    expect(host.mock.calls).toEqual([[true]]);
+    expect(field()).toBeNull();
+    expect(button("Edit")).toHaveFocus();
+    expect(screen.getByText("No")).toBeInTheDocument();
+    await userEvent.click(button("Undo changes"));
+    expect(screen.getByText("Yes")).toBeInTheDocument();
+    expect(drafts()).toEqual([]);
+  });
+
+  /** The agent hands in another answer: a new id in the place of the old. */
+  const replace = (over: Partial<JobSummary>) =>
+    act(() =>
+      useJobStore.getState().applyJobs([job({ origin: colleague, ...over })]),
+    );
+
+  it("keeps the user's text when the agent replaces its draft, and shows the newer one", async () => {
+    await open({ outgoing: [outgoing({ text: "Yes" })] });
+    await userEvent.click(button("Edit"));
+    await userEvent.type(field()!, ", tomorrow");
+    const typing = field();
+    replace({ outgoing: [outgoing({ id: "o-2", text: "No, never" })] });
+
+    // The same field, still being typed in.
+    expect(field()).toBe(typing);
+    expect(typing).toHaveFocus();
+    expect(typing).toHaveValue("Yes, tomorrow");
+    const draft = screen.getByRole("group", { name: "Draft for Sanne" });
+    expect(draft).toHaveTextContent("The agent has written a newer one since:");
+    expect(within(draft).getByText("No, never")).toBeInTheDocument();
+    await userEvent.type(typing!, " at 9");
+    expect(within(draft).getByText("No, never")).toBeInTheDocument();
+    refuse = true;
+    await userEvent.click(button("Send to Sanne"));
+    expect(calls("job_outgoing_send")).toEqual([
+      { id: "job-1", outgoingId: "o-2", text: "Yes, tomorrow at 9" },
+    ]);
+    await userEvent.click(button("Use the newer text"));
+    expect(field()).toBeNull();
+    expect(within(draft).getAllByText("No, never")).toHaveLength(1);
+    expect(draft).not.toHaveTextContent("newer");
+    expect(drafts()).toEqual([]);
+  });
+
+  it("carries the user's text over while the thread is closed, but not to another kind", async () => {
+    const ask = outgoing({ kind: "question", question: "q-1", text: "Which?" });
+    const { unmount } = await open({ outgoing: [ask] });
+    await userEvent.click(button("Edit"));
+    await userEvent.type(field()!, " Page one?");
+    unmount();
+    const second = { ...ask, id: "o-2", question: "q-2", text: "What page?" };
+    replace({ outgoing: [second] });
+    const view = render(<JobThread id="job-1" />);
+    await act(async () => {});
+    expect(screen.getByText("Which? Page one?")).toBeInTheDocument();
+    expect(screen.getByText("What page?")).toBeInTheDocument();
+
+    replace({ outgoing: [outgoing({ id: "o-3", text: "It works" })] });
+    expect(screen.getByText("It works")).toBeInTheDocument();
+    expect(screen.queryByText("Which? Page one?")).toBeNull();
+    expect(drafts()).toEqual([]);
+    view.unmount();
+  });
+
+  it("drops the text of a message the user does not send", async () => {
+    await open({ outgoing: [outgoing()] });
+    await userEvent.click(button("Edit"));
+    await userEvent.type(field()!, "!");
+    await userEvent.click(button("Don't send"));
+    expect(drafts()).toEqual([]);
   });
 
   it("shows all of the text once it is edited", async () => {

@@ -291,6 +291,15 @@ they arrive in the order the changes happened.
 In the frontend `src/state/jobStore.ts` follows them (subscribed in `App.tsx`).
 A snapshot or entry that lands while a load is in flight wins over that load.
 
+**Typed and not sent** is in `src/state/draftStore.ts`, never in a component: Esc,
+Back or a click beside the window unmounts the field. It is dropped once it was
+sent, answered or dismissed. An own answer belongs to the id of its question. A
+changed message to the colleague (`Edit`) also has the text it was made from, and
+says that it is not sent yet. When the agent replaces its draft, which gives that
+a new id, `carryEdits` takes the user's text along and the newer one stands below
+it. Esc in one of these fields ends the edit and calls `preventDefault`, so the
+thread stays open.
+
 ## Dispatch
 
 `orchestrator/dispatch.rs` gives a job its agent; `router.rs` is the one model

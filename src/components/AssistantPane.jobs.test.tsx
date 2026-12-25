@@ -19,12 +19,13 @@ import type { JobSummary } from "../ipc/jobs";
 import type { ProcessInfo } from "../ipc/types";
 import { useSelectionStore } from "../lib/selection";
 import { useAssistantStore } from "../state/assistantStore";
+import { useDraftStore } from "../state/draftStore";
 import { useJobStore } from "../state/jobStore";
 import { useLayoutStore } from "../state/layoutStore";
 import { useProcessStore } from "../state/processStore";
 import { useProjectStore } from "../state/projectStore";
 import { AssistantPane } from "./AssistantPane";
-import { asking, atPrompt, job } from "./jobs/testJobs";
+import { asking, atPrompt, colleague, job, outgoing } from "./jobs/testJobs";
 
 const jobs = useJobStore.getState();
 
@@ -63,6 +64,7 @@ describe("AssistantPane jobs", () => {
         ),
       );
     useJobStore.setState(jobs, true);
+    useDraftStore.setState({}, true);
     useAssistantStore.setState({
       draft: null,
       focusRequest: 0,
@@ -200,6 +202,33 @@ describe("AssistantPane jobs", () => {
     act(() => seed(job({ title: "Result", state: "done" })));
     await user.keyboard("{Escape}");
     expect(screen.getByRole("button", { name: "Result" })).toHaveFocus();
+  });
+
+  it("closes the thread with Esc only after the edit in it", async () => {
+    const user = userEvent.setup();
+    seed(
+      job({
+        origin: colleague,
+        state: "ready",
+        outgoing: [outgoing({ text: "Yes" })],
+      }),
+    );
+    render(<AssistantPane />);
+    await user.click(
+      screen.getByRole("button", { name: "Fix the sample export" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await user.type(
+      screen.getByRole("textbox", { name: "Message to Sanne" }),
+      ", tomorrow{Escape}",
+    );
+    expect(screen.getByText("Yes, tomorrow")).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("button", { name: "← Back" })).toBeNull();
+    await user.click(
+      screen.getByRole("button", { name: "Fix the sample export" }),
+    );
+    expect(screen.getByText("Yes, tomorrow")).toBeInTheDocument();
   });
 
   it("leaves Esc to the terminal", async () => {

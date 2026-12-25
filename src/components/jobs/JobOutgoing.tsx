@@ -8,7 +8,8 @@ import { useRef, useState } from "react";
 
 import type { JobSummary, Outgoing } from "../../ipc/jobs";
 import { askerOf, canReach } from "../../lib/jobs";
-import { useJobStore } from "../../state/jobStore";
+import { useDraft } from "../../state/draftStore";
+import { editKey, useJobStore, type Edit } from "../../state/jobStore";
 import { toastError } from "../../state/toastStore";
 import question from "./JobQuestion.module.css";
 import styles from "./JobThread.module.css";
@@ -18,22 +19,31 @@ import { AskerWhereabouts } from "./Whereabouts";
 export function JobOutgoing({ job, out }: { job: JobSummary; out: Outgoing }) {
   const send = useJobStore((s) => s.sendOutgoing);
   const settle = useJobStore((s) => s.settleOutgoing);
-  const [edited, setEdited] = useState<string | null>(null);
+  const [kept, keep] = useDraft<Edit | null>(editKey(out.id), null);
+  /** `left`: with Esc, so the keyboard goes on at Edit. */
+  const [field, setField] = useState<"shut" | "open" | "left">("shut");
   const [busy, setBusy] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
-  const text = edited ?? out.text;
-  // Not `text`: that stays the same when the field appears.
-  useAutoGrow(ref, edited ?? "");
 
   const name = askerOf(job);
   const source = job.origin.type === "colleague" ? job.origin.source : "";
   const editable = out.state === "draft" || out.state === "failed";
   const reach = canReach(job);
-  const editing = editable && reach && edited !== null;
+  const editing = editable && reach && field === "open";
+  const edit = editable ? kept : null;
+  const text = edit?.text ?? out.text;
+  const newer = !!edit && edit.of !== out.text;
+  // Empty without a field, so that it also grows when that appears.
+  useAutoGrow(ref, editing ? text : "");
+
+  function drop() {
+    keep(undefined);
+    setField("shut");
+  }
 
   async function run(call: Promise<boolean>) {
     setBusy(true);
-    if (await call) setEdited(null);
+    if (await call) drop();
     setBusy(false);
   }
 
@@ -68,11 +78,26 @@ export function JobOutgoing({ job, out }: { job: JobSummary; out: Outgoing }) {
             readOnly={busy}
             autoFocus
             aria-label={`Message to ${name}`}
-            onChange={(e) => setEdited(e.target.value)}
+            onChange={(e) =>
+              keep({ text: e.target.value, of: edit?.of ?? out.text })
+            }
+            onKeyDown={(e) => {
+              if (e.key !== "Escape") return;
+              e.preventDefault(); // ends the edit, keeps the thread
+              setField("left");
+            }}
           />
         ) : (
-          <p className={question.text}>{out.text}</p>
+          <p className={question.text}>{text}</p>
         )}
+        {edit && (
+          <p className={styles.why}>
+            {newer
+              ? "This is your text, not sent yet. The agent has written a newer one since:"
+              : "You changed this. It is not sent yet."}
+          </p>
+        )}
+        {newer && <p className={styles.newer}>{out.text}</p>}
         {editable && (
           <>
             <p className={styles.small}>
@@ -107,13 +132,19 @@ export function JobOutgoing({ job, out }: { job: JobSummary; out: Outgoing }) {
                 {sendLabel ?? `Send to ${name}`}
               </button>
             )}
-            {editable && reach && (
+            {editable && reach && !editing && (
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => setEdited(editing ? null : out.text)}
+                autoFocus={field === "left"}
+                onClick={() => setField("open")}
               >
-                {editing ? "Undo changes" : "Edit"}
+                Edit
+              </button>
+            )}
+            {(edit || editing) && (
+              <button type="button" disabled={busy} onClick={drop}>
+                {newer ? "Use the newer text" : "Undo changes"}
               </button>
             )}
             {(out.state === "failed" || (editable && !reach)) && (

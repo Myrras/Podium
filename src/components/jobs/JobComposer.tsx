@@ -10,6 +10,7 @@ import {
 import { EXAMPLE_REQUESTS } from "../../lib/jobs";
 import { setSelectedProject, useSelectionStore } from "../../lib/selection";
 import { useAssistantStore } from "../../state/assistantStore";
+import { keepDraft, useDraft, useDraftStore } from "../../state/draftStore";
 import { useJobStore } from "../../state/jobStore";
 import { useProjectStore } from "../../state/projectStore";
 import { toastError } from "../../state/toastStore";
@@ -59,6 +60,14 @@ async function toPending(file: File): Promise<Pending | null> {
   };
 }
 
+const TEXT = "job:text";
+const FILES = "job:files";
+const NO_FILES: Pending[] = [];
+
+/** Up to date between two renders, when files come in at once. */
+const filesNow = () =>
+  (useDraftStore.getState()[FILES] as Pending[] | undefined) ?? NO_FILES;
+
 export function JobComposer({
   projectId,
   onCreated,
@@ -70,14 +79,8 @@ export function JobComposer({
 }) {
   const create = useJobStore((s) => s.create);
   const enabled = useAssistantStore((s) => s.enabled);
-  const [text, setText] = useState("");
-  const [files, setShown] = useState<Pending[]>([]);
-  // Up to date between two renders, when files come in at once.
-  const kept = useRef<Pending[]>([]);
-  const setFiles = (next: Pending[]) => {
-    kept.current = next;
-    setShown(next);
-  };
+  const [text, setText] = useDraft(TEXT, "");
+  const [files, setFiles] = useDraft(FILES, NO_FILES);
   const [busy, setBusy] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const inFlight = useRef(false);
@@ -109,7 +112,9 @@ export function JobComposer({
     if (draft === null) return;
     setDraft(null);
     // One example takes the place of another; anything typed stays.
-    setText((current) =>
+    const current = useDraftStore.getState()[TEXT] as string | undefined;
+    keepDraft(
+      TEXT,
       current && !EXAMPLE_REQUESTS.includes(current)
         ? `${current}\n${draft}`
         : draft,
@@ -136,8 +141,8 @@ export function JobComposer({
           "File not added",
           `${file.name || "What you pasted"}: only images and small text files.`,
         );
-      } else if (kept.current.length < MAX_ATTACHMENTS) {
-        setFiles([...kept.current, item]);
+      } else if (filesNow().length < MAX_ATTACHMENTS) {
+        setFiles([...filesNow(), item]);
       } else {
         tooMany.push(item.name);
       }
@@ -164,14 +169,14 @@ export function JobComposer({
     inFlight.current = false;
     setBusy(false);
     if (id === null) return;
-    setText("");
+    setText(undefined);
     // An attached project is for one job.
     const stillAttached = useSelectionStore
       .getState()
       .items.some((i) => i.kind === "project" && i.id === target?.id);
     if (stillAttached) setSelectedProject(null);
     // Files added while it was being created stay for the next job.
-    setFiles(kept.current.filter((f) => !sent.includes(f)));
+    setFiles(filesNow().filter((f) => !sent.includes(f)));
     onCreated?.(id);
   }
 
@@ -243,7 +248,7 @@ export function JobComposer({
                 type="button"
                 className="ghost"
                 aria-label={`Remove ${f.name}`}
-                onClick={() => setFiles(kept.current.filter((c) => c !== f))}
+                onClick={() => setFiles(filesNow().filter((c) => c !== f))}
               >
                 <CloseIcon />
               </button>

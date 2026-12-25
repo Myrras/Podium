@@ -49,6 +49,8 @@ when it merges.
 - Agents whose Claude Code uses another config folder (`CLAUDE_CONFIG_DIR`, e.g. `~/.claude-personal`) are resumed after a restart again.
 - A dialog takes the keyboard focus when it opens, and closing it gives the focus back to where it was.
 - A comment being typed or edited on a to-do is kept when you close the to-do or switch to another.
+- What you type in a job, a new job or a rule is kept when you close the thread, the panel or Settings. A change to the draft for a colleague is shown as not sent yet, next to a newer draft of the agent if there is one.
+- Esc in Settings saves the field you are in, as a click beside the window did.
 - Agents no longer see each other's prompts over MCP.
 - Windows: agents start with a Claude Code that was installed with npm.
 - When Slack or Teams cannot be read, the check tells you so after three times, instead of looking as if nothing waits for you.

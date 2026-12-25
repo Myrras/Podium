@@ -197,6 +197,16 @@
   color: var(--text);
 }
 
+/* What the agent wrote after the user changed its draft. */
+.newer {
+  margin: 0;
+  padding-left: var(--sp-2);
+  border-left: 2px solid var(--border-strong);
+  color: var(--text-muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* Typed by a person: line breaks are meant. */
 .entry[data-from="you"] p,
 .plain {

@@ -6,6 +6,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 import { invoke } from "@tauri-apps/api/core";
 
+import { useDraftStore } from "../../state/draftStore";
 import { useJobStore } from "../../state/jobStore";
 import { useToastStore } from "../../state/toastStore";
 import { JobQuestion } from "./JobQuestion";
@@ -17,6 +18,7 @@ const initial = useJobStore.getState();
 describe("JobQuestion", () => {
   beforeEach(() => {
     useJobStore.setState(initial, true);
+    useDraftStore.setState({}, true);
     useToastStore.setState({ toasts: [] });
     openTerminal.mockClear();
     vi.mocked(invoke).mockReset().mockResolvedValue(undefined);
@@ -83,6 +85,43 @@ describe("JobQuestion", () => {
       "job_answer",
       expect.objectContaining({ answer: "Both" }),
     );
+  });
+
+  it("keeps an own answer that is not sent, for its own question only", async () => {
+    const show = (j = asking()) =>
+      render(
+        <div tabIndex={-1} data-testid="host">
+          <JobQuestion job={j} onOpenTerminal={openTerminal} />
+        </div>,
+      );
+    const first = show();
+    const user = userEvent.setup();
+    const host = vi.fn();
+    const onKey = (e: KeyboardEvent) =>
+      e.key === "Escape" && host(e.defaultPrevented);
+    window.addEventListener("keydown", onKey);
+    await user.type(screen.getByRole("textbox"), "Both{Escape}");
+    expect(screen.getByTestId("host")).toHaveFocus();
+    // Empty, it is up to the host.
+    await user.clear(screen.getByRole("textbox"));
+    await user.keyboard("{Escape}");
+    window.removeEventListener("keydown", onKey);
+    expect(host.mock.calls).toEqual([[true], [false]]);
+    await user.type(screen.getByRole("textbox"), "Both");
+    first.unmount();
+
+    const other = asking();
+    other.question = { ...other.question!, id: "q-9" };
+    const second = show(other);
+    expect(screen.getByRole("textbox")).toHaveValue("");
+    second.unmount();
+
+    const third = show();
+    expect(screen.getByRole("textbox")).toHaveValue("Both");
+    await user.click(screen.getByRole("button", { name: /Change/ }));
+    third.unmount();
+    show();
+    expect(screen.getByRole("textbox")).toHaveValue("");
   });
 
   it("is usable again when the answer is refused", async () => {

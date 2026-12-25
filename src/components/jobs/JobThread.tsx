@@ -17,6 +17,7 @@ import { askerOf, unsent, withoutQuote } from "../../lib/jobs";
 import { subagentProcess } from "../../lib/subagents";
 import { watchInThread } from "../../state/agentActivityStore";
 import { useAssistantStore } from "../../state/assistantStore";
+import { useDraft, useDraftStore } from "../../state/draftStore";
 import { useJobStore } from "../../state/jobStore";
 import { useProcessStore } from "../../state/processStore";
 import { CloseIcon, SendIcon } from "../icons";
@@ -38,9 +39,6 @@ const TABS: [JobTab, string][] = [
 
 /** How far from the bottom still counts as "at the bottom". */
 const AT_BOTTOM_PX = 40;
-
-/** Unsent messages per job, for as long as the app runs. */
-const drafts = new Map<string, string>();
 
 /** The name above each sender's messages. */
 function senderNames(job: JobSummary): Record<ThreadEntry["from"], string> {
@@ -309,7 +307,15 @@ function inOrder(job: JobSummary, thread: ThreadEntry[]) {
 function Entries({ job, items }: { job: JobSummary; items: Item[] }) {
   const names = senderNames(job);
   return items.map((e, i) => {
-    if (!isEntry(e)) return <JobOutgoing key={e.id} job={job} out={e} />;
+    if (!isEntry(e)) {
+      // By kind, so the field stays when the agent replaces its draft.
+      const first = items.find(
+        (o) => !isEntry(o) && o.kind === e.kind && o.state === "draft",
+      );
+      return (
+        <JobOutgoing key={e === first ? e.kind : e.id} job={job} out={e} />
+      );
+    }
     const above = items[i - 1];
     return (
       <Fragment key={e.id}>
@@ -334,15 +340,11 @@ function Entries({ job, items }: { job: JobSummary; items: Item[] }) {
 
 function MessageInput({ id }: { id: string }) {
   const send = useJobStore((s) => s.send);
-  const [draft, setDraft] = useState(() => drafts.get(id) ?? "");
+  const key = `message:${id}`;
+  const [draft, setDraft] = useDraft(key, "");
   const sending = useRef(false);
   const ref = useRef<HTMLTextAreaElement>(null);
   useAutoGrow(ref, draft);
-
-  function write(text: string) {
-    drafts.set(id, text);
-    setDraft(text);
-  }
 
   async function submit() {
     const text = draft.trim();
@@ -351,7 +353,7 @@ function MessageInput({ id }: { id: string }) {
     const ok = await send(id, text);
     sending.current = false;
     // Kept when refused, or when more was typed meanwhile.
-    if (ok && drafts.get(id) === draft) write("");
+    if (ok && useDraftStore.getState()[key] === draft) setDraft(undefined);
   }
 
   return (
@@ -368,7 +370,7 @@ function MessageInput({ id }: { id: string }) {
         value={draft}
         aria-label="Message in this thread"
         placeholder="Say something to this agent"
-        onChange={(e) => write(e.target.value)}
+        onChange={(e) => setDraft(e.target.value)}
         onKeyDown={(e) => {
           if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing)
             return;

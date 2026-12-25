@@ -14,6 +14,7 @@ import {
 } from "../ipc/commands";
 import type { JobProject, ThreadEntry } from "../ipc/jobs";
 import type { Rule, Rules } from "../ipc/types";
+import { useDraft, useDraftStore } from "../state/draftStore";
 import { useProjectStore } from "../state/projectStore";
 import { toastError } from "../state/toastStore";
 import { CloseIcon } from "./icons";
@@ -32,22 +33,31 @@ function failed(e: unknown) {
   toastError("Could not save the rule", toIpcError(e).message);
 }
 
+/** A rule as it is typed, before it is saved. */
+type RuleDraft = { text: string; project: Where };
+
+const draftKey = (rule?: Rule) => `rule:${rule?.id ?? "new"}`;
+
 function RuleForm({
   rule,
   label,
   submitLabel,
   onSubmit,
-  onCancel,
+  onLeave,
 }: {
   /** The one being edited; without it the form adds one. */
   rule?: Rule;
   label: string;
   submitLabel: string;
   onSubmit: (text: string, project: Where) => Promise<boolean>;
-  onCancel?: () => void;
+  /** Close the form; what was typed is kept. */
+  onLeave?: () => void;
 }) {
-  const [text, setText] = useState(rule?.text ?? "");
-  const [project, setProject] = useState<Where>(rule?.project);
+  const [draft, keep] = useDraft<RuleDraft>(draftKey(rule), {
+    text: rule?.text ?? "",
+    project: rule?.project,
+  });
+  const { text, project } = draft;
   const open = useProjectStore((s) => s.projects);
   // Its own project may be closed by now; it stays a choice.
   const choices: NonNullable<Where>[] = open.map(({ root, name }) => ({
@@ -60,7 +70,7 @@ function RuleForm({
 
   async function submit() {
     if (!text.trim()) return;
-    if ((await onSubmit(text, project)) && !rule) setText("");
+    if (await onSubmit(text, project)) keep(undefined);
   }
 
   return (
@@ -77,12 +87,12 @@ function RuleForm({
         aria-label={label}
         placeholder={rule ? undefined : "Always …"}
         value={text}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => keep({ text: e.target.value, project })}
         onKeyDown={(e) => {
-          if (e.key === "Escape" && onCancel) {
+          if (e.key === "Escape" && onLeave) {
             // Or the dialog closes too.
             e.stopPropagation();
-            onCancel();
+            onLeave();
           }
           if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing)
             return;
@@ -95,7 +105,10 @@ function RuleForm({
           aria-label="Where it counts"
           value={project?.root ?? ""}
           onChange={(e) =>
-            setProject(choices.find((c) => c.root === e.target.value))
+            keep({
+              text,
+              project: choices.find((c) => c.root === e.target.value),
+            })
           }
         >
           <option value="">Everywhere</option>
@@ -105,8 +118,14 @@ function RuleForm({
             </option>
           ))}
         </select>
-        {onCancel && (
-          <button type="button" onClick={onCancel}>
+        {onLeave && (
+          <button
+            type="button"
+            onClick={() => {
+              keep(undefined);
+              onLeave();
+            }}
+          >
             Cancel
           </button>
         )}
@@ -143,6 +162,7 @@ export function RulesSection() {
     }
   }
 
+  const drafts = useDraftStore();
   const { rules, problem } = data;
   const wanted = query.trim().toLowerCase();
   const searching = rules.length >= SEARCH_FROM && wanted !== "";
@@ -162,7 +182,7 @@ export function RulesSection() {
           rule={rule}
           label="Rule"
           submitLabel="Save"
-          onCancel={() => setEditing(null)}
+          onLeave={() => setEditing(null)}
           onSubmit={async (text, project) => {
             const ok = await save(
               rulePut({ ...rule, text, project }, rules.indexOf(rule)),
@@ -175,7 +195,10 @@ export function RulesSection() {
         <div className={styles.row}>
           <span className={`${styles.rowLabel} ${styles.ruleText}`}>
             {rule.text}
-            <small className={styles.rowHelp}>{where(rule.project)}</small>
+            <small className={styles.rowHelp}>
+              {where(rule.project)}
+              {!!drafts[draftKey(rule)] && " · Your change is not saved yet"}
+            </small>
           </span>
           <span className={styles.clientActions}>
             <button
