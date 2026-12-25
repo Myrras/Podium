@@ -125,7 +125,8 @@ in a 0600 file. The user's hooks are off. `gate::reads` lets a call through when
 the server's name says Slack, Teams or 365, a source of this check, and the
 tool's name has a word that reads (`search`, `read`, `list`, `get`, …) and none
 that acts (`send`, `post`, `mark`, …) or that means Outlook, a calendar or
-SharePoint, which the server of Teams has too. A tool that does not say it only reads is
+SharePoint, which the server of Teams has too. A `uri` in its input must start
+with `teams:` (`read_resource` opens mail and files as well). A tool that does not say it only reads is
 refused. A refused call does not end the check. When none was let through the
 check failed, with that as the reason; when a source was not read, it is partial.
 Its only built-in tool is `ToolSearch`. The `podium` server and the built-in

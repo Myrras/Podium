@@ -13,7 +13,7 @@ import {
 } from "react";
 
 import type { JobSummary, Outgoing, ThreadEntry } from "../../ipc/jobs";
-import { askerOf, unsent } from "../../lib/jobs";
+import { askerOf, unsent, withoutQuote } from "../../lib/jobs";
 import { subagentProcess } from "../../lib/subagents";
 import { watchInThread } from "../../state/agentActivityStore";
 import { useAssistantStore } from "../../state/assistantStore";
@@ -142,6 +142,8 @@ function Thread({
     tabs[next].focus();
   }
 
+  const items = thread && inOrder(job, thread);
+  const last = items?.[items.length - 1];
   const finished = job.state === "ready" || job.state === "done";
   const onlyReads =
     job.origin.type === "colleague" && !!job.agent && !job.changesAllowed;
@@ -215,12 +217,16 @@ function Thread({
               el.scrollHeight - el.scrollTop - el.clientHeight < AT_BOTTOM_PX;
           }}
         >
-          {thread ? (
-            <Entries job={job} thread={thread} />
+          {items ? (
+            <Entries job={job} items={items} />
           ) : (
             <p className={styles.note}>Loading…</p>
           )}
-          <JobQuestion job={job} onOpenTerminal={() => setTab("terminal")} />
+          <JobQuestion
+            job={job}
+            above={isEntry(last) ? last : undefined}
+            onOpenTerminal={() => setTab("terminal")}
+          />
           {job.question?.to === "colleague" && !asksIn(job) && (
             <p className={styles.note}>{job.question.text}</p>
           )}
@@ -272,9 +278,23 @@ function Close({ onClose }: { onClose: () => void }) {
 const asksIn = (job: JobSummary) =>
   job.outgoing?.find((o) => o.question === job.question?.id);
 
+type Item = ThreadEntry | Outgoing;
+
+const isEntry = (item?: Item): item is ThreadEntry =>
+  !!item && !("kind" in item);
+
 /** What went out has its place in time; the rest waits at the end. */
 function inOrder(job: JobSummary, thread: ThreadEntry[]) {
-  const items: (ThreadEntry | Outgoing)[] = [...thread];
+  // Asking also records the question in the thread; it is shown once, with its
+  // buttons, at the end.
+  const asked =
+    job.question &&
+    [...thread]
+      .reverse()
+      .find((e) => e.from !== "you" && e.text === job.question?.text);
+  // A question to the colleague is shown as the message it is.
+  const said = new Set(job.outgoing?.map((out) => out.entry));
+  const items: Item[] = thread.filter((e) => e !== asked && !said.has(e.id));
   for (const out of job.outgoing ?? []) {
     const at = Date.parse(out.at);
     const next =
@@ -286,36 +306,30 @@ function inOrder(job: JobSummary, thread: ThreadEntry[]) {
   return items;
 }
 
-function Entries({ job, thread }: { job: JobSummary; thread: ThreadEntry[] }) {
-  // Asking also records the question in the thread; it is shown once, with its
-  // buttons, at the end.
-  const asked =
-    job.question &&
-    [...thread]
-      .reverse()
-      .find((e) => e.from !== "you" && e.text === job.question?.text);
+function Entries({ job, items }: { job: JobSummary; items: Item[] }) {
   const names = senderNames(job);
-  // A question to the colleague is shown as the message it is.
-  const said = new Set(job.outgoing?.map((out) => out.entry));
-  const shown = thread.filter((e) => e !== asked && !said.has(e.id));
-  return inOrder(job, shown).map((e) =>
-    "kind" in e ? (
-      <JobOutgoing key={e.id} job={job} out={e} />
-    ) : (
+  return items.map((e, i) => {
+    if (!isEntry(e)) return <JobOutgoing key={e.id} job={job} out={e} />;
+    const above = items[i - 1];
+    return (
       <Fragment key={e.id}>
         <div className={styles.entry} data-from={e.from}>
           <span className={styles.from}>{names[e.from]}</span>
           {/* Markdown would hide where a link goes, or a comment. */}
           {e.from === "colleague" || e.quotes ? (
-            <p className={styles.plain}>{e.text}</p>
+            <p className={styles.plain}>
+              {e.quotes && isEntry(above)
+                ? withoutQuote(job, e.text, above)
+                : e.text}
+            </p>
           ) : (
             <Markdown>{e.text}</Markdown>
           )}
         </div>
         <RuleOffer entry={e} project={job.project} />
       </Fragment>
-    ),
-  );
+    );
+  });
 }
 
 function MessageInput({ id }: { id: string }) {

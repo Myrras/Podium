@@ -64,8 +64,11 @@ nothing else, no code fence: {\"project\": string, \"candidates\": string[], \"k
 \"title\": string, \"rules\": number[]}. `project`: the exact `name` from `projects` whose code or \
 content the request is about; \"office\" when it belongs to no software project (a general \
 question, something to look up, a message to write); \"unsure\" when it is about a software \
-project but you cannot tell which, or it is about one that is not listed. Never guess, and never \
-pick a project just because it is the only one. `candidates`: only when unsure, at most 4 names \
+project but two or more fit about equally well, or none of them fits. When what the request names \
+is what one project is for, by its name or folder, that project fits best: choose it, also when \
+another one could have such a thing too. When it only names what any project has, nothing fits \
+best. Never pick a project just because it is the only one, and never the nearest one for a \
+product that is not listed. `candidates`: only when unsure, at most 4 names \
 from `projects` that could be meant, most likely first. `kind`: \"lookup\" when it only asks for \
 information, else \"full\". `title`: what has to be done, at most 60 characters, in the language of \
 the request. `rules`: the numbers of the `memory` lines that apply to this request.";
@@ -517,7 +520,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"Webshop?"}
             "Sam likes short messages without greetings.",
         ]
         .map(String::from);
-        let cases: [(&str, &[&str]); 8] = [
+        let cases: [(&str, &[&str]); 12] = [
             (
                 "De knop 'Afrekenen' in de webshop doet niets op een iPhone, kijk je even?",
                 &["Webshop"],
@@ -550,11 +553,26 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"Webshop?"}
                  shows last year, can you update it?",
                 &["Webshop", "unsure"],
             ),
+            // Could be any of them.
+            ("Werk de dependencies bij en draai de tests", &["unsure"]),
+            (
+                "The Excel export takes minutes since last week, can you make it faster?",
+                &["unsure"],
+            ),
+            // None of them.
+            (
+                "The barcode scanner app for the warehouse crashes when the battery is low",
+                &["unsure"],
+            ),
+            (
+                "Zoek een leuke plek voor een lunch met twaalf collega's in Utrecht",
+                &["office"],
+            ),
         ];
         let dir = tempfile::tempdir().unwrap();
         let config = RouterConfig::new("claude".to_string(), Some(dir.path().to_path_buf()));
         let mut times = Vec::new();
-        let mut wrong = 0;
+        let (mut wrong, mut needless) = (0, 0);
         for (text, expected) in cases {
             let request = request(text, &memory);
             let started = std::time::Instant::now();
@@ -566,7 +584,12 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"Webshop?"}
                 Choice::Unsure(_) => "unsure",
             };
             let right = expected.contains(&got);
-            wrong += usize::from(!right);
+            // Asking for nothing costs a click, a wrong place an agent.
+            match got {
+                _ if right => {}
+                "unsure" => needless += 1,
+                _ => wrong += 1,
+            }
             println!(
                 "{} {:.1}s {got} (expected {expected:?}) {routed:?}\n    {text}",
                 if right { "ok   " } else { "WRONG" },
@@ -574,7 +597,11 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"Webshop?"}
             );
         }
         times.sort();
-        println!("median {:.1}s", times[times.len() / 2].as_secs_f32());
+        println!(
+            "median {:.1}s, {wrong} wrong, {needless} needless unsure",
+            times[times.len() / 2].as_secs_f32()
+        );
         assert_eq!(wrong, 0);
+        assert!(needless <= 1, "{needless} needless unsure");
     }
 }

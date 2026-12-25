@@ -551,7 +551,8 @@ impl SweepManager {
         let reading = reading
             .as_mut()
             .filter(|r| crate::mcp::constant_time_eq(r.key.as_bytes(), key.as_bytes()))?;
-        let source = gate::reads(call["tool_name"].as_str().unwrap_or_default());
+        let source = gate::reads(call["tool_name"].as_str().unwrap_or_default())
+            .filter(|_| gate::uri_allowed(&call["input"]));
         Some(match source.filter(|s| reading.sources.contains(s)) {
             Some(source) => {
                 reading.read.insert(source);
@@ -1288,6 +1289,8 @@ echo '{result}'"#
         let read = "mcp__claude_ai_Slack__slack_read_channel";
         let send = "mcp__claude_ai_Slack__slack_send_message";
         let teams = "mcp__ms-teams__list_chat_messages";
+        // The same tool reads a chat and a mail.
+        let mail = "mcp__claude_ai_Microsoft_365__read_resource";
         let both: &[&str] = &["Slack", "Teams"];
         for (sources, calls, complete) in [
             (
@@ -1296,6 +1299,7 @@ echo '{result}'"#
                 Some(true),
             ),
             // It knows nothing about Teams.
+            (both, vec![(read, true), (mail, false)], Some(false)),
             (both, vec![(read, true), (send, false)], Some(false)),
             (both, vec![(read, true)], Some(true)),
             (&["Slack"], vec![(teams, false), (read, true)], Some(true)),
@@ -1317,7 +1321,11 @@ echo '{result}'"#
                 let key = key.strip_prefix("Bearer ").unwrap();
                 assert!(manager.may_read("guess", &serde_json::json!({})).is_none());
                 for (tool, allowed) in &calls {
-                    let call = serde_json::json!({ "tool_name": tool, "input": {} });
+                    let input = match *tool == mail {
+                        true => serde_json::json!({ "uri": "mail:///messages/1" }),
+                        false => serde_json::json!({}),
+                    };
+                    let call = serde_json::json!({ "tool_name": tool, "input": input });
                     let answer = manager.may_read(key, &call).expect("its key");
                     assert_eq!(answer.is_ok(), *allowed, "{tool}");
                 }

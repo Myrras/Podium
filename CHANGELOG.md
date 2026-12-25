@@ -38,7 +38,7 @@ when it merges.
 - You no longer chat with the assistant: every request is a job with its own thread. The chat, the Responses list and the list of helpers are gone, and jobs take their place (see Removed). Your other settings are kept, and the old conversation and Responses stay on disk.
 - The autonomy setting is now "New jobs": Start at once or Ask me first.
 - Slack and Teams messages that wait for you become jobs, one per thread, in the colleague's own words. No agent starts on one until you say so, unless you trust the colleague.
-- The Slack and Teams check reads only the channels, direct messages and Teams chats you list (Settings → Assistant → External polling), by name or id, each with its own switch. Nothing is listed at first, so nothing is checked until you add to the lists. It runs every 5 minutes by default, and never more often.
+- The Slack and Teams check reads only the channels, direct messages and Teams chats you list (Settings → Assistant → Slack and Teams), by name or id, each with its own switch. Nothing is listed at first, so nothing is checked until you add to the lists. It runs every 5 minutes by default, and never more often.
 - Agents on jobs always leave merges, tags and releases to you.
 - An agent asks before it pushes or opens a PR/MR, unless your own Claude Code rules allow it.
 - Turning the assistant off no longer stops agents that are at work.
