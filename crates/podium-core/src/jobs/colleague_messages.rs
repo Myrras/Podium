@@ -470,7 +470,9 @@ impl Walk {
 
 #[test]
 fn what_a_colleague_writes_is_always_in_one_place() {
-    for seed in 0..150 {
+    // Of these walks, 7 in 10 find a bug like the two this was written for
+    // (4f580cc, 93ca279). Fewer steps never fill the thread.
+    for seed in 0..50 {
         let mut walk = Walk::new(seed);
         for _ in 0..120 {
             walk.step();

@@ -2253,8 +2253,10 @@ mod tests {
             for owing in [Owing::Nothing, Owing::Result, Owing::GoOn, Owing::Answer] {
                 for (helper, broken) in [(false, false), (false, true), (true, false), (true, true)]
                 {
-                    // Only a helper waits in line.
-                    if helper || at != At::InLine {
+                    // Only a helper waits in line, and only one that ended by
+                    // itself is started again before the user said so.
+                    let ended = matches!(at, At::ExitedWell | At::ExitedBadly);
+                    if (helper || at != At::InLine) && (ended || !broken) {
                         cases.push(Case {
                             at,
                             helper,
