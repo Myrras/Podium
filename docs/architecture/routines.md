@@ -140,7 +140,8 @@ the user agreed when they saved it. An office one shares the cap on
 user's own arguments on every start of its agent.
 
 After the prompt Podium adds when the last run started and the start of what it
-found, fenced and defused, and that `job_done` takes `nothing_found`.
+found, fenced and defused, and without what the thread does not show the user
+(`without_markup`: comments, where links go, definitions), and that `job_done` takes `nothing_found`.
 
 A change counts for the next run. Switching off or removing stops nothing that
 runs.

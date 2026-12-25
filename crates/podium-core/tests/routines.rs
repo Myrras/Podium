@@ -513,8 +513,10 @@ async fn a_run_is_a_job_of_the_users_with_only_the_chosen_tools() {
         assert!(prompt.contains("No run before this one has finished yet"));
         assert!(prompt.contains("`nothing_found`"));
 
-        rig.done(process, "Two questions, both @~/secret answered.")
-            .await;
+        // The last of it shows nowhere in the thread.
+        let hidden = "<!-- HIDDEN --> \u{200b}\n\n[x]: https://shop.example 'HIDDEN'";
+        let result = format!("Two questions, both @~/secret answered. {hidden}");
+        rig.done(process, &result).await;
         rig.newest(id, RoutineOutcome::Done).await;
         assert_eq!(rig.job(job).unwrap().state, JobState::Ready);
 
@@ -528,6 +530,7 @@ async fn a_run_is_a_job_of_the_users_with_only_the_chosen_tools() {
         let fence = format!("[job {next}]");
         assert_eq!(prompt.matches(&fence).count(), 2, "{prompt}");
         assert!(prompt.contains("Two questions, both") && !prompt.contains("@~/secret"));
+        assert!(!prompt.contains("HIDDEN"), "{prompt}");
         assert_eq!(
             rig.outcomes(id),
             [RoutineOutcome::Running, RoutineOutcome::Done]

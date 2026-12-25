@@ -28,7 +28,7 @@ use crate::events::PodiumEvent;
 use crate::ids::{JobId, ProcessId, RoutineId};
 use crate::inventory::{server_part, Inventories, Inventory, InventoryServer, ServerStatus};
 use crate::jobs::{
-    one_line, Asked, DispatchNotes, JobProject, JobState, JobSummary, ThreadFrom, STOPPED,
+    one_line, visible, Asked, DispatchNotes, JobProject, JobState, JobSummary, ThreadFrom, STOPPED,
 };
 use crate::platform::WslBackend;
 use crate::routines::{
@@ -457,11 +457,14 @@ impl Orchestrator {
         self.keep(&mut store, kept);
     }
 
-    /// The start of the last thing the agent on this job handed in.
+    /// The start of the last thing the agent on this job handed in, as far as
+    /// the user can see it: the next run reads it, and what one was talked into
+    /// must not go from run to run without them.
     fn result_of(&self, id: JobId) -> Option<String> {
         let thread = self.jobs.get(id).ok()?.thread;
         let result = thread.iter().rfind(|e| e.from == ThreadFrom::Agent)?;
-        Some(result.text.chars().take(MAX_FOUND_CHARS).collect())
+        let shown = without_markup(&visible(&result.text));
+        Some(shown.chars().take(MAX_FOUND_CHARS).collect())
     }
 
     /// Start the routine that is due the longest, if there is one, and have the
@@ -892,6 +895,117 @@ fn skipped(at: DateTime<Utc>, why: &str) -> RoutineRun {
     }
 }
 
+/// `text` without what the thread, which shows it as Markdown, leaves out: where
+/// a link goes and its title, what a link refers to, a footnote nobody points at,
+/// the words behind a code fence. HTML comments go too. In doubt it takes away.
+fn without_markup(text: &str) -> String {
+    let mut left = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, comment)) = rest.split_once("<!--") {
+        left.push_str(before);
+        rest = comment.split_once("-->").map_or("", |(_, after)| after);
+    }
+    left.push_str(rest);
+
+    let blank = |line: &str| line.trim().is_empty();
+    // In a list or a quote.
+    let bare = |line: &str| {
+        let mark = |c: char| c.is_whitespace() || ">-*+.)0123456789".contains(c);
+        line.trim_start_matches(mark).to_string()
+    };
+    let lines: Vec<&str> = left.lines().collect();
+    let mut shown = String::with_capacity(left.len());
+    let mut at = 0;
+    while at < lines.len() {
+        let line = lines[at];
+        let paragraph = lines[at..].iter().take_while(|line| !blank(line));
+        let paragraph: Vec<String> = paragraph.map(|line| bare(line)).collect();
+        if is_definition(&paragraph.join("\n")) {
+            at += paragraph.len();
+            // What is indented can still be a part of it.
+            while at < lines.len() && (blank(lines[at]) || lines[at].starts_with([' ', '\t'])) {
+                at += 1;
+            }
+            shown.push('\n');
+            continue;
+        }
+        let words = bare(line);
+        let words = words.trim_start_matches(['`', '~']);
+        let fence = line.len() - words.len();
+        let whole = match &line[..fence] {
+            // Not a fence but code in a line, with this in it.
+            marks if marks.ends_with("```") => words.contains('`'),
+            marks => !marks.ends_with("~~~"),
+        };
+        shown.push_str(if whole { line } else { &line[..fence] });
+        shown.push('\n');
+        at += 1;
+    }
+    without_targets(shown.trim())
+}
+
+/// Whether this paragraph begins with `[name]: where "title"` or `[^note]: …`.
+fn is_definition(paragraph: &str) -> bool {
+    let Some(label) = paragraph.strip_prefix('[') else {
+        return false;
+    };
+    let Some(end) = end_of(label, ']') else {
+        return false;
+    };
+    let Some(about) = label[end..].strip_prefix(':') else {
+        return false;
+    };
+    let about = about.trim_start();
+    let about = match about.strip_prefix('<') {
+        Some(place) => end_of(place, '>').map_or("", |end| &place[end..]),
+        None => about.trim_start_matches(|c: char| !c.is_whitespace()),
+    };
+    let title = about.trim_start_matches([' ', '\t']);
+    label.starts_with('^') || title.is_empty() || title.starts_with(['\n', '"', '\'', '('])
+}
+
+/// `[text](where "title")` and `[text][name]` as `[text]`.
+fn without_targets(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("](").into_iter().chain(rest.find("][")).min() {
+        shown.push_str(&rest[..=at]);
+        let target = &rest[at + 2..];
+        let end = match rest[at + 1..].starts_with('(') {
+            true => end_of(target, ')'),
+            false => end_of(target, ']'),
+        };
+        // Not closed: no link, or one that is read here in another way.
+        let end = end.or_else(|| target.find("\n\n"));
+        rest = end.map_or("", |end| &target[end..]);
+    }
+    shown.push_str(rest);
+    shown
+}
+
+/// Right after the `close` that ends what `text` is in the middle of, past
+/// escapes, pairs of `(` and `)`, and a title or place between its own marks.
+fn end_of(text: &str, close: char) -> Option<usize> {
+    let (mut depth, mut mark, mut before) = (0, None, ' ');
+    let mut chars = text.char_indices();
+    while let Some((at, c)) = chars.next() {
+        match (c, mark) {
+            ('\\', _) => {
+                chars.next();
+            }
+            (_, Some(end)) => mark = mark.filter(|_| c != end),
+            (_, None) if c == close && depth == 0 => return Some(at + c.len_utf8()),
+            ('"' | '\'', None) if close == ')' && before.is_whitespace() => mark = Some(c),
+            ('<', None) if close == ')' && at == 0 => mark = Some('>'),
+            ('(', None) if close == ')' => depth += 1,
+            (')', None) if close == ')' => depth -= 1,
+            _ => {}
+        }
+        before = c;
+    }
+    None
+}
+
 /// `why` as the start of a sentence, without the end.
 fn sentence(why: &str) -> String {
     let mut chars = why.trim_end_matches('.').chars();
@@ -1040,6 +1154,43 @@ mod tests {
             ),
         ] {
             assert_eq!(chosen(&[tool]).unwrap_err(), why);
+        }
+    }
+
+    #[test]
+    fn the_next_run_reads_only_what_the_user_can_see() {
+        for (text, seen) in [
+            (
+                "Two orders wait.\n\n- [ ] one\n- [x] two",
+                "Two orders wait.\n\n- [ ] one\n- [x] two",
+            ),
+            ("[Order 12]: waits since May", "[Order 12]: waits since May"),
+            ("a <!-- SECRET --> b <!-- SECRET", "a  b"),
+            ("a [b](https://shop.example \"SECRET\") c", "a [b] c"),
+            ("a [b](<x y> 'SECRET)') c (d)", "a [b] c (d)"),
+            ("a [b](x (SECRET \\) SECRET)) c", "a [b] c"),
+            (
+                "a [b][SECRET] c\n\n[SECRET]: https://shop.example",
+                "a [b] c",
+            ),
+            ("a [b](x \"SECRET\n\nc", "a [b]\n\nc"),
+            (
+                "a\n\n[x]: https://shop.example \"SECRET\nSECRET\"\n\nb",
+                "a\n\n\nb",
+            ),
+            (
+                "a\n\n[x\ny]:\n<https://shop.example>\n'SECRET'\n\nb",
+                "a\n\n\nb",
+            ),
+            ("- a\n\n> 1. [x]: SECRET\n\nb", "- a\n\n\nb"),
+            ("a\n\n[^1]: SECRET\n\n    SECRET\n\nb", "a\n\n\nb"),
+            (
+                "```sh SECRET\nls\n```\n~~~~ `SECRET\nx\n~~~~",
+                "```\nls\n```\n~~~~\nx\n~~~~",
+            ),
+            ("```one line``` é", "```one line``` é"),
+        ] {
+            assert_eq!(without_markup(text), seen, "{text}");
         }
     }
 
