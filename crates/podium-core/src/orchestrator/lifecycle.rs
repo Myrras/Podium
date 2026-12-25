@@ -1048,6 +1048,17 @@ mod tests {
             (self.orch, self.project) = start(self.dir.path(), &self.cli).await;
         }
 
+        /// [`Self::restart`], with Podium closed for this long.
+        async fn restart_after(&mut self, closed: TimeDelta) {
+            self.orch.shutdown().await;
+            let file = self.dir.path().join("jobs.json");
+            let jobs = std::fs::read_to_string(&file).unwrap();
+            let mut jobs: serde_json::Value = serde_json::from_str(&jobs).unwrap();
+            jobs[0]["updatedAt"] = serde_json::json!(Utc::now() - closed);
+            std::fs::write(&file, jobs.to_string()).unwrap();
+            (self.orch, self.project) = start(self.dir.path(), &self.cli).await;
+        }
+
         /// A request from a colleague that waits for the user.
         async fn asked(&self) -> JobId {
             let origin = JobOrigin::Colleague {
@@ -1306,6 +1317,96 @@ mod tests {
         rig.orch.user_restart_process(process).await.unwrap();
         assert_eq!(rig.job(id).summary.question.unwrap().text, "Which?");
         rig.orch.shutdown().await;
+    }
+
+    /// What the user wrote before Podium closed does not have the agent go on:
+    /// they do, with the button or by writing again.
+    #[tokio::test]
+    #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
+    async fn an_agent_hears_nothing_while_the_user_is_asked_whether_it_goes_on() {
+        for (held, writes) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut rig = Rig::new().await;
+            let (id, process) = rig.working().await;
+            // A draft of the user's is in the way.
+            rig.orch.write_stdin(process, b"wip").await.unwrap();
+            rig.orch.job_send(id, "And PEARS").await.unwrap();
+            assert_eq!(rig.job(id).dispatch.unheard.len(), 1);
+            rig.restart_after(TimeDelta::hours(13)).await;
+            let (process, _) = rig.running(id).await;
+            let quiet = || {
+                let inner = rig.orch.inner.lock().unwrap();
+                inner.processes[&process].mail.is_quiet()
+            };
+            assert_eq!(rig.job(id).summary.question.unwrap().options, [GO_ON]);
+            assert!(quiet());
+            if held {
+                // An agent that only stands there is not at work.
+                rig.theirs(id, "And APPLES").await;
+                let question = rig.job(id).summary.question.unwrap();
+                assert!(question.text.contains("APPLES"), "{}", question.text);
+                assert!(quiet());
+                if !writes {
+                    rig.press(id, "Ignore").await;
+                    assert_eq!(rig.job(id).summary.question.unwrap().options, [GO_ON]);
+                }
+            }
+            match writes {
+                true => rig.orch.job_send(id, "And FIGS").await.unwrap(),
+                false => rig.press(id, GO_ON).await,
+            }
+            assert_eq!(rig.job(id).summary.question, None);
+            rig.until(id, |job| job.dispatch.unheard.is_empty()).await;
+            let last = if writes { "And FIGS^M" } else { "And PEARS^M" };
+            let screen = rig.told(process, last).await;
+            assert_eq!(screen.matches(CUT_OFF).count(), 1, "{screen}");
+            assert_eq!(screen.matches("And PEARS").count(), 1, "{screen}");
+            assert!(screen.find(CUT_OFF) < screen.find("PEARS"), "{screen}");
+            assert!(!writes || screen.find("PEARS") < screen.find("FIGS"));
+            assert!(!screen.contains("APPLES"), "{screen}");
+            rig.orch.shutdown().await;
+        }
+    }
+
+    /// An agent can go on without Podium knowing: one that reports nothing and
+    /// that the user told so in its terminal, or a new one in its place.
+    #[tokio::test]
+    #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
+    async fn an_agent_that_went_on_by_itself_gets_what_waited() {
+        for how in ["asks", "finishes", "respawn"] {
+            let mut rig = Rig::new().await;
+            let origin = JobOrigin::You;
+            let job = rig
+                .orch
+                .job_create("Fix the footer", Some(rig.project), origin, vec![]);
+            let id = job.await.unwrap().id;
+            let (process, _) = rig.running(id).await;
+            rig.orch.write_stdin(process, b"wip").await.unwrap();
+            rig.orch.job_send(id, "And PEARS").await.unwrap();
+            rig.restart_after(TimeDelta::hours(13)).await;
+            let (process, _) = rig.running(id).await;
+            assert_eq!(rig.job(id).summary.question.unwrap().options, [GO_ON]);
+            match how {
+                "asks" => {
+                    let asked = rig.orch.job_ask(id, "Which?", &[], None, QuestionTo::You);
+                    asked.unwrap();
+                    assert_eq!(rig.job(id).summary.question.unwrap().text, "Which?");
+                }
+                "finishes" => rig.orch.job_finish(id, "It works").unwrap(),
+                _ => {
+                    let next = rig.orch.respawn_agent(process, "Use GREEN", None).await;
+                    assert_ne!(next.unwrap(), process);
+                    let job = rig.job(id);
+                    assert_eq!(job.summary.question, None);
+                    assert_eq!(job.summary.state, JobState::Working);
+                }
+            }
+            rig.until(id, |job| job.dispatch.unheard.is_empty()).await;
+            if how != "respawn" {
+                let screen = rig.told(process, "And PEARS^M").await;
+                assert!(!screen.contains(CUT_OFF), "{how}: {screen}");
+            }
+            rig.orch.shutdown().await;
+        }
     }
 
     #[derive(Debug, Clone, Copy)]

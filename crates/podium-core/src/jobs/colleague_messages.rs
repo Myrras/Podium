@@ -1,7 +1,8 @@
 //! The rule for what a colleague writes on a job: it is always in exactly one
 //! of these: held with an open question about it, unheard and on its way to the
-//! agent, with the agent, or refused by the user. And one about Podium's own
-//! questions: what one was about goes with it. Checked after every step of
+//! agent, with the agent, or refused by the user. And two about Podium's own
+//! questions: what one was about goes with it, and while the user is asked
+//! whether the agent may go on, it is told nothing. Checked after every step of
 //! random walks over what can happen to a job.
 
 use std::collections::HashMap;
@@ -47,6 +48,17 @@ fn belongs(asked: Option<&Asked>, question: Option<&JobQuestion>, agent: bool) -
             !agent && (question.is_none() || is(DISPATCHERS))
         }
     }
+}
+
+/// Whether the user is asked if the agent may go on, now or after something
+/// else.
+fn asks_to_go_on(job: &Job) -> bool {
+    let aside = match &job.dispatch.asked {
+        Some(Asked::Colleague { before, .. }) => before.as_ref().map(|before| &before.0),
+        _ => None,
+    };
+    let open = [job.summary.question.as_ref(), aside];
+    open.iter().flatten().any(|q| q.text == RESUME)
 }
 
 /// One job, with what Podium does around the store.
@@ -154,7 +166,9 @@ impl Walk {
 
     fn colleague_writes(&mut self) {
         let (trusted, asker) = (self.coin(), self.pick(3) > 0);
-        let open = self.job().summary.question;
+        let job = self.job();
+        let asks = asks_to_go_on(&job);
+        let open = job.summary.question;
         let waiting = self.process.is_some()
             && open.is_some_and(|q| q.to == QuestionTo::Colleague)
             && self.coin();
@@ -179,6 +193,7 @@ impl Walk {
         let entry = entry.unwrap_or_else(|| panic!("{text} is lost\n{}", self.steps.join("\n")));
         self.messages.insert(entry, NEW);
         if said.is_some() {
+            assert!(trusted || !asks, "a stranger has the agent go on");
             if waiting {
                 self.waited(entry);
             }
@@ -496,6 +511,12 @@ impl Walk {
         if (summary.state == JobState::NeedsYou) != summary.question.as_ref().is_some_and(theirs) {
             return Err("the state does not go with the question".to_string());
         }
+        let resumes = asks_to_go_on(&job);
+        let unheard = notes.unheard.iter().map(|e| About::Entry(self.id, *e));
+        let mut told = unheard.chain([About::GoOn(self.id), About::Nudge(self.id)]);
+        if resumes && told.any(|about| self.store.wants(&about)) {
+            return Err("it is told something before the user has it go on".to_string());
+        }
         for (entry, fate) in &mut self.messages {
             let text = thread.iter().find(|e| e.id == *entry).map(|e| &e.text);
             let place = [&notes.held, &notes.unheard, &notes.refused]
@@ -511,8 +532,10 @@ impl Walk {
                     *fate = Fate::Open { held: true };
                 }
                 (Fate::Open { .. }, [0, 1, 0]) if text.is_some() => {
-                    // Only the user has a stopped agent go on.
-                    if self.store.wants(&About::Entry(self.id, *entry)) == notes.stopped {
+                    // Only the user has a stopped agent go on, or one they are
+                    // asked about.
+                    let waits = notes.stopped || resumes;
+                    if self.store.wants(&About::Entry(self.id, *entry)) == waits {
                         return wrong("goes to a stopped agent, or not to one that runs");
                     }
                     *fate = Fate::Open { held: false };
@@ -544,8 +567,9 @@ impl Walk {
 #[test]
 fn what_a_colleague_writes_is_always_in_one_place() {
     // Of these walks, 6 in 10 find a bug like the two this was written for
-    // (4f580cc, 93ca279), 1 in 7 what was asked staying behind. Fewer steps never
-    // fill the thread.
+    // (4f580cc, 93ca279), 1 in 7 what was asked staying behind, and 5 in 10 a
+    // message to an agent that waits for `Go on`. Fewer steps never fill the
+    // thread.
     for seed in 0..50 {
         let mut walk = Walk::new(seed);
         for _ in 0..120 {

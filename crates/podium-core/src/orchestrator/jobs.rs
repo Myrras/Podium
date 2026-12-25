@@ -281,6 +281,20 @@ impl Orchestrator {
         self.jobs.set_status_line(id, line).map(|_| ())
     }
 
+    /// `change` comes from the agent itself, so it is at work. Podium may not
+    /// have seen that the user told it to go on in its terminal: it gets what
+    /// waited for that now.
+    fn went_on<T>(&self, id: JobId, change: impl FnOnce() -> CoreResult<T>) -> CoreResult<T> {
+        let agent = self.jobs.get(id)?.summary.agent;
+        let process = agent.and_then(|agent| agent.process_id);
+        let process = process.filter(|process| self.jobs.goes_on(*process).is_some());
+        let changed = change();
+        if let Some(process) = process {
+            self.post_to_agent(id, process);
+        }
+        changed
+    }
+
     /// Ask a question, which also adds it to the thread and replaces the one
     /// that was open. `recommended` is an index into `options`.
     pub(crate) fn job_ask(
@@ -291,7 +305,8 @@ impl Orchestrator {
         recommended: Option<usize>,
         to: QuestionTo,
     ) -> CoreResult<QuestionId> {
-        let (question, updated) = self.jobs.ask(id, text, options, recommended, to)?;
+        let (question, updated) =
+            self.went_on(id, || self.jobs.ask(id, text, options, recommended, to))?;
         self.end_wait(updated.closed);
         if to == QuestionTo::Colleague {
             self.send_draft(id);
@@ -371,7 +386,7 @@ impl Orchestrator {
         result: &str,
         reply: Option<&str>,
     ) -> CoreResult<()> {
-        let updated = self.jobs.finish(id, result, reply)?;
+        let updated = self.went_on(id, || self.jobs.finish(id, result, reply))?;
         self.end_wait(updated.closed);
         if reply.is_some() {
             self.send_draft(id);

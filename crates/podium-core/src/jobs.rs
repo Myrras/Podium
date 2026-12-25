@@ -934,7 +934,8 @@ impl JobStore {
     /// that can do more than read, whoever is trusted. So it is while the user
     /// has the agent stopped, also when something else started it. Before that: from
     /// someone `trusted` it goes on, and so it does from the person the user
-    /// started the job for while its agent is at work: that closes a question
+    /// started the job for while its agent is at work, not while the user is
+    /// asked whether it goes on ([`Asked::Resume`]): that closes a question
     /// that was theirs to answer and puts a finished job back to work.
     /// Otherwise it is held, the user is asked, and there is nothing to pass
     /// on: `None`. `waiting` as for [`Self::answer`].
@@ -973,7 +974,8 @@ impl JobStore {
             marks.extend(heard);
             marks.drain(..marks.len().saturating_sub(MAX_HEARD));
             let finished = matches!(job.summary.state, JobState::Ready | JobState::Done);
-            let strange = finished || !agent_runs || another || on_trust || asks_about_held(job);
+            let at_work = agent_runs && !finished && !resume_is_asked(job);
+            let strange = !at_work || another || on_trust || asks_about_held(job);
             hold = job.summary.changes_allowed || job.dispatch.stopped || (!trusted && strange);
             if hold {
                 job.dispatch.held.push(entry.id);
@@ -1389,11 +1391,12 @@ impl JobStore {
         nudge
     }
 
-    /// Whether `about` still has to go to the agent.
+    /// Whether `about` still has to go to the agent. Nothing while the user is
+    /// asked whether it goes on: whatever it is told would have it do so.
     pub fn wants(&self, about: &About) -> bool {
         let inner = self.inner.lock().expect(LOCK_POISONED);
         let job = |id: &JobId| inner.jobs.iter().find(|j| j.summary.id == *id);
-        let goes_on = |id: &JobId| job(id).filter(|j| !j.dispatch.stopped);
+        let goes_on = |id: &JobId| job(id).filter(|j| !j.dispatch.stopped && !resume_is_asked(j));
         match about {
             About::Nothing => true,
             About::Entry(id, entry) => goes_on(id).is_some_and(|j| {
@@ -1546,6 +1549,13 @@ impl JobStore {
             }
         });
         again
+    }
+
+    /// Whether the user is asked if the agent in `process` goes on.
+    pub fn waits_to_go_on(&self, process: ProcessId) -> bool {
+        let inner = self.inner.lock().expect(LOCK_POISONED);
+        let its = |j: &&Job| j.summary.agent.as_ref().and_then(|a| a.process_id) == Some(process);
+        inner.jobs.iter().find(its).is_some_and(resume_is_asked)
     }
 
     /// The agent runs in `process` and is going on, so whether it may

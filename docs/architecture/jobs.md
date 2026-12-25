@@ -243,7 +243,8 @@ a job is often one long turn. Git runs on a blocking thread and only reads.
   not, and the hooks do not report edited files. So nothing is said about either.
 - **Told**: one message to each agent at work through `deliver_if_running`, which
   never starts one, again only when a file is added. One whose job is `ready` gets none: it would start working
-  again. What was told is kept in memory, so once more after a restart. An agent
+  again. Nor does one that waits for the user's `Go on`; it is told at a check after
+  that. What was told is kept in memory, so once more after a restart. An agent
   on a colleague's job reads "another job", without the title or the tools; the
   title of a colleague's job is "A colleague's request", as in `job_list`, which
   shows no status line and no files for it either: its agent wrote those after
@@ -486,12 +487,17 @@ Then it gets what is `unheard`, in order. Entries that are `withheld`
 goes to the dispatcher, so one that waits for `Start` starts nothing. A reopened
 job has nothing unheard: its agent comes back and waits.
 
-A `Try again` or `Go on` of Podium's own (`Asked::Resume`) closes as soon as the
-agent goes on without it (`JobStore::goes_on`): after a start or restart by hand, a
-message that brought it back, or a turn typed in its terminal. It then gets what
-the button would have got it; after a typed turn not that it was cut off. The
-question stays when the agent only stands there again with its project. A question
-of the agent itself, or about a colleague's held text, is never closed this way.
+While a `Try again` or `Go on` of Podium's own (`Asked::Resume`) is open, or waits
+behind a colleague's held text, the agent is told nothing (`JobStore::wants`), also
+not what the user wrote before that: any message would have it go on. The button, or
+anything new the user writes, gets it all of that, in order.
+
+That question closes as soon as the agent goes on without it (`JobStore::goes_on`):
+after a start or restart by hand, a respawn, a trusted colleague's message, a turn
+typed in its terminal, or a question or result of its own (`went_on`). It then gets
+what the button would have got it; after a typed turn, a question or a result not
+that it was cut off. The question stays when the agent only stands there again with
+its project. A question of the agent itself, or about a colleague's held text, is never closed this way.
 
 **What the watch does** for a job with an agent:
 
@@ -521,8 +527,8 @@ the UI or the output shows.
 **After a restart of Podium** a remembered agent is linked to its job by
 `sessionId`. One that was stopped only stands there again: the line goes, but it
 owes nothing, since nobody asked it to go on. At work less than 12 hours ago: told to go on. Longer ago, or with
-"remember sessions" off: a question with `Go on`. A question that was open stays,
-and the agent of a `done` job stays away.
+"remember sessions" off: a question with `Go on`, and until its answer the agent is
+told nothing. A question that was open stays, and the agent of a `done` job stays away.
 
 What is left open:
 
@@ -594,23 +600,24 @@ format or another thread id from the model does not bring it back.
 
 **A colleague's text waits for the user** (`DispatchNotes.held`) unless they are
 trusted or it is a follow-up of the asker, whom the user let in, for an agent
-that is running on an unfinished job. From anyone it waits once the user
-[allowed changes](#who-asks), and while the user has the agent
-[stopped](#who-stops-and-starts-an-agent):
+that is running on an unfinished job and does not wait for the user's `Go on`.
+From anyone it waits once the user [allowed changes](#who-asks), and while the
+user has the agent [stopped](#who-stops-and-starts-an-agent):
 
 | Job | Question | Yes | No |
 | --- | -------- | --- | -- |
 | no agent, not finished | `Start` / `Cancel` / `Start, and always for <name>` | to the dispatcher | `done` |
 | no agent, only someone else's text is held | `Go on` / `Ignore` | to the dispatcher | to the dispatcher without it |
 | finished | `Go on` / `Ignore` | the same agent, else the dispatcher | `done` |
-| agent not running, or changes allowed | `Go on` / `Ignore` | the agent gets it, and comes back for it | as it was |
+| agent not running or waiting for `Go on`, or changes allowed | `Go on` / `Ignore` | the agent gets it, and comes back for it | as it was |
 
 - **The rule**: what a colleague wrote is always in exactly one place: `held` with
   the question about it open, `unheard`, with the agent, or refused by the user
   (also by cancelling or answering it there). `jobs/colleague_messages.rs` checks
   that after every step of random walks over what can happen to a job, and that
-  `asked` always goes with the question that is open or put aside. Add a new way to
-  change a job there too.
+  `asked` always goes with the question that is open or put aside, and that nothing
+  reaches an agent while `Asked::Resume` is one of those. Add a new way to change a
+  job there too.
 - The question quotes everything that is held, and says "… (more in the thread)"
   where it was cut. The thread leaves the quote out when the entry right above
   the question is exactly that text (`withoutQuote`). New text means a new question, so a click on the old one is
