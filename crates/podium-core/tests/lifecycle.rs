@@ -750,7 +750,11 @@ async fn an_agent_the_user_stopped_hears_nothing_until_they_have_it_go_on() {
                 rig.orch.write_stdin(process, b"hm").await.unwrap();
                 rig.orch.write_stdin(process, b"\r").await.unwrap();
             }
-            false => rig.orch.user_restart_process(process).await.unwrap(),
+            false => {
+                // Or the next run would be taken to be up already.
+                std::fs::remove_file(status_file(process)).unwrap();
+                rig.orch.user_restart_process(process).await.unwrap();
+            }
         }
         rig.screen(process, &format!("{word}^M")).await;
     }
