@@ -370,15 +370,16 @@ impl Orchestrator {
             for run in &mut routine.runs {
                 let Some(id) = run.job else { continue };
                 let job = jobs.iter().find(|(job, _)| job.id == id);
-                let (now, why) = match job {
-                    Some((job, notes)) => outcome(job, notes),
-                    None if run.outcome.goes_on() => {
-                        (RoutineOutcome::Failed, Some(JOB_GONE.to_string()))
+                let Some((job, notes)) = job else {
+                    run.job = None;
+                    if run.outcome.goes_on() {
+                        (run.outcome, run.why) = (RoutineOutcome::Failed, Some(JOB_GONE.into()));
                     }
-                    None => continue,
+                    continue;
                 };
+                let (now, why) = outcome(job, notes);
                 // Closed since, without a result: see `clear_failed_runs`.
-                let closed = job.is_some_and(|(job, _)| job.state == JobState::Done);
+                let closed = job.state == JobState::Done;
                 if (now, &why) == (run.outcome, &run.why)
                     || (run.outcome == RoutineOutcome::Failed && closed)
                 {
@@ -848,4 +849,79 @@ fn with_denied(mut grant: ToolGrant, there: &Inventory) -> Result<ToolGrant, Str
         })
     });
     Ok(grant)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inventory::{InventoryServer, InventoryTool};
+    use crate::routines::{RoutineModel, RoutineSchedule, RoutineTools};
+
+    fn server(name: &str, status: ServerStatus, tools: &[&str]) -> InventoryServer {
+        let tool = |tool: &&str| InventoryTool {
+            name: format!("mcp__{}__{tool}", server_part(name)),
+            label: tool.to_string(),
+            reads: false,
+        };
+        InventoryServer {
+            name: name.to_string(),
+            status,
+            tools: tools.iter().map(tool).collect(),
+        }
+    }
+
+    #[test]
+    fn what_was_not_chosen_is_denied_by_name() {
+        use ServerStatus::*;
+        let there = Inventory {
+            cli_version: "2.1.358".to_string(),
+            servers: vec![
+                server("claude.ai Slack", Connected, &["read", "send"]),
+                server("notes", Connected, &["look"]),
+                server("notes__old", NeedsAuth, &[]),
+            ],
+            skills: vec![],
+        };
+        let chosen = |tools: &[&str]| {
+            let grant = ToolGrant {
+                mcp: tools.iter().map(|tool| tool.to_string()).collect(),
+                ..ToolGrant::default()
+            };
+            with_denied(grant, &there)
+        };
+        let grant = chosen(&["mcp__claude_ai_Slack__read"]).unwrap();
+        assert_eq!(grant.mcp, ["mcp__claude_ai_Slack__read"]);
+        let denied = ["mcp__claude_ai_Slack__send", "mcp__notes__look"];
+        assert_eq!(grant.denied_tools, denied);
+        assert_eq!(grant.denied_servers, ["notes", "notes__old"]);
+
+        for (tool, why) in [
+            ("mcp__notes__gone", "notes has no tool gone any more."),
+            (
+                "mcp__notes__old__look",
+                "notes__old wants you to sign in again.",
+            ),
+            (
+                "mcp__mail__send",
+                "The MCP server of mcp__mail__send is not there.",
+            ),
+        ] {
+            assert_eq!(chosen(&[tool]).unwrap_err(), why);
+        }
+    }
+
+    #[test]
+    fn where_the_lock_does_not_hold_no_routine_is_saved() {
+        let orchestrator = Orchestrator::new();
+        let fields = RoutineFields {
+            name: "Questions".to_string(),
+            prompt: "Look for questions".to_string(),
+            place: RoutinePlace::Office,
+            schedule: RoutineSchedule::Hand,
+            tools: RoutineTools::default(),
+            model: RoutineModel::Haiku,
+        };
+        let saved = orchestrator.routine_put(None, fields, false);
+        assert_eq!(saved.is_err(), cfg!(windows), "{saved:?}");
+    }
 }

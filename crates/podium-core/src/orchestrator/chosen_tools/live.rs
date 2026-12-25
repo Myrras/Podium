@@ -922,6 +922,8 @@ async fn live_routine_has_its_tools_and_ends_quietly() {
         (&RoutinePlace::Office, "/probe now"),
         (&project, "# SCRIPT-main go"),
         (&project, "& SCRIPT-main go"),
+        (&project, "- SCRIPT-main go"),
+        (&project, "--model=nothing SCRIPT-main go"),
     ] {
         *world.lock().unwrap() = Seen {
             scripts: HashMap::from([(

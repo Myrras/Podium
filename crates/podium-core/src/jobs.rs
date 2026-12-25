@@ -2769,6 +2769,55 @@ mod tests {
     }
 
     #[test]
+    fn runs_of_routines_do_not_push_the_users_own_jobs_out() {
+        let store = store();
+        let run = || {
+            let run = Run {
+                routine: JobRoutine {
+                    id: crate::ids::RoutineId::new(),
+                    name: "Questions".to_string(),
+                },
+                model: crate::routines::RoutineModel::Haiku,
+                last: None,
+            };
+            let made = store.create_with_grant("Look", None, ToolGrant::default(), Some(run));
+            made.unwrap()
+        };
+        let finished = |id: JobId, seen: bool| {
+            store.finish(id, "Ready", None).unwrap();
+            if seen {
+                store.seen(id).unwrap();
+            }
+            id
+        };
+        let own = finished(create(&store, "Their own"), true);
+        let going_on = run();
+        let unseen = finished(run(), false);
+        let seen = finished(run(), true);
+        for _ in 3..MAX_ROUTINE_JOBS {
+            finished(run(), false);
+        }
+        run();
+        assert!(store.get(seen).is_err() && store.get(unseen).is_ok());
+        run();
+        assert!(store.get(unseen).is_err());
+        for _ in 0..MAX_JOBS {
+            finished(run(), false);
+        }
+        assert_eq!(store.runs().len(), MAX_ROUTINE_JOBS);
+        assert!(store.get(own).is_ok() && store.get(going_on).is_ok());
+
+        // Nor the other way around.
+        for _ in 1..MAX_JOBS {
+            create(&store, "Their own");
+        }
+        assert!(store.get(own).is_ok());
+        create(&store, "One too many");
+        assert!(store.get(own).is_err());
+        assert_eq!(store.runs().len(), MAX_ROUTINE_JOBS);
+    }
+
+    #[test]
     fn a_missing_file_is_an_empty_list() {
         let dir = tempfile::tempdir().unwrap();
         let store = store();
