@@ -91,20 +91,26 @@ function Thread({
     if (exists) void loadThread(id);
   }, [id, exists, loadThread, resyncs]);
 
-  // Seen on opening, and again for what arrives while the window shows it.
+  // Seen on opening, and again for what arrives while the user can see it:
+  // `visible` alone is also a window behind the one they work in.
   const opened = useRef(false);
   useEffect(() => {
-    if (!exists) return;
+    if (!exists || tab !== "thread") return;
     const mark = () => {
-      if (document.visibilityState !== "visible") return;
+      if (document.visibilityState !== "visible" || !document.hasFocus())
+        return;
       if (opened.current && !unseen) return;
       opened.current = true;
       void seen(id);
     };
     mark();
+    window.addEventListener("focus", mark);
     document.addEventListener("visibilitychange", mark);
-    return () => document.removeEventListener("visibilitychange", mark);
-  }, [id, exists, unseen, seen]);
+    return () => {
+      window.removeEventListener("focus", mark);
+      document.removeEventListener("visibilitychange", mark);
+    };
+  }, [id, exists, tab, unseen, seen]);
 
   const waits = job && unsent(job)?.id;
   const logRef = useRef<HTMLDivElement>(null);

@@ -68,6 +68,8 @@ describe("JobThread", () => {
     useAssistantStore.setState(initialAssistant, true);
     thread = [];
     refuse = false;
+    // jsdom's window never has the focus by itself.
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
     vi.mocked(invoke).mockImplementation((command) => {
       if (command === "job_get") return Promise.resolve({ ...job(), thread });
       if (refuse) return Promise.reject({ kind: "x", message: "no" });
@@ -294,6 +296,24 @@ describe("JobThread", () => {
     fireEvent(document, new Event("visibilitychange"));
     expect(calls("job_seen")).toHaveLength(1);
     state.mockRestore();
+  });
+
+  it("waits with seen while another app has the focus", async () => {
+    vi.mocked(document.hasFocus).mockReturnValue(false);
+    seed({ state: "ready", seen: false });
+    await open();
+    expect(calls("job_seen")).toHaveLength(0);
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    fireEvent.focus(window);
+    expect(calls("job_seen")).toHaveLength(1);
+  });
+
+  it("waits with seen until the thread is the tab that shows", async () => {
+    seed({ state: "ready", seen: false });
+    await open({ defaultTab: "terminal" });
+    expect(calls("job_seen")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("tab", { name: "Thread" }));
+    expect(calls("job_seen")).toHaveLength(1);
   });
 
   it("sends with Enter, keeps Shift+Enter and keeps a refused text", async () => {
