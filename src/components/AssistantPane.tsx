@@ -2,7 +2,7 @@
  * The personal assistant panel (Project mode) — a collapsible island on the
  * right of the app, workspace-wide (it is not tied to the selected project).
  *
- * A strip with the house bot, then the job composer on top of the job list;
+ * A strip with the house bot and the way to the routines, then the job composer on top of the job list;
  * opening a job replaces the list by its thread. In Floor mode the assistant
  * is the front desk.
  */
@@ -17,6 +17,7 @@ import { CloseIcon } from "./icons";
 import { JobComposer } from "./jobs/JobComposer";
 import { JobList } from "./jobs/JobList";
 import { JobThread, type JobTab } from "./jobs/JobThread";
+import { RoutinesButton } from "./routines/RoutinesButton";
 import styles from "./AssistantPane.module.css";
 
 export function AssistantPane() {
@@ -36,6 +37,13 @@ export function AssistantPane() {
     setOpenId(id);
     setOpenTab(tab);
   }
+
+  const wanted = useJobStore((s) => s.wanted);
+  useEffect(() => {
+    if (wanted === null) return;
+    useJobStore.setState({ wanted: null });
+    open(wanted);
+  }, [wanted]);
 
   useLayoutEffect(() => {
     const list = listRef.current;
@@ -78,6 +86,7 @@ export function AssistantPane() {
             <span className={styles.title}>Assistant</span>
           </AssistantDesk>
         </div>
+        <RoutinesButton />
         <button
           type="button"
           className={styles.iconBtn}

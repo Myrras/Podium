@@ -51,6 +51,8 @@ interface JobStoreState {
   threads: Record<JobId, ThreadEntry[]>;
   /** Whether a whole list has come in yet, from a `load` or a snapshot. */
   loaded: boolean;
+  /** A job to open in the assistant panel, asked for from elsewhere. */
+  wanted: JobId | null;
   /** Load the list (on app start). */
   load: () => Promise<void>;
   /** Goes up with every `resync`; an open thread loads itself again then. */
@@ -180,6 +182,7 @@ export const useJobStore = create<JobStoreState>((set, get) => ({
   order: [],
   threads: {},
   loaded: false,
+  wanted: null,
 
   load: async () => {
     const gen = snapshotGen;

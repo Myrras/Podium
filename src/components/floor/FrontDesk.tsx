@@ -21,6 +21,7 @@ import { AssistantDesk, deskLine, useAssistantDesk } from "../AssistantDesk";
 import { PowerIcon } from "../icons";
 import { JobComposer } from "../jobs/JobComposer";
 import { JobQuestion, QuestionAnnouncer } from "../jobs/JobQuestion";
+import { RoutinesButton } from "../routines/RoutinesButton";
 import { Bot } from "./Bot";
 import { TrayButton } from "./FrontDeskTray";
 import { PaperFlight } from "./PaperFlight";
@@ -51,6 +52,7 @@ export function FrontDesk({ onOpenList }: { onOpenList?: () => void }) {
         <div ref={surfaceRef} className={styles.top} tabIndex={-1}>
           <div className={styles.botRow}>
             <AssistantDesk state={state} hideLine />
+            <RoutinesButton />
             <TrayButton />
           </div>
           <ul className={styles.queue} role="list" aria-label="Needs you">
@@ -149,7 +151,12 @@ export function JobBrief({
   const message = toSend(job) && unsent(job);
   const text = message ? `Waits to be sent: ${message.text}` : job.statusLine;
   const asker = askerOf(job);
-  const meta = [asker && `For ${asker}`, job.project?.name, job.agent?.name]
+  const meta = [
+    job.routine && `Routine ${job.routine.name}`,
+    asker && `For ${asker}`,
+    job.project?.name,
+    job.agent?.name,
+  ]
     .filter(Boolean)
     .join(" · ");
   return (
