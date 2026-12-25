@@ -539,6 +539,11 @@ that is running on an unfinished job. From anyone it waits once the user
 | finished | `Go on` / `Ignore` | the same agent, else the dispatcher | `done` |
 | agent not running, or changes allowed | `Go on` / `Ignore` | the agent gets it, and comes back for it | as it was |
 
+- **The rule**: what a colleague wrote is always in exactly one place: `held` with
+  the question about it open, `unheard`, with the agent, or refused by the user
+  (also by cancelling or answering it there). `jobs/colleague_messages.rs` checks
+  that after every step of random walks over what can happen to a job: add a new
+  way to change one there too.
 - The question quotes everything that is held, and says "… (more in the thread)"
   where it was cut. The thread leaves the quote out when the entry right above
   the question is exactly that text (`withoutQuote`). New text means a new question, so a click on the old one is

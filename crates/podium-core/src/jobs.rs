@@ -1127,6 +1127,8 @@ impl JobStore {
                 .map(|e| e.id)
                 .filter(|id| !job.dispatch.refused.contains(id))
                 .collect();
+            let DispatchNotes { held, unheard, .. } = &mut job.dispatch;
+            unheard.retain(|id| !held.contains(id));
             ask_about_held(job, about).map(Some)
         })
         .map(|_| ())
@@ -2490,6 +2492,9 @@ fn save(path: Option<&Path>, jobs: &[Job]) -> CoreResult<()> {
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
+
+#[cfg(test)]
+mod colleague_messages;
 
 #[cfg(test)]
 mod tests {
