@@ -6,7 +6,7 @@ Podium manages. It is rmcp streamable-HTTP nested in axum on `127.0.0.1:0`
 
 ## Tools
 
-35 tools on the agents' route, 11 on the lookup route (see [Routes](#routes)).
+37 tools on the agents' route, 13 on the lookup route (see [Routes](#routes)).
 
 ### Projects and processes
 
@@ -72,6 +72,17 @@ On the agents' route, the first three also on the lookup route; see
 user gets a desktop notification that it finished, as when an agent completes its
 to-do ([Notifications](assistant-rules-and-check.md#notifications)).
 
+### Routines
+
+| Tool | Meaning |
+| ---- | ------- |
+| `routine_options` | What a routine is, the places and the routines there are; with `place` its skills and servers, with `server` or `search` the names of tools. |
+| `routine_draft` | Proposes to make, change, remove or switch one. The user gets a card; the tool changes nothing. |
+
+Only for an agent on one of the user's own jobs, on either route
+(`Orchestrator::may_draft`): hidden from and refused to any other caller. See
+[Asking for one](routines.md#asking-for-one).
+
 An agent of an older Podium that calls a tool that is gone gets the ordinary
 "tool not found" error.
 
@@ -81,8 +92,8 @@ The same surface is served on two routes, with one bearer token.
 
 | Route | For | Behaviour |
 | ----- | --- | --------- |
-| `/mcp` | spawned agents and, through the stdio bridge, external apps | 35 tools. The job tools are left out for a caller without a key of its own, and `job_list` and `job_handover` for an agent on a job without a project, or on a colleague's once the user allowed changes. Until then an agent on a [colleague's job](jobs.md#who-asks) has only the three job tools, on whatever route. |
-| `/mcp-lookup` (`mcp::LOOKUP_PATH`) | a *lookup* [helper](helpers.md) | 11 tools. It lists and runs only `subagent::unprompted_podium_tools()`: the 8 read-only tools and the three job tools (`PodiumTools::list_tools`, `refuse`). |
+| `/mcp` | spawned agents and, through the stdio bridge, external apps | 37 tools. The job tools are left out for a caller without a key of its own, and `job_list` and `job_handover` for an agent on a job without a project, or on a colleague's once the user allowed changes. Until then an agent on a [colleague's job](jobs.md#who-asks) has only the three job tools, on whatever route. The two routine tools are only for an agent on one of the user's own jobs. |
+| `/mcp-lookup` (`mcp::LOOKUP_PATH`) | a *lookup* or *routine* [helper](helpers.md) | 13 tools. It lists and runs only `subagent::unprompted_podium_tools()`: the 8 read-only tools, the three job tools and the two routine tools (`PodiumTools::list_tools`, `refuse`). |
 
 Beside them is `/mcp-gate` (`gate.rs`), which has no tools of Podium's and does
 not take the bearer token: only the sessions that write to a colleague and check

@@ -18,7 +18,7 @@ podium/
 │  ├─ config.rs                # podium.yml serde types (deny_unknown_fields)
 │  ├─ process/                 # ProcessKind/Status/Spec, pty.rs (engine), scrollback.rs, supervisor.rs
 │  ├─ agent/                   # AgentAdapter trait + claude.rs (ClaudeCodeAdapter) + auggie.rs (AuggieAdapter), McpConnectInfo, settings.rs (agents.json), session_memory.rs, cleanup.rs (exited-agent sweep), folder_trust.rs (pre-accepted trust for the assistant workspace)
-│  ├─ mcp/                     # built-in MCP server (mod.rs) + the 35 tools (tools.rs, and job_tools.rs for the job ones) + stdio bridge (bridge.rs) + CLI subcommands (cli.rs)
+│  ├─ mcp/                     # built-in MCP server (mod.rs) + the 37 tools (tools.rs, job_tools.rs for the job ones, routine_tools.rs for the routine ones) + stdio bridge (bridge.rs) + CLI subcommands (cli.rs)
 │  ├─ assistant.rs             # the assistant's settings (AssistantSettings), its events and the prompt of the routine check
 │  ├─ subagent.rs              # helpers, the agents of jobs without a project: kinds, phases, cap + queue (SubagentBook), launch restrictions
 │  ├─ jobs.rs                  # jobs: every request with its thread (Job + persistent JobStore)

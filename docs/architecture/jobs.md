@@ -43,7 +43,8 @@ in `src/ipc/jobs.ts`.
 - `attachments`: file names. The files themselves go to the dispatcher once.
 - `linked`: the jobs whose agents work in the same files ([Overlap](#overlap)).
 - `askerId`: the colleague's id where they asked.
-- `thread`: entries `{ id, at, from, text, picked?, quotes? }`, `from` one of `you`,
+- `routineDraft`: what its agent [proposes](routines.md#asking-for-one).
+- `thread`: entries `{ id, at, from, text, picked?, quotes?, routine? }`, `from` one of `you`,
   `agent`, `dispatcher`, `colleague`, `podium`. `picked`: the user clicked this
   answer, so the words are not their own and offer no
   [rule](assistant-rules-and-check.md#rules).
@@ -78,7 +79,7 @@ staying in the same state, except `starting`. `ready` and `done` can go to
 `needsYou` and `ready` because an agent may carry on after its result, for
 example when the user types in its terminal. It keeps three rules:
 
-- a question for the user is open only in `needsYou`. Any other state drops it,
+- a question for the user, or a proposed routine, is open only in `needsYou`. Any other state drops it,
   so a message (`job_send`) also takes the place of an answer. A question for a
   colleague leaves the job `working` and stays open.
 - what a question of Podium's own was about (`asked`) goes with that question, so
@@ -351,7 +352,8 @@ tries, killed at shutdown, at most 3 at a time. It gets the thread without what 
 [rules](assistant-rules-and-check.md#rules) that count everywhere as
 numbered lines, all as JSON data. `parse` takes only projects and line numbers
 that were offered; an answer that makes no sense is `unsure`. `live_routing` tries
-the prompt on the real model (ignored by default).
+the prompt on the real model (ignored by default). `kind` `routine` goes to
+[a helper of its own](routines.md#asking-for-one).
 
 **Rules.** The router picks the rules that apply to the job (`rules`). An agent
 gets those of its project first, then the picked ones, as they are when it starts:
@@ -898,3 +900,7 @@ servers with 85 tools.
   is known from the inventory, and without it nothing is said to only read.
 - `RoutineSummary` shows a whole routine as plain text, to read before saying yes
   to it.
+- **A proposal** is decided in the thread only (`RoutineDraftCard`). A job card, a
+  bubble and the front desk say what it is about and lead there. `asksYou`
+  (`src/lib/jobs.ts`) counts it as a question. "Change first" opens the form on
+  it (`at: { job }`); its button accepts the draft with those fields.

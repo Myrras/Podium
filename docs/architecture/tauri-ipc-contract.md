@@ -183,7 +183,9 @@ See [Jobs](jobs.md).
 | `job_seen`              | `{ id }` (`ready` becomes `done`)           | –                 |
 | `job_reopen`            | `{ id }` (only `ready` or `done`)           | –                 |
 
-`JobSummary.routine` is `{ id, name }` on a run of a routine.
+`JobSummary.routine` is `{ id, name }` on a run of a routine; on a `ThreadEntry`
+it is the routine that a line of Podium's is about. `JobSummary.routineDraft` is
+what the agent proposes (below); the job is `needsYou` while it is there.
 
 ## Routines
 
@@ -196,6 +198,13 @@ See [Routines](routines.md).
 | `routine_remove`        | `{ id }` (a run that goes on finishes)      | –                 |
 | `routine_run`           | `{ id }` (also one that is off; refused while a run goes on or waits for the user) | `JobId` |
 | `routine_inventory`     | `{ place, fresh }` (an open project or the office) | `Inventory` |
+| `routine_draft_accept`  | `{ jobId, draftId, fields? }` (refused unless that is the job's open draft, or when the routine changed since; `fields` when the user changed them first) | `Routine`, or `null` once removed |
+| `routine_draft_dismiss` | `{ jobId, draftId }` (closes the job)       | –                 |
+
+`RoutineDraft` is `{ id, action: create|change|remove|on|off, routine?: { id,
+name }, fields?, before?, tools?: InventoryTool[], why? }`: `fields` for `create`
+and `change`, `routine` and `before` for all but `create`, `tools` the marks of
+its MCP tools as the place had them (not for `remove` and `off`).
 
 ## Window
 
