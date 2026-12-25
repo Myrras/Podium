@@ -758,11 +758,7 @@ impl Orchestrator {
         })?;
         std::fs::create_dir_all(&dir)?;
         let path = dir.join(name);
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        std::io::Write::write_all(&mut options.open(&path)?, bytes)?;
+        crate::agent::write_private(&path, bytes)?;
         Ok(path.to_string_lossy().into_owned())
     }
 

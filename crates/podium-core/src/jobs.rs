@@ -626,10 +626,8 @@ impl JobStore {
     /// that cannot be read is moved to `jobs.json.bad`; if that fails too, the
     /// store stays in memory so the file survives. `false` for such a file.
     pub fn set_path(&self, path: PathBuf) -> bool {
-        // An earlier version wrote it for everyone to read.
-        #[cfg(unix)]
-        let _ =
-            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600));
+        crate::agent::make_private(&path);
+        crate::agent::make_private(&path.with_extension("json.bad"));
         let loaded = load(&path);
         let readable = loaded.is_ok();
         let (path, jobs) = match loaded {
@@ -2461,18 +2459,23 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("jobs.json");
-        let mode = || std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        let bad = dir.path().join("jobs.json.bad");
+        let mode = |of| std::fs::metadata(of).unwrap().permissions().mode() & 0o777;
         // From an earlier version, and one left by a write that was cut off.
-        for (name, text) in [("jobs.json", "[]"), ("jobs.json.tmp", "[")] {
+        for (name, text) in [
+            ("jobs.json", "[]"),
+            ("jobs.json.tmp", "["),
+            ("jobs.json.bad", "["),
+        ] {
             let path = dir.path().join(name);
             std::fs::write(&path, text).unwrap();
             std::fs::set_permissions(&path, PermissionsExt::from_mode(0o644)).unwrap();
         }
         let store = store();
         store.set_path(file.clone());
-        assert_eq!(mode(), 0o600);
+        assert_eq!((mode(&file), mode(&bad)), (0o600, 0o600));
         create(&store, "Fix the login redirect");
-        assert_eq!(mode(), 0o600);
+        assert_eq!(mode(&file), 0o600);
         assert_eq!(load(&file).unwrap().len(), 1);
     }
 

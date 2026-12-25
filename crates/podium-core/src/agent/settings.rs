@@ -199,10 +199,8 @@ impl AgentSettingsStore {
     /// that something was [lost](Self::lost). `false` when the file could not
     /// be read: it is kept as `.bad`.
     pub fn set_path(&self, path: PathBuf) -> bool {
-        // An earlier version wrote it for everyone to read.
-        #[cfg(unix)]
-        let _ =
-            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600));
+        crate::agent::make_private(&path);
+        crate::agent::make_private(&path.with_extension("json.bad"));
         let loaded = load(&path);
         let readable = loaded.is_ok();
         let (path, mut settings) = match loaded {
@@ -806,15 +804,18 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("agents.json");
-        let mode = || std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
-        std::fs::write(&file, "{}").unwrap();
-        std::fs::set_permissions(&file, PermissionsExt::from_mode(0o644)).unwrap();
+        let bad = dir.path().join("agents.json.bad");
+        let mode = |of| std::fs::metadata(of).unwrap().permissions().mode() & 0o777;
+        for path in [&file, &bad] {
+            std::fs::write(path, "{}").unwrap();
+            std::fs::set_permissions(path, PermissionsExt::from_mode(0o644)).unwrap();
+        }
         let store = AgentSettingsStore::new();
         assert!(store.set_path(file.clone()));
-        assert_eq!(mode(), 0o600);
+        assert_eq!((mode(&file), mode(&bad)), (0o600, 0o600));
         std::fs::remove_file(&file).unwrap();
         store.set_assistant_enabled(false).unwrap();
-        assert_eq!(mode(), 0o600);
+        assert_eq!(mode(&file), 0o600);
     }
 
     #[test]

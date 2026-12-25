@@ -1130,9 +1130,12 @@ fn write_identity_rules(
 
 /// Write `contents` to `path` with owner-only permissions (0600), also when
 /// the file is already there with others — used for every file that carries the
-/// MCP bearer token, and for the jobs.
+/// MCP bearer token, and for what the user and colleagues wrote.
 #[cfg(unix)]
-pub(crate) fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
+pub(crate) fn write_private(
+    path: &Path,
+    contents: &(impl AsRef<[u8]> + ?Sized),
+) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
@@ -1143,12 +1146,22 @@ pub(crate) fn write_private(path: &Path, contents: &str) -> std::io::Result<()> 
         .mode(0o600)
         .open(path)?;
     file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    file.write_all(contents.as_bytes())
+    file.write_all(contents.as_ref())
 }
 
 #[cfg(not(unix))]
-pub(crate) fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
+pub(crate) fn write_private(
+    path: &Path,
+    contents: &(impl AsRef<[u8]> + ?Sized),
+) -> std::io::Result<()> {
     std::fs::write(path, contents)
+}
+
+/// Make a file that is there already owner-only: an earlier version wrote it
+/// for everyone to read.
+pub(crate) fn make_private(_path: &Path) {
+    #[cfg(unix)]
+    let _ = std::fs::set_permissions(_path, std::os::unix::fs::PermissionsExt::from_mode(0o600));
 }
 
 /// Write one MCP client config for `endpoint`. `caller_key`, when given,

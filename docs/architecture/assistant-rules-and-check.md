@@ -53,7 +53,8 @@ line: a list marker is left off, everything else is literal, and the headings
 and less indented lines above it go in front ("Work › Deploys: …"). A heading
 with nothing under it is a rule itself. If the file cannot be read it is tried
 again at the next start, and Settings says so. A `rules.json` that cannot be
-read is moved to `rules.json.bad` and nothing is converted again.
+read is moved to `rules.json.bad` and nothing is converted again. All three
+files are for the user only (0600), like `jobs.json`.
 
 ## Notifications
 

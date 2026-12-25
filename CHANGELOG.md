@@ -42,7 +42,7 @@ when it merges.
 - Agents on jobs always leave merges, tags and releases to you.
 - An agent asks before it pushes or opens a PR/MR, unless your own Claude Code rules allow it.
 - Turning the assistant off no longer stops agents that are at work.
-- When Podium cannot read its settings file, it keeps it as `agents.json.bad`, tells you, and leaves the assistant off unless it can still see that it was on. Settings are saved for you only.
+- When Podium cannot read its settings file, it keeps it as `agents.json.bad`, tells you, and leaves the assistant off unless it can still see that it was on. Your settings, rules and jobs are saved for you only.
 
 ### Fixed
 
