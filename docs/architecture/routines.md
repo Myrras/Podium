@@ -123,8 +123,12 @@ turn is never taken twice, also when Podium stops halfway.
    `deniedServers` and `deniedProjectServers`. A chosen tool or its server that is
    not there, a CLI that is too old, a closed project or one that Claude Code does
    [not trust](routines-inventory.md#what-the-user-agreed-to) skips the run, before any model is asked.
-3. **The last one out of the way.** One that failed is closed and its agent
-   stopped, else its `Try again` would start it beside the new one.
+3. **The last one out of the way** (`clear_old_runs`). The agent of a run that is
+   over is stopped: with a result it can still be at work on the same things. Its
+   job and session stay, so writing there brings it back with the same tools. When
+   the user wrote there, or typed in its terminal after the result, it is theirs
+   and the turn is skipped. One that failed is closed as well, else its `Try
+   again` would start it beside the new one.
 4. **The job.** `make_run` looks at the routine once more: changed since, it starts
    over; switched off or removed, there is no run. `job_create_with_tools` is the
    only way to start.
@@ -170,7 +174,10 @@ runs.
 Known limits:
 
 - A set time at which a server or the project was away is skipped, not tried again.
-- The user can write on an old finished run, which then works beside a new one.
+- The user can write on an old finished run while a new one goes on: then the two
+  work beside each other.
+- With `shell` a run can leave a process that detached itself, which nothing
+  stops.
 - An agent with `shell` can change `routines.json` on disk, as it can anything.
 
 ## The grant

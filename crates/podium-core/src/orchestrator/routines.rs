@@ -422,7 +422,7 @@ impl Orchestrator {
                     continue;
                 };
                 let (now, why) = outcome(job, notes);
-                // Closed since, without a result: see `clear_failed_runs`.
+                // Closed since, without a result: see `clear_old_runs`.
                 let closed = job.state == JobState::Done;
                 if (now, &why) == (run.outcome, &run.why)
                     || (run.outcome == RoutineOutcome::Failed && closed)
@@ -544,7 +544,7 @@ impl Orchestrator {
                 return Err(refused(why));
             }
             let ready = match self.prepare_run(&fields).await {
-                Ok(grant) => self.clear_failed_runs(id).await.map(|()| grant),
+                Ok(grant) => self.clear_old_runs(id).await.map(|()| grant),
                 Err(why) => Err(why),
             };
             let grant = match ready {
@@ -615,31 +615,45 @@ impl Orchestrator {
         Ok(Some(job.id))
     }
 
-    /// Close the runs that ended without a result, whose agent may still be
-    /// there and whose button would start it again beside the new one.
-    async fn clear_failed_runs(&self, id: RoutineId) -> Result<(), String> {
+    /// Stop the agents of the runs that are over: one can still be at work, on
+    /// the same things as the new one. A run with a result keeps its job, and
+    /// what the user writes there brings its agent back. One without is closed,
+    /// or its button would do that beside the new one.
+    async fn clear_old_runs(&self, id: RoutineId) -> Result<(), String> {
         const STAYS: &str = "The last run could not be stopped.";
-        let failed = |job: &JobSummary, notes: &DispatchNotes| {
-            job.routine.as_ref().is_some_and(|r| r.id == id)
-                && outcome(job, notes).0 == RoutineOutcome::Failed
+        const TYPED: &str = "You are at work in the terminal of the last run.";
+        // Its outcome when it is over, and its agent when that is there.
+        let over = |job: &JobSummary, notes: &DispatchNotes| {
+            let its = job.routine.as_ref().is_some_and(|r| r.id == id);
+            let outcome = outcome(job, notes).0;
+            let agent = job.agent.as_ref().and_then(|agent| agent.process_id);
+            let agent = agent.filter(|p| self.process_info(*p).is_some());
+            (its && !outcome.goes_on()).then_some((outcome, agent))
         };
-        for (JobSummary { id: job, .. }, _) in self.jobs.runs() {
-            // Held to the end: nothing brings its agent back from here on. Asked
-            // again before the end: the user may have had it go on just now.
-            let still = || {
-                let job = self.jobs.get(job).ok()?;
-                failed(&job.summary, &job.dispatch).then_some(job.summary)
-            };
-            if still().is_none() {
+        for (summary, notes) in self.jobs.runs() {
+            if matches!(
+                over(&summary, &notes),
+                None | Some((RoutineOutcome::Done, None))
+            ) {
                 continue;
             }
+            let job = summary.id;
+            // Held to the end: nothing brings its agent back from here on. Asked
+            // again before the end: the user may have had it go on just now.
             let _reviving = self.reviving(job).await;
-            let agent = still().and_then(|job| job.agent?.process_id);
-            if let Some(process) = agent.filter(|p| self.process_info(*p).is_some()) {
+            let still = || {
+                let job = self.jobs.get(job).ok()?;
+                over(&job.summary, &job.dispatch)
+            };
+            if let Some((outcome, Some(process))) = still() {
+                if outcome == RoutineOutcome::Done && self.typed_since_result(job, process) {
+                    return Err(TYPED.to_string());
+                }
+                self.follow_session(process).await;
                 let stopped = self.retire(process).await;
                 stopped.map_err(|_| STAYS.to_string())?;
             }
-            if still().is_some() {
+            if matches!(still(), Some((RoutineOutcome::Failed, _))) {
                 let why = "The next run of this routine took over.";
                 let closed = self.jobs.close(job, why, |_| {});
                 closed.map_err(|_| STAYS.to_string())?;
@@ -649,6 +663,16 @@ impl Orchestrator {
             Some(why) => Err(why.to_string()),
             None => Ok(()),
         }
+    }
+
+    /// Whether the user went on in the terminal of a finished run: its job does
+    /// not show that.
+    fn typed_since_result(&self, id: JobId, process: ProcessId) -> bool {
+        let thread = self.jobs.get(id).map(|job| job.thread).unwrap_or_default();
+        let result = thread.iter().rfind(|entry| entry.from == ThreadFrom::Agent);
+        let since = result.and_then(|result| (Utc::now() - result.at).to_std().ok());
+        let typed = self.last_user_input(process).map(|at| at.elapsed());
+        typed.is_some_and(|typed| since.is_some_and(|since| typed < since))
     }
 
     /// The tools for a run of a routine with these `fields`, held against what

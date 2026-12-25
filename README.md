@@ -449,7 +449,8 @@ office), a model, a schedule or only by hand, and exactly the tools you give it.
   start. A run that finds nothing leaves the job list and stays in the routine's
   history as *Found nothing*; one you wrote on, or that asked you something,
   stays. One run at a time: while one is going or waits for you, the next is
-  skipped. What was missed while your computer slept or Podium was closed is one
+  skipped. The agent of a finished run stops when the next one starts; write in
+  its thread and it goes on. What was missed while your computer slept or Podium was closed is one
   run, on a day and in the hours of the schedule. A run is also skipped, with the
   reason, when its project is not open or a chosen server is down (because its
   app is closed, say).

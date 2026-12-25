@@ -1218,6 +1218,48 @@ async fn the_agents_of_finished_runs_do_not_pile_up() {
     rig.stop().await;
 }
 
+/// It can still be at work after its result.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_run_does_not_start_beside_the_agent_of_a_finished_one() {
+    let rig = Rig::new().await;
+    let id = rig.put(rig.fields("Shop"));
+    let first = rig.orch.routine_run(id).await.unwrap();
+    let old = rig.agent(first, None).await;
+    rig.done(old, "One question.").await;
+    assert!(rig.runs(old));
+    let second = rig.orch.routine_run(id).await.unwrap();
+    assert!(rig.orch.process_info(old).is_none());
+    // What it found waits for the user all the same.
+    assert_eq!(rig.job(first).unwrap().state, JobState::Ready);
+    let process = rig.agent(second, None).await;
+    rig.done(process, "Another one.").await;
+
+    // What the user writes there brings it back, held to the same tools.
+    rig.orch.job_send(first, "Which one?").await.unwrap();
+    let back = rig.agent(first, Some(old)).await;
+    let settings = |process| -> Value {
+        serde_json::from_str(after(&rig.argv(process), "--settings")).unwrap()
+    };
+    assert!(rig.argv(back).contains(&"--resume".to_string()));
+    let (now, new) = (settings(back), settings(process));
+    assert_eq!(now["permissions"]["allow"], new["permissions"]["allow"]);
+    // And that is work the next run waits for.
+    let refused = rig.orch.routine_run(id).await.unwrap_err().to_string();
+    assert!(refused.contains("still going"), "{refused}");
+    assert!(rig.runs(back));
+    rig.done(back, "That one.").await;
+
+    // So is what they type in its terminal, which its job does not show.
+    rig.orch.write_stdin(back, b"and now?\r").await.unwrap();
+    let refused = rig.orch.routine_run(id).await.unwrap_err().to_string();
+    assert!(
+        refused.contains("in the terminal of the last run"),
+        "{refused}"
+    );
+    assert!(rig.runs(back));
+    rig.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_that_cannot_be_read_is_kept_and_runs_nothing() {
     let mut rig = Rig::new().await;
