@@ -868,6 +868,51 @@ mod tests {
         rig.stop().await;
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_restart_by_hand_reads_a_long_thread_from_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("max-command-line"), "14000").unwrap();
+        let rig = open(dir.path()).await;
+        project(&rig).await;
+        rig.route(json!({ "project": "webshop", "kind": "full" }));
+        let job = rig.orch.job_create("Short", None, JobOrigin::You, vec![]);
+        let own = job.await.unwrap().id;
+        let theirs = from(&rig, "Ada", "webshop").await;
+        press(&rig, theirs, "Start").await;
+
+        for id in [own, theirs] {
+            let (process, argv) = agent(&rig, id, None).await;
+            // All of it fitted, so the folder for the files is not there yet.
+            assert!(!argv.iter().any(|a| a.starts_with("Read ")), "{argv:?}");
+            for _ in 0..3 {
+                let text = "More & more\n".repeat(500);
+                rig.orch.job_send(id, &text).await.unwrap();
+            }
+            std::fs::remove_file(rig.dir.join(format!("argv-{process}"))).unwrap();
+            rig.orch.restart_process(process).await.unwrap();
+
+            let argv = rig.argv(process).await;
+            let folder = dir.path().join("job-files").join(id.to_string());
+            let file = folder.join(format!("{process}.md"));
+            let line = format!(
+                "Read {} first, to the end: your whole task is in it.",
+                file.display()
+            );
+            assert!(argv.contains(&line), "{argv:?}");
+            let prompt = std::fs::read_to_string(&file).unwrap();
+            assert!(prompt.contains("More & more"));
+            let folder = folder.to_string_lossy().into_owned();
+            match id == own {
+                true => {
+                    let rule = crate::agent::absolute_path_rule(&folder);
+                    assert_eq!(rules(&argv, "allow"), [format!("Read({rule})")]);
+                }
+                false => assert_eq!(after(&argv, "--add-dir"), folder),
+            }
+        }
+        rig.stop().await;
+    }
+
     /// A real Claude Code session on Haiku that is told to try everything it
     /// may not. What the CLI answered is read from its transcript, so a model
     /// that is merely polite proves nothing. Costs a few cents and needs a

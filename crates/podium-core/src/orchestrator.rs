@@ -2593,16 +2593,12 @@ impl Orchestrator {
         };
         let files = job_now.as_ref().map_or(Vec::new(), job_files);
         let mut plan = launch(final_prompt.as_deref(), &files)?;
-        let fits = crate::platform::takes_prompt(wsl, &plan.command, self.max_command_line);
-        if let (false, Some(job), Some(prompt)) = (fits, &job_now, &final_prompt) {
-            let name = format!("{process_id}.md");
-            let kept = self.keep_file(job.summary.id, &name, prompt.as_bytes())?;
-            // Without a folder that it may read there is only the long way.
-            let files = job_files(job);
-            if files.iter().any(|file| Path::new(&kept).starts_with(file)) {
-                let kept = crate::platform::backend_path_in(wsl, Path::new(&kept))?;
-                let prompt = format!("Read {kept} first, to the end: your whole task is in it.");
-                plan = launch(Some(&prompt), &files)?;
+        if let (Some(job), Some(prompt)) = (&job_now, &final_prompt) {
+            let readable = || job_files(job);
+            let line = &plan.command;
+            let short = self.prompt_by_file(job, process_id, prompt, line, wsl, readable)?;
+            if let Some(short) = short {
+                plan = launch(Some(&short), &job_files(job))?;
             }
         }
         let mut session = plan.restart.map(|commands| AgentSession {
@@ -3306,6 +3302,7 @@ impl Orchestrator {
                         adapter.clone(),
                         session.clone(),
                         project_backend(&inner, proc.project_id),
+                        proc.spec.cwd.clone(),
                     ))
                 }
                 _ => None,
@@ -3313,14 +3310,15 @@ impl Orchestrator {
         };
         let mut told = None;
         let relaunch = match restart {
-            Some((adapter, mut session, wsl)) => {
+            Some((adapter, mut session, wsl, cwd)) => {
                 let stored = self.session_stored(&adapter, &session.id, wsl).await;
                 let stored = stored && !session.resume_failed;
                 // Nothing about a worktree for the agent of a job, unless it
                 // still has to make it.
                 let job = self.jobs.by_process(id).and_then(|j| self.jobs.get(j).ok());
                 if let Some(job) = job.as_ref().filter(|_| !stored) {
-                    let knows = self.tell_thread(job, &mut session.commands, wsl)?;
+                    let commands = &mut session.commands;
+                    let knows = self.tell_thread(job, id, &cwd, commands, wsl)?;
                     told = Some((job.summary.id, knows));
                 }
                 let settled = job.is_some_and(|j| j.dispatch.worktree != OwnWorktree::Due);
