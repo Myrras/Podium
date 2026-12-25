@@ -89,6 +89,59 @@ pub(crate) fn answer(
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
 }
 
+/// The answers to its calls in one event of the session's `stream-json`.
+pub(crate) fn results(event: &Value) -> impl Iterator<Item = &Value> {
+    let blocks = event["message"]["content"].as_array();
+    let blocks = blocks.filter(|_| event["type"] == "user");
+    let blocks = blocks.into_iter().flatten();
+    blocks.filter(|block| block["type"] == "tool_result")
+}
+
+/// How the tool of another server answered a call.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Answer {
+    /// What it said.
+    Yes(String),
+    /// Its error: of the call, or at the top of the answer. Deeper down the
+    /// words of a message can look like one.
+    No(String),
+    /// Neither.
+    Doubt,
+}
+
+pub(crate) fn answered(result: &Value) -> Answer {
+    let said = match &result["content"] {
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        content => content.as_str().unwrap_or_default().to_string(),
+    };
+    let answer = serde_json::from_str::<Value>(&said).unwrap_or_default();
+    let error = &answer["error"];
+    if !matches!(error, Value::Null | Value::Bool(false)) {
+        return Answer::No(error.to_string());
+    }
+    // Without an answer to read it in, the whole text is the error.
+    if result["is_error"] == true || answer["ok"] == false {
+        return Answer::No(said);
+    }
+    // Deeper down, or in words: not a no, and not a yes either. A quote inside
+    // a text is escaped here.
+    let doubt = match answer.is_object() {
+        true => answer["ok"] != true && answer.to_string().contains("\"ok\":false"),
+        false => {
+            let words = said.trim().to_lowercase();
+            words.is_empty() || words.starts_with("error") || words.starts_with("fail")
+        }
+    };
+    match doubt {
+        true => Answer::Doubt,
+        false => Answer::Yes(said),
+    }
+}
+
 /// Words that say a tool reads.
 const READS: [&str; 8] = [
     "search", "read", "list", "get", "find", "fetch", "view", "lookup",

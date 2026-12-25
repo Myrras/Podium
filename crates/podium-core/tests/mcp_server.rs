@@ -1461,8 +1461,8 @@ async fn respawn_agent_hands_the_to_do_and_the_answer_to_a_fresh_session() {
     let spawned = tools
         .respawn_agent(Parameters(RespawnAgentParams {
             process_id: stuck.to_string(),
-            answer: "Use the release branch, not main.".to_string(),
-            task: None,
+            answer: "Use the release branch, not main. See @/answer.".to_string(),
+            task: Some("See @/task".to_string()),
         }))
         .await
         .expect("respawn over MCP");
@@ -1490,6 +1490,30 @@ async fn respawn_agent_hands_the_to_do_and_the_answer_to_a_fresh_session() {
         command.contains("wire up auth"),
         "the inherited to-do is missing from the prompt: {command}"
     );
+    // Of an agent's words, none puts a file in the prompt by itself.
+    assert_eq!(command.matches("See @\u{200b}/").count(), 2, "{command}");
+    let spawned = tools
+        .spawn_agent(Parameters(SpawnAgentParams {
+            project_id: project_id.to_string(),
+            prompt: Some("See @/prompt".to_string()),
+            name: None,
+            adapter_id: Some("echo".to_string()),
+            todo_id: None,
+            todo_ids: None,
+            scratchpad_id: None,
+            scratchpad_ids: None,
+            worktree: None,
+            worktree_name: None,
+            args: None,
+        }))
+        .await
+        .expect("spawn over MCP");
+    let info: serde_json::Value =
+        serde_json::from_str(&first_text(&spawned)).expect("process json");
+    let sibling = info["id"].as_str().expect("id").parse();
+    let command = orch.process_info(sibling.expect("process id"));
+    let command = command.expect("process").command;
+    assert!(command.contains("See @\u{200b}/prompt"), "{command}");
 
     // The to-do changed hands, so the sidebar shows the live session owning it.
     let owner = orch

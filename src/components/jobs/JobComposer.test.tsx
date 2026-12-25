@@ -77,4 +77,44 @@ describe("JobComposer", () => {
     });
     expect(screen.queryByText("note.txt")).not.toBeInTheDocument();
   });
+
+  it("names every file past the fifth, also of two drops at once", async () => {
+    render(<JobComposer />);
+    const texts = (...names: string[]) =>
+      names.map((name) => new File(["x"], name, { type: "text/plain" }));
+    const unreadable = texts("gone.txt")[0];
+    unreadable.text = () => Promise.reject(new Error("gone"));
+    fireEvent.drop(line(), {
+      dataTransfer: {
+        files: [unreadable, ...texts("1.txt", "2.txt", "3.txt", "4.txt")],
+      },
+    });
+    await screen.findByText("4.txt");
+    fireEvent.drop(line(), {
+      dataTransfer: { files: texts("a.txt", "b.txt", "c.txt") },
+    });
+    fireEvent.paste(line(), {
+      clipboardData: { files: texts("d.txt", "e.txt") },
+    });
+    const toasts = () =>
+      useToastStore
+        .getState()
+        .toasts.map((t) => t.detail)
+        .join();
+    await waitFor(() =>
+      expect(useToastStore.getState().toasts).toHaveLength(3),
+    );
+    expect(toasts()).toContain("gone.txt");
+    const shown = screen
+      .getAllByRole("button", { name: /^Remove/ })
+      .map((b) => b.getAttribute("aria-label")!.slice("Remove ".length));
+    expect(shown).toHaveLength(5);
+    for (const name of ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"])
+      expect(toasts().includes(name)).toBe(!shown.includes(name));
+
+    // Room again.
+    await userEvent.click(screen.getByRole("button", { name: "Remove 1.txt" }));
+    fireEvent.paste(line(), { clipboardData: { files: texts("f.txt") } });
+    await screen.findByText("f.txt");
+  });
 });

@@ -378,7 +378,7 @@ in `JobWatchConfig`.
 | `answers` | which question a late answer belongs to, for the wording |
 | `owes` | whether the agent still has to finish with a result or a question, and whether it was told so |
 | `go_on` | it was cut off in its work |
-| `stopped` | the user stopped it, took it off the list or typed `/exit`, at work or with a question open (`JobStore::user_stopped`, only from `user_stop_process`, `user_remove_process` and the watch). A stop of Podium's own (after a result, a restart, allowing changes, tidying up, closing a project, quitting) or of another agent does not count |
+| `stopped` | the user stopped it, took it off the list or typed `/exit`, at work or with a question open (`JobStore::user_stopped`, only from `user_stop_process`, `user_remove_process` and the watch). A stop of Podium's own (after a result, a restart, allowing changes, tidying up, closing a project, quitting) or of another agent does not count. It ends when the user has the agent go on: they write or answer in the thread (not `Ignore`), reopen the job, or press Resume or Restart themselves (`user_start_process`, `user_restart_process`). A start by Podium or by an agent over MCP does not end it |
 | `asked` | what a question of Podium's own was about. `Resume`, `Prompt` and `Silent` are the ones here; the button of a `Resume` is for Podium and never reaches the agent |
 
 **Bringing it back** (`resume_job_agent`, also behind `job_send` and
@@ -416,14 +416,16 @@ job has nothing unheard: its agent comes back and waits.
 | it waits in its terminal | a question with `terminal: true` and no options. It goes by itself with the prompt, leaves nothing in the thread, never replaces an open question, and is not asked about the agent the user looks at |
 | idle for 20 s, still owing a result | one message to finish with `job_done` or `job_ask`; after another 20 s the terminal question "The agent stopped without a result." Once per message. Not after the user started a turn in the terminal, and not while a helper or shell of it runs |
 | exit nobody asked for, at work | resumed once ("Restarted after a crash") and told to go on; a second one within 10 minutes asks `Try again` |
-| stopped on request, or `/exit` | the status line "The agent is stopped. Write something to go on." |
+| stopped on request, or `/exit` | the status line "The agent is stopped. Write something to go on.", and nothing is owed any more |
+| it runs while the job says that | whoever started it: that line goes and it owes a result again (`runs_again`). Not on a `ready` or `done` job, which never says so |
 | `done` for 10 minutes and idle that long | its process goes, the session stays with the job. Not with a draft or message waiting, or on screen. An office agent already ends with its result |
 
 A prompt is read as in [Delivery](#delivery): what Claude Code reports, else what
 the UI or the output shows.
 
 **After a restart of Podium** a remembered agent is linked to its job by
-`sessionId`. At work less than 12 hours ago: told to go on. Longer ago, or with
+`sessionId`. One that was stopped only stands there again: the line goes, but it
+owes nothing, since nobody asked it to go on. At work less than 12 hours ago: told to go on. Longer ago, or with
 "remember sessions" off: a question with `Go on`. A question that was open stays,
 and the agent of a `done` job stays away.
 
@@ -496,7 +498,8 @@ format or another thread id from the model does not bring it back.
 trusted or it is a follow-up of the asker, whom the user let in, for an agent
 that is running on an unfinished job. From anyone it waits once the user
 [allowed changes](#who-asks), and when it would bring back an agent that the user
-stopped at work or with a question open:
+stopped at work or with a question open (until they have it go on, see `stopped`
+under [Lifecycle](#lifecycle)):
 
 | Job | Question | Yes | No |
 | --- | -------- | --- | -- |
@@ -526,7 +529,10 @@ nothing goes out by itself on a job that has one. The user is told once
 it was.
 
 **Answered by the user.** A message that no longer waits closes its job as
-`done` with "You answered this yourself.", if no agent is on it. Not when the
+`done` with "You answered this yourself.", if no agent is on it. That takes
+proof: what a tool answered in this check has the id of the job's last message,
+and that answer or its call names the conversation (`Waiting::saw`). So the model
+had it in front of it and still did not list it. Not when the
 check failed or was partial (an entry was malformed, or it held 30 messages),
 when what was listed then is not listed now, or when the message is near the end
 of the 2 day window. If a later check does find it again, the job reopens; if the
@@ -544,7 +550,11 @@ colleague:
   and in Settings (`trust::name_key`). Not a look-alike in another alphabet.
 - Claude Code puts the file of an `@path` in the prompt by itself, without a
   tool or a permission. `defuse` puts U+200B after every `@` that does not follow
-  a letter, digit or `_`. The router's message has `\u0040` for every `@`, also in
+  a letter, digit or `_`. **In a prompt only what the user typed goes without it**,
+  on their own jobs too: `worded` does it for every message that is not theirs,
+  `ThreadEntry::in_prompt` for a thread (also for the words of a button), and the
+  rules, a to-do's or scratchpad's text and what an agent gives `spawn_agent` or
+  `respawn_agent` get it as well. The paths of attached files stay exact. The router's message has `\u0040` for every `@`, also in
   the user's own text.
 - A colleague's answer to `job_ask` is worded like a delivered message, so it
   does not read as the user's.
@@ -606,7 +616,10 @@ gone is not restored.
   the project folder holds Podium's data; never a path from the thread.
   `agent::only_read_settings` denies the usual places of secrets inside it
   (`SECRETS`: data by name and extension, not code such as `credentials.rs`) and
-  Podium's data. No `CLAUDE.md`, auto-memory or hooks of the user.
+  Podium's data, both as written and by its real path: a rule only knows how a
+  path is spelled. Only an agent that works in a folder below that data, as in the
+  office, goes without the rule on it, which would cover its own folder too. No
+  `CLAUDE.md`, auto-memory or hooks of the user.
 - *MCP*: only `job_update`, `job_ask` and `job_done`, on every route
   (`PodiumTools::refuse`, `list_tools`) and in the allow and deny rules. What the
   agent reads can end up with the colleague, so no terminals, to-dos or notes.
@@ -649,16 +662,27 @@ source, kind of conversation and both ids below a draft and a request.
 | `onIt` | an agent started; once per thread in 24 hours | trusted, here | nothing |
 | `question` | `job_ask` to `colleague` | trusted, here, one-to-one, at most 500 characters | a draft |
 | `answer` | `reply` of `job_done` | `may_answer`, one-to-one | a draft |
-| `waits` | a question has waited 15 minutes for the user; once per job | trusted, here | nothing |
+| `waits` | a question has waited 15 minutes for the user; once per job (`said_it_waits`) | trusted, here | nothing |
 
 "Here" is the conversation the trust was given in. One-to-one (`trust::Room`) is
 `D…` in Slack and `…@unq.gbl.spaces` in Teams: an agent wrote the text after
 reading a stranger's, and in a channel others read it and can write in the
 colleague's name. Neither a question nor an answer goes by itself once the user
-allowed changes on the job or stopped its agent. `trust::way` decides, when it
+allowed changes on the job, or stopped its agent and did not have it go on
+since. `trust::way` decides, when it
 is made and again when the post is let through. Nothing goes by itself while the
 assistant is off, or after 10 in the last hour over all jobs. A draft waits for
 the user, also when it could go by itself later.
+
+**No news that is old.** The 15 minutes of `waits` count while the trust is there
+and the assistant is on, without a break and in this run of Podium
+(`Outbox.waiting`). So trusting someone, switching the assistant on or a restart
+sends nothing about what was open already, only about what still is 15 minutes on.
+An hour after the question it is not said at all. `way` looks at that once more
+right before the post, and that the question is still open: a laptop can sleep in
+between. An "On it" that is an hour late is dropped too; it is only made at the
+moment an agent starts, and a draft is only looked at when it is handed in, so
+neither catches up.
 
 **Settings.** `assistant.onItText` in `agents.json` (0600; Settings → Assistant →
 Colleagues; empty = no "On it") and each colleague's `autoAnswer`.

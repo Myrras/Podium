@@ -849,9 +849,14 @@ fn only_read_settings(
         .map(|path| format!("Read(//{path})"))
         .collect();
     // Podium keeps everything beside that dir. An agent without a project
-    // works in there, and cannot leave its own folder.
-    let data = mcp.config_dir.parent();
-    let data = data.filter(|data| !ctx.project_root.starts_with(data));
+    // works somewhere below it, and cannot leave its own folder. One that has
+    // the data itself for a folder gets the rule.
+    let real = |path: &Path| dunce::canonicalize(path).unwrap_or(path.to_path_buf());
+    let root = real(ctx.project_root);
+    let data = mcp.config_dir.parent().filter(|data| {
+        let data = real(data);
+        root == data || !root.starts_with(data)
+    });
     // A deny rule knows no exceptions. With this job's files in there it can
     // only name what is beside them; `--restricted` keeps the agent out of the
     // rest, since its folder does not hold the data (see `readable_files`).
@@ -862,8 +867,7 @@ fn only_read_settings(
     let mcp = Some(mcp.config_dir.as_path());
     for (dir, what) in [(mcp, "**"), (data, all)] {
         if let Some(dir) = dir {
-            let dir = crate::platform::backend_path_in(ctx.wsl, dir)?;
-            deny.push(format!("Read({}/{what})", absolute_path_rule(&dir)));
+            deny.extend(unreadable(ctx, dir, what)?);
         }
     }
     let allow = crate::mcp::JOB_TOOLS.map(|tool| format!("mcp__podium__{tool}"));
@@ -877,6 +881,18 @@ fn only_read_settings(
         None => settings["disableAllHooks"] = true.into(),
     }
     Ok(settings.to_string())
+}
+
+/// Deny rules for `what` in `dir`, as it is written and, behind a symlink, by
+/// its real path too: a rule only knows the way a path is written.
+fn unreadable(ctx: &AgentLaunchCtx, dir: &Path, what: &str) -> CoreResult<Vec<String>> {
+    let real = dunce::canonicalize(dir).ok().filter(|real| real != dir);
+    let dirs = [Some(dir), real.as_deref()].into_iter().flatten();
+    dirs.map(|dir| {
+        let dir = crate::platform::backend_path_in(ctx.wsl, dir)?;
+        Ok(format!("Read({}/{what})", absolute_path_rule(&dir)))
+    })
+    .collect()
 }
 
 /// Rules that let the agent read [`AgentLaunchCtx::job_files`]. One without a
@@ -964,9 +980,8 @@ fn subagent_session_settings(
             settings["skipDangerousModePermissionPrompt"] = serde_json::Value::Bool(true);
             // Read rules also cover the CLI's other file readers (Grep, Glob);
             // the shell is denied a lookup outright.
-            let dir = crate::platform::backend_path_in(ctx.wsl, &mcp.config_dir)?;
             settings["permissions"]["deny"] =
-                serde_json::json!([format!("Read({}/**)", absolute_path_rule(&dir))]);
+                serde_json::json!(unreadable(ctx, &mcp.config_dir, "**")?);
         }
     }
     Ok(settings.to_string())
@@ -2182,13 +2197,22 @@ mod tests {
         assert_eq!(own, JOB_ALLOW_RULES[..3]);
         assert!(!allow.iter().any(|r| r.contains("git push")), "{allow:?}");
         // A lookup cannot read Podium's MCP config dir (the token, every
-        // caller key), in the CLI's absolute-path rule spelling.
+        // caller key), in the CLI's absolute-path rule spelling, by its real
+        // path as well.
+        let mut dirs = vec![
+            dir.path().to_path_buf(),
+            dunce::canonicalize(&dir).expect("real path"),
+        ];
+        dirs.dedup();
+        let rules = dirs.iter().map(|dir| {
+            format!(
+                "Read({}/**)",
+                absolute_path_rule(&dir.display().to_string())
+            )
+        });
         assert_eq!(
             lookup["permissions"]["deny"],
-            serde_json::json!([format!(
-                "Read({}/**)",
-                absolute_path_rule(&dir.path().display().to_string())
-            )])
+            serde_json::json!(rules.collect::<Vec<_>>())
         );
         // A lookup runs without prompts, so the one-time warning is skipped.
         assert_eq!(lookup["skipDangerousModePermissionPrompt"], true);

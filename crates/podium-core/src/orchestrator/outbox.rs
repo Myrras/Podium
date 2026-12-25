@@ -10,20 +10,23 @@
 //! text, as Podium stored them. That call is written down before it may go, so
 //! whatever ends Podium or the CLI, nothing is sent a second time by itself.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use chrono::{TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::watch;
 
 use super::{Orchestrator, LOCK_POISONED};
 use crate::error::{CoreError, CoreResult};
-use crate::gate;
-use crate::ids::{JobId, OutgoingId};
-use crate::jobs::{outgoing_text, Job, JobOrigin, Outgoing, OutgoingKind, OutgoingState};
+use crate::gate::{self, Answer};
+use crate::ids::{JobId, OutgoingId, QuestionId};
+use crate::jobs::{
+    outgoing_text, Job, JobOrigin, Outgoing, OutgoingKind, OutgoingState, QuestionTo,
+};
 use crate::mcp::{constant_time_eq, generate_token};
 use crate::trust::{self, Case, Colleagues, Way};
 
@@ -35,6 +38,10 @@ const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(3 * 60);
 
 /// How long a question waits for the user before the colleague is told.
 const WAITS_AFTER: TimeDelta = TimeDelta::minutes(15);
+
+/// Podium's own word on how things stand is left out when it is later than
+/// this: after a night asleep it is no news, and may not be true.
+const TOO_LATE: TimeDelta = TimeDelta::hours(1);
 
 /// What a colleague reads then.
 const WAITS: &str = "This needs a decision from me first. I'll get back to you here.";
@@ -229,6 +236,10 @@ pub(super) struct Outbox {
     turn: tokio::sync::Mutex<()>,
     stopped: watch::Sender<bool>,
     timeout: Mutex<Duration>,
+    /// Since when each question for the user could be told about: the trust
+    /// was there and the assistant on, all that time. Only in memory, so a
+    /// restart counts from zero.
+    waiting: Mutex<HashMap<QuestionId, DateTime<Utc>>>,
 }
 
 impl Default for Outbox {
@@ -238,6 +249,7 @@ impl Default for Outbox {
             turn: tokio::sync::Mutex::default(),
             stopped: watch::Sender::default(),
             timeout: Mutex::new(ATTEMPT_TIMEOUT),
+            waiting: Mutex::default(),
         }
     }
 }
@@ -315,9 +327,28 @@ impl Orchestrator {
         }
     }
 
-    /// Tell the colleagues whose jobs wait for the user since a while.
+    /// Tell the colleagues whose jobs wait for the user since a while. The
+    /// watch calls this all the time.
     pub(super) fn say_it_waits(&self) {
-        for id in self.jobs.waiting_for_user(Utc::now() - WAITS_AFTER) {
+        let now = Utc::now();
+        let mut since = HashMap::new();
+        let mut due = Vec::new();
+        {
+            let mut waiting = self.outbox.waiting.lock().expect(LOCK_POISONED);
+            for (question, job) in self.jobs.waiting_for_user(now - TOO_LATE) {
+                // Trust or the switch may just have come: that starts the wait.
+                if self.way(&job, OutgoingKind::Waits, WAITS, 0) != Way::Send {
+                    continue;
+                }
+                let from = waiting.get(&question).copied().unwrap_or(now);
+                since.insert(question, from);
+                if now - from >= WAITS_AFTER {
+                    due.push(job.summary.id);
+                }
+            }
+            *waiting = since;
+        }
+        for id in due {
             self.say(id, OutgoingKind::Waits, WAITS.to_string());
         }
     }
@@ -329,6 +360,7 @@ impl Orchestrator {
             if again || self.way(job, kind, &text, before.auto_last_hour) != Way::Send {
                 return Ok(None);
             }
+            job.dispatch.said_it_waits |= kind == OutgoingKind::Waits;
             let mut out = Outgoing::new(kind, text);
             out.auto = true;
             out.set(OutgoingState::Sending, None);
@@ -382,6 +414,22 @@ impl Orchestrator {
         let Some((source, conversation, _)) = job.summary.origin.address() else {
             return Way::Nothing;
         };
+        // Also right before it is sent: the laptop may have slept meanwhile, or
+        // the user answered.
+        let now = Utc::now();
+        let late = match kind {
+            OutgoingKind::Waits => {
+                let question = job.summary.question.as_ref();
+                !question.is_some_and(|q| q.to == QuestionTo::You && now - q.at < TOO_LATE)
+            }
+            OutgoingKind::OnIt => job.summary.outgoing.iter().any(|o| {
+                (o.kind, o.state) == (kind, OutgoingState::Sending) && now - o.at >= TOO_LATE
+            }),
+            OutgoingKind::Question | OutgoingKind::Answer => false,
+        };
+        if late {
+            return Way::Nothing;
+        }
         let assistant = self.agent_settings.get().assistant;
         let case = Case {
             kind,
@@ -556,11 +604,7 @@ impl Orchestrator {
                         .as_ref()
                         .is_some_and(|a| tools.any(|tool| a.to.sender(tool).is_some()));
                 }
-                Some("user") => {
-                    let blocks = event["message"]["content"].as_array();
-                    let blocks = blocks.into_iter().flatten().cloned();
-                    results.extend(blocks.filter(|b| b["type"] == "tool_result"));
-                }
+                Some("user") => results.extend(gate::results(&event).cloned()),
                 Some("result") => {
                     last = event;
                     break;
@@ -670,43 +714,16 @@ fn judge(result: &Value, text: &str) -> End {
         "Unauthorized",
         "NotFound",
     ];
-    let said = match &result["content"] {
-        Value::Array(blocks) => blocks
-            .iter()
-            .filter_map(|block| block["text"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        content => content.as_str().unwrap_or_default().to_string(),
-    };
-    let answer = serde_json::from_str::<Value>(&said).unwrap_or_default();
-    let given = |error: &Value| !matches!(error, Value::Null | Value::Bool(false));
-    let failed = result["is_error"] == true;
-    let error = &answer["error"];
-    if failed || answer["ok"] == false || given(error) {
-        // Without an answer to read it in, the whole text is the error.
-        let why = match given(error) {
-            true => error.to_string(),
-            false => said,
-        };
-        let not_taken = |code: &&str| why.contains(*code) && !text.contains(*code);
-        return match NOT_TAKEN.iter().any(not_taken) {
-            true => End::Refused("It was refused there. Check that you can still write in it."),
-            false => End::Broken(NOT_POSTED),
-        };
-    }
-    // Deeper down, or in words: not a no, and not a yes either. A quote inside
-    // a text is escaped here.
-    let inside = answer.to_string();
-    let doubt = match answer.is_object() {
-        true => answer["ok"] != true && inside.contains("\"ok\":false"),
-        false => {
-            let words = said.trim().to_lowercase();
-            words.is_empty() || words.starts_with("error") || words.starts_with("fail")
+    match gate::answered(result) {
+        Answer::Yes(_) => End::Sent,
+        Answer::Doubt => End::Broken(NOT_POSTED),
+        Answer::No(why) => {
+            let not_taken = |code: &&str| why.contains(*code) && !text.contains(*code);
+            match NOT_TAKEN.iter().any(not_taken) {
+                true => End::Refused("It was refused there. Check that you can still write in it."),
+                false => End::Broken(NOT_POSTED),
+            }
         }
-    };
-    match doubt {
-        true => End::Broken(NOT_POSTED),
-        false => End::Sent,
     }
 }
 
@@ -984,6 +1001,17 @@ mod session_tests {
             self.orch
                 .set_colleague_auto_answer("slack", "U012ABCDEF", answers)
                 .unwrap();
+        }
+
+        /// Time goes by, for the question that is open on this job.
+        fn minutes_later(&self, id: JobId, minutes: i64) {
+            let by = TimeDelta::minutes(minutes);
+            let edit = |job: &mut Job| job.summary.question.as_mut().unwrap().at -= by;
+            self.orch.jobs.edit(id, edit).unwrap();
+            let mut waiting = self.orch.outbox.waiting.lock().unwrap();
+            waiting.values_mut().for_each(|since| *since -= by);
+            drop(waiting);
+            self.orch.say_it_waits();
         }
 
         fn out(&self, id: JobId) -> Vec<Outgoing> {
@@ -1481,11 +1509,9 @@ mod session_tests {
             rig.orch.job_ask(id, "Which one?", &[], None, to).unwrap();
             rig.orch.say_it_waits();
             assert_eq!(rig.out(id).len(), round, "not at once");
-            let set = rig.orch.jobs.edit(id, |job| {
-                job.summary.question.as_mut().unwrap().at -= TimeDelta::minutes(16);
-            });
-            set.unwrap();
-            rig.orch.say_it_waits();
+            rig.minutes_later(id, 14);
+            assert_eq!(rig.out(id).len(), round, "nor this soon");
+            rig.minutes_later(id, 1);
             if round == 0 {
                 rig.posts(id).await;
             }
@@ -1494,6 +1520,83 @@ mod session_tests {
             assert_eq!(rig.states(id), [waits]);
         }
         rig.no_session();
+        rig.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_old_question_tells_a_colleague_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rig = open(dir.path()).await;
+        let asks = |rig: &Rig, id| {
+            let to = QuestionTo::You;
+            rig.orch.job_ask(id, "Which one?", &[], None, to).unwrap();
+            rig.orch.say_it_waits();
+        };
+        let id = rig.job(TS);
+        asks(&rig, id);
+        rig.minutes_later(id, 20);
+        // Neither trust nor the switch counts back.
+        rig.trust(id, false);
+        rig.orch.say_it_waits();
+        rig.minutes_later(id, 14);
+        rig.orch.set_assistant_enabled(false).unwrap();
+        rig.minutes_later(id, 5);
+        rig.orch.set_assistant_enabled(true).unwrap();
+        rig.orch.say_it_waits();
+        rig.minutes_later(id, 14);
+        // Nor does a restart.
+        rig.stop().await;
+        rig = open(dir.path()).await;
+        rig.orch.say_it_waits();
+        assert!(rig.out(id).is_empty());
+        // By now it is too late.
+        rig.minutes_later(id, 15);
+        assert!(rig.out(id).is_empty());
+
+        // The laptop sleeps before it is due, or while it is on its way.
+        asks(&rig, id);
+        rig.minutes_later(id, 8 * 60);
+        assert!(rig.out(id).is_empty());
+        asks(&rig, id);
+        rig.minutes_later(id, 15);
+        let session = rig.session().await;
+        rig.minutes_later(id, 8 * 60);
+        assert!(!session.allows(SEND, &session.right(), "t1").await);
+        rig.reply(&[init(), done()]);
+        until("it to go", || rig.out(id).is_empty().then_some(())).await;
+        // Once per job, also when it is not there any more.
+        asks(&rig, id);
+        rig.minutes_later(id, 15);
+        assert!(rig.out(id).is_empty());
+
+        // The same for "On it".
+        let id = rig.job("1700000000.000900");
+        rig.orch.say_on_it(id);
+        let session = rig.session().await;
+        let slept = rig.orch.jobs.outgoing(id, |job, _| {
+            job.summary.outgoing[0].at -= TimeDelta::hours(8);
+            Ok(())
+        });
+        slept.unwrap();
+        assert!(!session.allows(SEND, &session.right(), "t1").await);
+        rig.reply(&[init(), done()]);
+        until("it to go", || rig.out(id).is_empty().then_some(())).await;
+        rig.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_draft_stays_one_when_trust_comes_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let rig = open(dir.path()).await;
+        let id = rig.job(TS);
+        rig.orch.job_finish_with(id, "Done", Some("Yes")).unwrap();
+        rig.trust(id, true);
+        rig.orch.say_it_waits();
+        rig.orch.say_on_it(rig.job(TS));
+        rig.session().await;
+        rig.orch.job_finish_with(id, "Done again", None).unwrap();
+        let draft = (OutgoingKind::Answer, OutgoingState::Draft);
+        assert_eq!(rig.states(id), [draft]);
         rig.stop().await;
     }
 
@@ -1682,7 +1785,10 @@ mod session_tests {
             let crate::sweep::SweepOutcome::Messages(found) = outcome else {
                 panic!("a refused call ended the check: {outcome:?}");
             };
-            assert!(found.complete);
+            // What came back over the real CLI is taken for what it is.
+            assert_eq!(found.read.len(), 1, "{found:?}");
+            assert!(found.read[0].input.contains("D012ABCDEF"));
+            assert!(found.read[0].text.contains("BLUE-42"));
             drop(sweep);
             rig.stop().await;
         }

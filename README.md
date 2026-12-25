@@ -347,7 +347,8 @@ place.
   or under Settings → Assistant → Colleagues: an agent then starts at once on what
   they ask. An agent on a colleague's job can only read, trusted or not, until you
   press **Allow changes** on the job; from then on whatever a colleague writes
-  waits for you, and so it does after you stopped the agent. The question and
+  waits for you, and so it does after you stopped the agent, until you write in
+  the thread or start it again. The question and
   Settings show where someone writes and their id, and warn when another account
   has the same name.
 - **Writing back** — the agent on a colleague's job drafts its answer, and its
@@ -355,7 +356,8 @@ place.
   out in your name through your own Slack or Teams server, in the same thread,
   and ends with "Written by my AI assistant". To someone you trust, "On it" (your
   own words, in Settings) and short questions go out by themselves, and answers
-  too with their switch on. An agent's own words only do so in a direct message,
+  too with their switch on. They also hear it, once per job, when something has
+  waited 15 minutes for your decision. An agent's own words only do so in a direct message,
   the one where you started to trust them; in a channel or a group you press
   Send. Podium checks every message before Claude may post it: the right place
   and exactly this text, or nothing. When it is not sure that one went out, it
@@ -393,7 +395,8 @@ place.
   Slack and Teams: Podium decides about every tool it uses and refuses the rest,
   such as sending, mail, calendars and your other servers. Each check looks for messages from the last 2 days that ask you
   something and have no reply or emoji reaction from you (where your tools show
-  reactions); each thread becomes a job. You are told when the check keeps failing.
+  reactions); each thread becomes a job. You are told when the check keeps failing,
+  or keeps finding one of the two unreadable.
   Under **Settings → Assistant → Slack and Teams** you list what is checked,
   by name or id (`#release`, `Jane Doe`), each row with its own switch. Nothing
   listed means nothing is checked; there is no switch for all of Slack or Teams.
@@ -580,7 +583,7 @@ Podium leans on direct manipulation, so a fair amount is not signposted.
   both widths persist.
 - **Collapse** a project header to fold all its subsections away; that too is
   remembered, per project.
-- **Drop or paste** files and images straight onto the job line.
+- **Drop or paste** files and images straight onto the job line, at most five.
 - Right-click is suppressed outside text fields — the webview's "Save as /
   Print" menu is not something a desktop app should offer.
 

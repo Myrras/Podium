@@ -686,6 +686,44 @@ async fn an_agent_that_stops_without_a_result_is_told_once_and_then_the_user_is(
 
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "Claude Code's status is not read there")]
+async fn a_stopped_agent_that_is_started_again_owes_its_result_again() {
+    let config = JobWatchConfig {
+        nudge_after: SOON,
+        ..config()
+    };
+    let rig = Rig::new(config).await;
+    let (id, process) = rig.job().await;
+    rig.says(process, "busy", None);
+    rig.stop_agent(process).await;
+    rig.status_line(id, STOPPED).await;
+    // From its terminal, the sidebar, the desk or MCP: all come down to this.
+    rig.orch.start_process(process).await.unwrap();
+    rig.status_line(id, "").await;
+    rig.screen(process, "<--resume").await;
+    rig.says(process, "idle", None);
+    let question = rig.question(id).await;
+    assert_eq!(question.text, "The agent stopped without a result.");
+    assert_eq!(count(&rig.now(process).await, NUDGE), 1);
+
+    // One that is finished owes nothing.
+    rig.says(process, "busy", None);
+    rig.calls(process, "job_done", json!({ "result": "Done." }))
+        .await;
+    for state in [JobState::Ready, JobState::Done] {
+        rig.stop_agent(process).await;
+        rig.orch.start_process(process).await.unwrap();
+        rig.says(process, "idle", None);
+        sleep(Duration::from_millis(100)).await;
+        let job = rig.get(id).summary;
+        assert_eq!((job.state, job.question), (state, None));
+        assert_eq!(count(&rig.now(process).await, NUDGE), 1);
+        rig.orch.job_seen(id).unwrap();
+    }
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "Claude Code's status is not read there")]
 async fn a_result_during_the_nudge_counts() {
     let config = JobWatchConfig {
         nudge_after: SOON,

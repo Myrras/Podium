@@ -342,6 +342,17 @@ pub struct ThreadEntry {
     pub quotes: bool,
 }
 
+impl ThreadEntry {
+    /// The text for a prompt: only what the user typed themselves brings in
+    /// files. The words of a button are not theirs.
+    pub(crate) fn in_prompt(&self) -> Cow<'_, str> {
+        match self.from == ThreadFrom::You && !self.picked {
+            true => self.text.as_str().into(),
+            false => defuse(&self.text).into(),
+        }
+    }
+}
+
 /// A job without its thread: what the list and `jobs:changed` carry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -437,9 +448,12 @@ pub(crate) struct DispatchNotes {
     pub go_on: bool,
     pub worktree: OwnWorktree,
     /// The user stopped the agent while it was at work, or waited for them.
-    /// That stays: from then on they look at an answer before it goes out, and
-    /// no colleague brings the agent back.
+    /// Until they write in the thread or start it again themselves, they look
+    /// at an answer before it goes out, and no colleague brings the agent back.
     pub stopped: bool,
+    /// The colleague was told that this waits for the user, or nearly: once per
+    /// job, also when that message is gone since.
+    pub said_it_waits: bool,
 }
 
 /// The git worktree the agent works in. It has to outlive the agent's process:
@@ -515,15 +529,17 @@ impl DispatchNotes {
 
     /// How an entry goes to the agent as a message. A late answer names its
     /// question: by now the agent may have asked another one, and an option
-    /// such as `/clear` must not run as a command.
+    /// such as `/clear` must not run as a command. It stays the user's, so that
+    /// an `@path` they typed in it works; the question was the agent's.
     pub fn as_told<'a>(&self, entry: &'a ThreadEntry) -> (ThreadFrom, Cow<'a, str>) {
         match self.answers.iter().find(|(answer, _)| *answer == entry.id) {
             Some((_, question)) => {
-                let text = &entry.text;
-                let text = format!("The user's answer to your question \"{question}\": {text}");
-                (ThreadFrom::Podium, text.into())
+                let (question, text) = (defuse(question), entry.in_prompt());
+                let text =
+                    format!("[Podium] The user's answer to your question \"{question}\": {text}");
+                (ThreadFrom::You, text.into())
             }
-            None => (entry.from, entry.text.as_str().into()),
+            None => (entry.from, entry.in_prompt()),
         }
     }
 
@@ -853,6 +869,7 @@ impl JobStore {
         let entry = new_entry(ThreadFrom::You, text)?;
         self.update(id, |job| {
             let notice = put_aside(job)?;
+            job.dispatch.stopped = false;
             if job.summary.state != JobState::Starting {
                 transition(&mut job.summary, JobState::Working)?;
             }
@@ -895,6 +912,9 @@ impl JobStore {
             if decided.is_none() {
                 // Clears the question.
                 transition(&mut job.summary, JobState::Working)?;
+            }
+            if decided != Some(Decision::Ignore) {
+                job.dispatch.stopped = false;
             }
             // No answer to a question of the agent's that is open again.
             let theirs = decided.is_none() || job.summary.question.is_none();
@@ -1165,6 +1185,7 @@ impl JobStore {
                 ));
             }
             transition(&mut job.summary, JobState::Working)?;
+            job.dispatch.stopped = false;
             Ok(None)
         })
     }
@@ -1472,6 +1493,30 @@ impl JobStore {
         });
     }
 
+    /// The user starts the agent in `process` again: from here on it is as if
+    /// they never stopped it. Not when Podium or another agent starts it.
+    pub fn user_started(&self, process: ProcessId) {
+        self.amend(|job| {
+            if job.summary.agent.as_ref().and_then(|a| a.process_id) == Some(process) {
+                job.dispatch.stopped = false;
+            }
+        });
+    }
+
+    /// The agent runs, whoever started it: it goes on with what [`stopped`]
+    /// took off the job. One that finished never had that taken off.
+    pub fn runs_again(&self, id: JobId) {
+        self.amend(|job| {
+            if job.summary.id == id
+                && job.summary.state == JobState::Working
+                && job.summary.status_line == STOPPED
+            {
+                job.summary.status_line.clear();
+                job.dispatch.owes = Owes::Result;
+            }
+        });
+    }
+
     /// The agent was cut off: it is told to go on if it was at work.
     pub fn cut_off(&self, id: JobId) {
         self.amend(|job| {
@@ -1602,19 +1647,19 @@ impl JobStore {
         })
     }
 
-    /// The colleagues' jobs with a question for the user since `then` or
-    /// earlier, about which the colleague was not told yet.
-    pub fn waiting_for_user(&self, then: DateTime<Utc>) -> Vec<JobId> {
+    /// The colleagues' jobs with a question for the user that was asked after
+    /// `then`, about which the colleague was not told yet.
+    pub fn waiting_for_user(&self, then: DateTime<Utc>) -> Vec<(QuestionId, Job)> {
         let inner = self.inner.lock().expect(LOCK_POISONED);
-        let waits = |job: &&Job| {
-            let job = &job.summary;
-            let question = job.question.as_ref();
-            job.origin != JobOrigin::You
-                && question.is_some_and(|q| q.to == QuestionTo::You && q.at <= then)
-                && job.outgoing.iter().all(|o| o.kind != OutgoingKind::Waits)
+        let waits = |job: &Job| {
+            let question = job.summary.question.as_ref()?;
+            let waits = job.summary.origin != JobOrigin::You
+                && question.to == QuestionTo::You
+                && question.at > then
+                && !job.dispatch.said_it_waits;
+            waits.then(|| (question.id, job.clone()))
         };
-        let waiting = inner.jobs.iter().filter(waits);
-        waiting.map(|job| job.summary.id).collect()
+        inner.jobs.iter().filter_map(waits).collect()
     }
 
     /// Change what Podium keeps about its agents: no news about a job, so no
@@ -2264,11 +2309,12 @@ fn new_question(
     Ok((question, entry))
 }
 
-/// Text of a colleague's that Claude Code reads no file for: it takes `@path`
-/// anywhere in a prompt as "put this file here", without asking anyone. An
+/// Text that Claude Code reads no file for: it takes `@path` anywhere in a
+/// prompt as "put this file here", without asking anyone. For everything in a
+/// prompt that the user did not type. An
 /// invisible space after the `@` stops that. After a letter, digit or `_` it
 /// means nothing, so mail addresses stay as they are.
-fn defuse(text: &str) -> String {
+pub(crate) fn defuse(text: &str) -> String {
     let mut safe = String::with_capacity(text.len());
     let mut before = ' ';
     for c in text.chars() {
