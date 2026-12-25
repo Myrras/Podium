@@ -582,10 +582,9 @@ impl Orchestrator {
             name: routine.fields.name.clone(),
         });
         let is_there = about.is_some();
-        let save = || routines::save(store.path.as_ref(), &kept);
-        self.jobs.decide_draft(job, draft, &line, about, save)?;
-        store.kept = kept;
-        self.publish_kept(&store);
+        self.keep_with(&mut store, kept, |save| {
+            self.jobs.decide_draft(job, draft, &line, about, save)
+        })?;
         drop(store);
         is_there.then(|| self.routine(id)).transpose()
     }
@@ -595,7 +594,13 @@ impl Orchestrator {
     pub fn routine_draft_dismiss(&self, job: JobId, draft: RoutineId) -> CoreResult<()> {
         let line =
             "You said no to this proposal. Write what should be different to get another one.";
-        self.jobs.decide_draft(job, draft, line, None, || Ok(()))
+        // Made after all, when their yes was only written down in part.
+        let mut store = self.routines.store.lock().expect(LOCK_POISONED);
+        let mut kept = store.kept.clone();
+        kept.retain(|routine| routine.id != draft);
+        self.keep_with(&mut store, kept, |save| {
+            self.jobs.decide_draft(job, draft, line, None, save)
+        })
     }
 }
 

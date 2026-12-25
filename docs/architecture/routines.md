@@ -59,6 +59,9 @@ on the user's own jobs may, so "make this a loop" works in any thread
 - What is stored is what is made. The id of the draft becomes that of the new
   routine, and the store is held until the job is closed, so a second click, or a
   crash between the two files, makes no second one.
+- When the job cannot be saved, `routines.json` goes back to how it was
+  (`keep_with`); when that fails too, the list shows what is on disk. A no also
+  takes away what a yes that was cut short had made.
 - `before` is how the routine was. Is it different now, or gone, then accepting
   is refused.
 - A result the agent hands in after its draft leaves the draft open.

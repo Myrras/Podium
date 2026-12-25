@@ -782,6 +782,32 @@ impl Orchestrator {
         self.publish_kept(store);
     }
 
+    /// [`Self::change_routines`] together with something else: `change` gets what
+    /// saves `kept`, and can still fail after that. Then the old list goes back
+    /// on disk, or the next start of Podium would run what the user was told did
+    /// not work. When that fails too, the user sees what is on disk.
+    fn keep_with(
+        &self,
+        store: &mut Store,
+        kept: Vec<Kept>,
+        change: impl FnOnce(&mut dyn FnMut() -> CoreResult<()>) -> CoreResult<()>,
+    ) -> CoreResult<()> {
+        let path = store.path.as_ref();
+        let mut saved = false;
+        let done = change(&mut || {
+            if kept != store.kept {
+                routines::save(path, &kept)?;
+                saved = true;
+            }
+            Ok(())
+        });
+        if saved && (done.is_ok() || routines::save(path, &store.kept).is_err()) {
+            store.kept = kept;
+            self.publish_kept(store);
+        }
+        done
+    }
+
     pub(super) fn publish_routines(&self) {
         self.publish_kept(&self.routines.store.lock().expect(LOCK_POISONED));
     }
@@ -969,18 +995,115 @@ mod tests {
         }
     }
 
-    #[test]
-    fn where_the_lock_does_not_hold_no_routine_is_saved() {
-        let orchestrator = Orchestrator::new();
-        let fields = RoutineFields {
+    fn office_fields() -> RoutineFields {
+        RoutineFields {
             name: "Questions".to_string(),
             prompt: "Look for questions".to_string(),
             place: RoutinePlace::Office,
             schedule: RoutineSchedule::Hand,
             tools: RoutineTools::default(),
             model: RoutineModel::Haiku,
+        }
+    }
+
+    fn orchestrator_on(dir: &std::path::Path) -> Orchestrator {
+        let orchestrator = Orchestrator::new();
+        orchestrator.set_jobs_path(dir.join("jobs.json"));
+        orchestrator.set_routines_path(dir.join("routines.json"));
+        orchestrator
+    }
+
+    #[test]
+    #[cfg_attr(windows, ignore = "no routine is saved on Windows")]
+    fn a_yes_that_failed_half_way_does_nothing_and_a_no_stays_no() {
+        use crate::jobs::JobOrigin;
+        use crate::routines::{DraftAction, RoutineDraft};
+
+        let dir = tempfile::tempdir().unwrap();
+        let orch = orchestrator_on(dir.path());
+        let timed = |minutes| RoutineFields {
+            schedule: RoutineSchedule::Every {
+                minutes,
+                days: vec![],
+                from: None,
+                to: None,
+            },
+            ..office_fields()
         };
-        let saved = orchestrator.routine_put(None, fields, false);
+        let there = orch.routine_put(None, timed(5), true).unwrap();
+        let about = Some(JobRoutine {
+            id: there.id,
+            name: there.fields.name.clone(),
+        });
+        // The jobs cannot be saved while this is in the way.
+        let in_the_way = dir.path().join("jobs.json.tmp");
+        for (action, fields) in [
+            (DraftAction::Create, Some(timed(1))),
+            (DraftAction::Create, Some(timed(3))),
+            (DraftAction::Change, Some(timed(2))),
+            (DraftAction::Remove, None),
+            (DraftAction::Off, None),
+        ] {
+            let new = action == DraftAction::Create;
+            let draft = RoutineDraft {
+                id: RoutineId::new(),
+                action,
+                routine: about.clone().filter(|_| !new),
+                before: Some(there.fields.clone()).filter(|_| !new),
+                fields: fields.clone(),
+                tools: None,
+                why: None,
+            };
+            let made = orch.jobs.create("A loop", None, JobOrigin::You, vec![]);
+            let (id, proposed) = (made.unwrap(), draft.id);
+            orch.jobs.propose(id, draft).unwrap();
+            if new && fields == Some(timed(3)) {
+                // As when Podium stopped between the two files.
+                let half = |kept: &mut Vec<Kept>| orch.add_to(kept, proposed, timed(1), true);
+                orch.change_routines(half).unwrap();
+            }
+            std::fs::create_dir(&in_the_way).unwrap();
+            assert!(orch.routine_draft_accept(id, proposed, None).is_err());
+            assert!(orch.routine_draft_dismiss(id, proposed).is_err());
+            std::fs::remove_dir(&in_the_way).unwrap();
+            orch.routine_draft_dismiss(id, proposed).unwrap();
+            for orch in [&orch, &orchestrator_on(dir.path())] {
+                assert_eq!(orch.routines_list(), [there.clone()], "{action:?}");
+            }
+        }
+    }
+
+    #[test]
+    #[cfg_attr(windows, ignore = "no routine is saved on Windows")]
+    fn what_cannot_be_put_back_is_on_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let orch = orchestrator_on(dir.path());
+        let mut events = orch.subscribe_events();
+        let mut store = orch.routines.store.lock().unwrap();
+        let mut kept = Vec::new();
+        orch.add_to(&mut kept, RoutineId::new(), office_fields(), true)
+            .unwrap();
+        // Its folder is gone right after the first save.
+        let failed = orch.keep_with(&mut store, kept, |save| {
+            save()?;
+            std::fs::rename(dir.path(), dir.path().with_extension("gone")).unwrap();
+            std::fs::write(dir.path(), "").unwrap();
+            Err(refused("the job could not be saved"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(store.kept.len(), 1);
+        assert!(matches!(
+            events.try_recv(),
+            Ok(PodiumEvent::RoutinesChanged { routines }) if routines.len() == 1
+        ));
+        std::fs::remove_file(dir.path()).unwrap();
+        std::fs::remove_dir_all(dir.path().with_extension("gone")).unwrap();
+    }
+
+    #[test]
+    fn where_the_lock_does_not_hold_no_routine_is_saved() {
+        let orchestrator = Orchestrator::new();
+        let saved = orchestrator.routine_put(None, office_fields(), false);
         assert_eq!(saved.is_err(), cfg!(windows), "{saved:?}");
     }
 }
