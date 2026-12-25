@@ -297,12 +297,7 @@ pub(super) mod tests {
     /// An executable shell script in `dir`; its path.
     pub(in crate::orchestrator) fn script(dir: &Path, name: &str, body: String) -> String {
         let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::test_exe::write_exe(&path, &format!("#!/bin/sh\n{body}\n"));
         path.to_string_lossy().into_owned()
     }
 
@@ -569,7 +564,11 @@ pub(super) mod tests {
             let argv = argv.clone();
             async move { call(&argv, "job_ask", json!({ "question": "Which notes?" })).await }
         });
-        let question = until("a question", || rig.summary(id).question).await;
+        let question = until("a call that waits", || {
+            let question = rig.summary(id).question?;
+            rig.orch.is_waited_for(question.id).then_some(question)
+        })
+        .await;
         rig.orch.job_answer(id, question.id, "Both").await.unwrap();
         assert_eq!(asking.await.unwrap().unwrap(), "Both");
         call(&argv, "job_done", json!({ "result": "Two notes." }))

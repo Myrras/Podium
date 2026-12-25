@@ -42,7 +42,7 @@ const NOTES_PER: Duration = Duration::from_secs(60 * 60);
 const MAX_NOTE_CHARS: usize = 2000;
 
 /// The title of a colleague's job is their text, so other agents get this.
-const COLLEAGUES_JOB: &str = "A colleague's request";
+pub(crate) const COLLEAGUES_JOB: &str = "A colleague's request";
 
 #[derive(Default)]
 pub(super) struct Neighbours {

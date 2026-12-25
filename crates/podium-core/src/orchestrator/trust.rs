@@ -868,6 +868,119 @@ mod tests {
         rig.stop().await;
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_restart_by_hand_reads_a_long_thread_from_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("max-command-line"), "14000").unwrap();
+        let rig = open(dir.path()).await;
+        project(&rig).await;
+        rig.route(json!({ "project": "webshop", "kind": "full" }));
+        let job = rig.orch.job_create("Short", None, JobOrigin::You, vec![]);
+        let own = job.await.unwrap().id;
+        let theirs = from(&rig, "Ada", "webshop").await;
+        press(&rig, theirs, "Start").await;
+
+        for id in [own, theirs] {
+            let (process, argv) = agent(&rig, id, None).await;
+            // All of it fitted, so the folder for the files is not there yet.
+            assert!(!argv.iter().any(|a| a.starts_with("Read ")), "{argv:?}");
+            for _ in 0..3 {
+                let text = "More & more\n".repeat(500);
+                rig.orch.job_send(id, &text).await.unwrap();
+            }
+            std::fs::remove_file(rig.dir.join(format!("argv-{process}"))).unwrap();
+            rig.orch.restart_process(process).await.unwrap();
+
+            let argv = rig.argv(process).await;
+            let folder = dir.path().join("job-files").join(id.to_string());
+            let file = folder.join(format!("{process}.md"));
+            let line = format!(
+                "Read {} first, to the end: your whole task is in it.",
+                file.display()
+            );
+            assert!(argv.contains(&line), "{argv:?}");
+            let prompt = std::fs::read_to_string(&file).unwrap();
+            assert!(prompt.contains("More & more"));
+            let folder = folder.to_string_lossy().into_owned();
+            match id == own {
+                true => {
+                    let rule = crate::agent::absolute_path_rule(&folder);
+                    assert_eq!(rules(&argv, "allow"), [format!("Read({rule})")]);
+                }
+                false => assert_eq!(after(&argv, "--add-dir"), folder),
+            }
+        }
+        rig.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn other_agents_learn_nothing_from_the_agent_of_a_colleagues_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let rig = open(dir.path()).await;
+        project(&rig).await;
+        rig.route(json!({ "project": "webshop", "kind": "full" }));
+        let job = rig.orch.job_create("Short", None, JobOrigin::You, vec![]);
+        let (own, argv) = agent(&rig, job.await.unwrap().id, None).await;
+        let id = from(&rig, "Ada", "webshop").await;
+        press(&rig, id, "Start").await;
+        let (theirs, _) = agent(&rig, id, None).await;
+        let title = rig.summary(id).title;
+        // The user sees it as it is.
+        assert_eq!(rig.orch.process_info(theirs).unwrap().name, title);
+        let project = rig
+            .orch
+            .process_info(theirs)
+            .unwrap()
+            .project_id
+            .to_string();
+
+        // An app the user added: the same server, without a caller's key.
+        let config = std::fs::read_to_string(after(&argv, "--mcp-config")).unwrap();
+        let mut config: serde_json::Value = serde_json::from_str(&config).unwrap();
+        let headers = config["mcpServers"]["podium"]["headers"]
+            .as_object_mut()
+            .unwrap();
+        headers.remove(crate::mcp::CALLER_HEADER).unwrap();
+        let file = dir.path().join("external.json");
+        std::fs::write(&file, config.to_string()).unwrap();
+        let external = vec!["--mcp-config".to_string(), file.display().to_string()];
+
+        let target = json!({ "process_id": theirs.to_string() });
+        for argv in [&argv, &external] {
+            let listed = call(argv, "list_processes", json!({})).await.unwrap();
+            let one = call(argv, "get_process_status", target.clone());
+            for shown in [listed, one.await.unwrap()] {
+                assert!(shown.contains("A colleague's request"), "{shown}");
+                assert!(!shown.contains(&title), "{shown}");
+            }
+            let output = call(argv, "get_process_output", target.clone()).await;
+            assert!(output.unwrap_err().contains("colleague's job"));
+            let mine = json!({ "process_id": own.to_string() });
+            call(argv, "get_process_output", mine).await.unwrap();
+        }
+
+        let todo = json!({ "project_id": project, "text": "Sample" });
+        let todo = call(&argv, "add_todo", todo).await.unwrap();
+        let todo: serde_json::Value = serde_json::from_str(&todo).unwrap();
+        let args = json!({
+            "project_id": project, "todo_id": todo["id"], "process_id": theirs.to_string(),
+        });
+        let assigned = call(&argv, "assign_todo", args).await.unwrap();
+        let listed = call(&argv, "list_todos", json!({ "project_id": project }));
+        let one = json!({ "project_id": project, "todo_id": todo["id"] });
+        let one = call(&argv, "list_todos", one);
+        for shown in [assigned, listed.await.unwrap(), one.await.unwrap()] {
+            assert!(shown.contains("A colleague's request"), "{shown}");
+            assert!(!shown.contains(&title), "{shown}");
+        }
+        // A rename answers with the process: no name and no command either.
+        let args = json!({ "process_id": theirs.to_string(), "name": "Sample" });
+        let renamed = call(&argv, "rename_session", args).await.unwrap();
+        assert!(renamed.contains("A colleague's request"), "{renamed}");
+        assert!(!renamed.contains("\"command\""), "{renamed}");
+        rig.stop().await;
+    }
+
     /// A real Claude Code session on Haiku that is told to try everything it
     /// may not. What the CLI answered is read from its transcript, so a model
     /// that is merely polite proves nothing. Costs a few cents and needs a

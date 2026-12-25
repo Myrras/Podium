@@ -19,8 +19,12 @@ const LOCK_POISONED: &str = "pty lock poisoned";
 /// (`src-tauri`'s `terminal_default_command`): the wrapper shell execs an
 /// interactive shell, so the PTY child is that shell.
 pub const INTERACTIVE_SHELL_COMMAND: &str = "exec \"$SHELL\" -i";
-#[cfg(unix)]
+#[cfg(all(unix, not(test)))]
 const STOP_GRACE: Duration = Duration::from_secs(5);
+/// A login shell that is still starting ignores the SIGTERM, and many tests
+/// stop an agent that early: each of them would wait this long.
+#[cfg(all(unix, test))]
+const STOP_GRACE: Duration = Duration::from_millis(500);
 
 /// A chunk of raw PTY output tagged with its scrollback sequence number.
 #[derive(Debug, Clone)]

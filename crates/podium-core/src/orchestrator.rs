@@ -52,6 +52,7 @@ mod office;
 mod outbox;
 mod overlap;
 mod trust;
+pub(crate) use overlap::COLLEAGUES_JOB;
 
 pub use delivery::Delivery;
 pub use lifecycle::JobWatchConfig;
@@ -209,6 +210,8 @@ struct ManagedProcess {
     caller_key: Option<String>,
     /// For an agent on a colleague's job: started so that it can only read.
     only_reads: bool,
+    /// For the agent of a colleague's job, whatever it may do.
+    for_colleague: bool,
     /// The job it was started for, which knows it only a moment later.
     job: Option<JobId>,
 }
@@ -730,6 +733,13 @@ impl Orchestrator {
                     .is_some_and(|k| crate::mcp::constant_time_eq(k.as_bytes(), key.as_bytes()))
             })
             .map(|(id, _)| *id)
+    }
+
+    /// Whether `id` is the agent of a colleague's job. Its name is the title of
+    /// what they asked, and what it prints is about that too.
+    pub(crate) fn for_colleague(&self, id: ProcessId) -> bool {
+        let inner = self.inner.lock().expect(LOCK_POISONED);
+        inner.processes.get(&id).is_some_and(|p| p.for_colleague)
     }
 
     /// Whether `id` is a helper.
@@ -2593,16 +2603,12 @@ impl Orchestrator {
         };
         let files = job_now.as_ref().map_or(Vec::new(), job_files);
         let mut plan = launch(final_prompt.as_deref(), &files)?;
-        let fits = crate::platform::takes_prompt(wsl, &plan.command, self.max_command_line);
-        if let (false, Some(job), Some(prompt)) = (fits, &job_now, &final_prompt) {
-            let name = format!("{process_id}.md");
-            let kept = self.keep_file(job.summary.id, &name, prompt.as_bytes())?;
-            // Without a folder that it may read there is only the long way.
-            let files = job_files(job);
-            if files.iter().any(|file| Path::new(&kept).starts_with(file)) {
-                let kept = crate::platform::backend_path_in(wsl, Path::new(&kept))?;
-                let prompt = format!("Read {kept} first, to the end: your whole task is in it.");
-                plan = launch(Some(&prompt), &files)?;
+        if let (Some(job), Some(prompt)) = (&job_now, &final_prompt) {
+            let readable = || job_files(job);
+            let line = &plan.command;
+            let short = self.prompt_by_file(job, process_id, prompt, line, wsl, readable)?;
+            if let Some(short) = short {
+                plan = launch(Some(&short), &job_files(job))?;
             }
         }
         let mut session = plan.restart.map(|commands| AgentSession {
@@ -2683,6 +2689,7 @@ impl Orchestrator {
                 p.spawn_worktree_name = worktree_name.clone();
                 p.caller_key = Some(caller_key.clone());
                 p.only_reads = only_reads;
+                p.for_colleague = from_colleague;
                 p.job = job;
             }
             // Admitted under the same lock as the insert, so two spawns
@@ -3306,6 +3313,7 @@ impl Orchestrator {
                         adapter.clone(),
                         session.clone(),
                         project_backend(&inner, proc.project_id),
+                        proc.spec.cwd.clone(),
                     ))
                 }
                 _ => None,
@@ -3313,14 +3321,15 @@ impl Orchestrator {
         };
         let mut told = None;
         let relaunch = match restart {
-            Some((adapter, mut session, wsl)) => {
+            Some((adapter, mut session, wsl, cwd)) => {
                 let stored = self.session_stored(&adapter, &session.id, wsl).await;
                 let stored = stored && !session.resume_failed;
                 // Nothing about a worktree for the agent of a job, unless it
                 // still has to make it.
                 let job = self.jobs.by_process(id).and_then(|j| self.jobs.get(j).ok());
                 if let Some(job) = job.as_ref().filter(|_| !stored) {
-                    let knows = self.tell_thread(job, &mut session.commands, wsl)?;
+                    let commands = &mut session.commands;
+                    let knows = self.tell_thread(job, id, &cwd, commands, wsl)?;
                     told = Some((job.summary.id, knows));
                 }
                 let settled = job.is_some_and(|j| j.dispatch.worktree != OwnWorktree::Due);
@@ -3552,7 +3561,7 @@ impl Orchestrator {
                 .filter_map(|(id, _)| live_probe(&inner, *id))
                 .collect()
         };
-        let followed = read_live_sessions(probes).await;
+        let followed = read_live_sessions(probes, LIVE_SESSION_TIMEOUT).await;
         let mut inner = self.inner.lock().expect(LOCK_POISONED);
         for (probe, live) in followed {
             apply_live_session(&mut inner, &probe, live);
@@ -4785,6 +4794,7 @@ fn insert_process(
             session: None,
             caller_key: None,
             only_reads: false,
+            for_colleague: false,
             job: None,
         },
     );
@@ -5017,7 +5027,12 @@ impl ActivityProbe {
 
 /// How long a stop or the shutdown capture waits for the CLIs' live session
 /// records before going on without them.
+#[cfg(not(test))]
 const LIVE_SESSION_TIMEOUT: Duration = Duration::from_millis(200);
+/// A busy machine takes longer than that to get to a read, which is not what
+/// the tests of following a `/clear` are about.
+#[cfg(test)]
+const LIVE_SESSION_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// What [`read_live_session`] needs to know of a running agent, taken under
 /// the lock so the read itself can happen outside it.
@@ -5068,9 +5083,9 @@ fn read_live_session(probe: &LiveProbe) -> Option<String> {
 }
 
 /// [`read_live_session`] for each probe, all at once off the async runtime,
-/// giving up on any not done within [`LIVE_SESSION_TIMEOUT`].
-async fn read_live_sessions(probes: Vec<LiveProbe>) -> Vec<(LiveProbe, String)> {
-    let deadline = tokio::time::Instant::now() + LIVE_SESSION_TIMEOUT;
+/// giving up on any not done within `timeout`.
+async fn read_live_sessions(probes: Vec<LiveProbe>, timeout: Duration) -> Vec<(LiveProbe, String)> {
+    let deadline = tokio::time::Instant::now() + timeout;
     let reads: Vec<_> = probes
         .into_iter()
         .map(|probe| {
@@ -6289,8 +6304,6 @@ mod tests {
         /// A record answered for any pid (a run that exits too soon to look
         /// its pid up).
         live_any: Mutex<Option<(String, bool)>>,
-        /// How long reading the record takes (a slow file system).
-        live_delay: Mutex<Duration>,
     }
 
     impl MemoryAdapter {
@@ -6304,7 +6317,6 @@ mod tests {
                 release: Mutex::new(None),
                 live: Mutex::new(HashMap::new()),
                 live_any: Mutex::new(None),
-                live_delay: Mutex::new(Duration::ZERO),
             })
         }
 
@@ -6367,7 +6379,6 @@ mod tests {
         }
 
         fn live_session(&self, cli: &LiveProcess, _wsl: Option<&WslBackend>) -> Option<String> {
-            std::thread::sleep(*self.live_delay.lock().unwrap());
             let found = self.live.lock().unwrap().get(&cli.pid).cloned();
             let (id, outlives_exit) = found.or_else(|| self.live_any.lock().unwrap().clone())?;
             // Like Claude Code: gone once the process is.
@@ -6380,8 +6391,7 @@ mod tests {
     }
 
     /// Whether process `pid` still runs (signal 0). A syscall, not a `kill`
-    /// child: forking one took up to ~300 ms on a loaded runner, past
-    /// [`LIVE_SESSION_TIMEOUT`], so a stop gave up on the record it reads.
+    /// child: forking one took up to ~300 ms on a loaded runner.
     #[cfg(unix)]
     fn alive(pid: u32) -> bool {
         nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), None).is_ok()
@@ -6402,7 +6412,7 @@ mod tests {
     }
 
     async fn wait_for_exit(orch: &Orchestrator, id: ProcessId) {
-        for _ in 0..400 {
+        for _ in 0..1200 {
             if matches!(
                 orch.inner.lock().unwrap().processes[&id].status,
                 ProcessStatus::Exited { .. }
@@ -6462,7 +6472,7 @@ mod tests {
         done: impl Fn(&str, &str) -> bool,
     ) -> (String, String) {
         let mut last = (String::new(), String::new());
-        for _ in 0..200 {
+        for _ in 0..1200 {
             let out = orch.tail_text(id, 4096).await.unwrap();
             if let Some(at) = out.rfind("<--") {
                 let mut parts = out[at + 1..].split('>');
@@ -6877,7 +6887,7 @@ mod tests {
             )
             .unwrap();
         let quit = async {
-            tokio::time::timeout(Duration::from_secs(10), adapter.entered.notified())
+            tokio::time::timeout(Duration::from_secs(30), adapter.entered.notified())
                 .await
                 .expect("restore never reached the slow check");
             orch.shutdown().await;
@@ -7272,17 +7282,15 @@ mod tests {
             .lock()
             .unwrap()
             .insert(pid_of(&orch, agent), (SESS_2.to_string(), true));
-        *adapter.live_delay.lock().unwrap() = Duration::from_millis(1500);
+        // A disk that does not answer before the read was given up on.
+        let (release, held) = std::sync::mpsc::channel();
+        *adapter.slow.lock().unwrap() = Some(SESS_2.to_string());
+        *adapter.release.lock().unwrap() = Some(held);
         let probe = live_probe(&orch.inner.lock().unwrap(), agent).unwrap();
-        let began = Instant::now();
-        let followed = read_live_sessions(vec![probe]).await;
-        assert!(followed.is_empty(), "not followed");
-        assert!(
-            began.elapsed() < Duration::from_secs(1),
-            "gave up after {:?}",
-            began.elapsed()
-        );
-        *adapter.live_delay.lock().unwrap() = Duration::ZERO;
+        let read = read_live_sessions(vec![probe], Duration::from_millis(200));
+        let followed = tokio::time::timeout(Duration::from_secs(30), read).await;
+        drop(release);
+        assert!(followed.expect("gives up").is_empty(), "not followed");
         orch.shutdown().await;
     }
 
@@ -7291,12 +7299,10 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     #[cfg(unix)]
     async fn an_agent_whose_args_pick_the_session_is_not_remembered() {
-        use std::os::unix::fs::PermissionsExt;
         let (data, project) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let root = dunce::canonicalize(project.path()).unwrap();
         let script = data.path().join("fake-claude");
-        std::fs::write(&script, "#!/bin/sh\nexec sleep 30\n").unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exe::write_exe(&script, "#!/bin/sh\nexec sleep 30\n");
         let orch = Orchestrator::new();
         orch.set_agent_settings_path(data.path().join("agents.json"));
         orch.set_session_memory_path(data.path().join("session_memory.json"));
@@ -7617,7 +7623,6 @@ mod tests {
             exited_ago(Duration::from_secs(600), false),
         )
         .await;
-        let pending = tokio::spawn(std::future::pending::<()>()).abort_handle();
         orch.inner
             .lock()
             .unwrap()
@@ -7625,7 +7630,8 @@ mod tests {
             .get_mut(&id)
             .unwrap()
             .restart
-            .set_pending(pending);
+            .try_schedule(Instant::now(), &SupervisorConfig::default())
+            .unwrap();
 
         assert!(orch.remove_exited_agents(WINDOW).is_empty());
         assert_eq!(orch.list_processes(None).len(), 1);
@@ -7886,7 +7892,7 @@ mod tests {
     }
 
     async fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
-        for _ in 0..400 {
+        for _ in 0..1200 {
             if cond() {
                 return;
             }
@@ -8298,17 +8304,25 @@ mod tests {
         orch.report_subagent_result(id, "Looked it up.")
             .await
             .unwrap();
-        assert_eq!(phase_of(&orch, id), Some(SubagentPhase::Done));
         wait_until("the row to drop off", || {
             orch.helpers().is_empty() && orch.process_info(id).is_none()
         })
         .await;
         assert!(!orch.is_subagent(id));
-        let mut removed = false;
+        let (mut done, mut removed) = (false, false);
         while let Ok(event) = events.try_recv() {
-            removed |=
-                matches!(event, PodiumEvent::ProcessRemoved { process_id, .. } if process_id == id);
+            match event {
+                PodiumEvent::ProcessRemoved { process_id, .. } => removed |= process_id == id,
+                PodiumEvent::AssistantEvent {
+                    event: AssistantEvent::SubagentsChanged { subagents },
+                } => {
+                    let is_done = |s: &SubagentInfo| s.id == id && s.phase == SubagentPhase::Done;
+                    done |= subagents.iter().any(is_done);
+                }
+                _ => {}
+            }
         }
+        assert!(done, "it stood there as done first");
         assert!(removed, "its process row went with it");
         orch.shutdown().await;
     }
@@ -8359,7 +8373,7 @@ mod tests {
         // may already be gone before another ends: each is checked on its
         // own, never all three in one snapshot.
         let mut ended_seen = std::collections::HashSet::new();
-        let gone = tokio::time::timeout(Duration::from_secs(15), async {
+        let gone = tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 match events.recv().await {
                     Ok(PodiumEvent::AssistantEvent {

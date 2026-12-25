@@ -51,6 +51,7 @@ when it merges.
 - A comment being typed or edited on a to-do is kept when you close the to-do or switch to another.
 - Esc in Settings saves the field you are in, as a click beside the window did.
 - Agents no longer see each other's prompts over MCP.
+- Stopping a process right after it crashed no longer says that it is not running.
 - Windows: agents start with a Claude Code that was installed with npm.
 
 ### Removed

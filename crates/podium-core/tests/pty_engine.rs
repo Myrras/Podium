@@ -148,7 +148,7 @@ async fn user_stop_is_not_a_crash_and_kills_the_group() {
 
     // The whole process group must be gone shortly after.
     let pgid = Pid::from_raw(pid as i32);
-    timeout(Duration::from_secs(5), async {
+    timeout(TEST_TIMEOUT, async {
         while killpg(pgid, None::<Signal>).is_ok() {
             sleep(Duration::from_millis(50)).await;
         }
@@ -383,8 +383,10 @@ async fn a_shell_terminal_reports_its_state_through_output_activity() {
     wait_for_output(&orch, id, "podium-ready").await;
     wait_for_state(&orch, id, Idle).await;
 
-    orch.write_stdin(id, b"sleep 2\n").await.expect("write");
+    // Until Ctrl+C, so it cannot be over before anyone looked.
+    orch.write_stdin(id, b"sleep 60\n").await.expect("write");
     wait_for_state(&orch, id, Working).await;
+    orch.write_stdin(id, b"\x03").await.expect("write");
     wait_for_state(&orch, id, Idle).await;
 
     orch.stop_process(id).await.expect("stop");
@@ -461,8 +463,10 @@ async fn a_shell_terminal_is_busy_while_a_command_runs_in_its_foreground() {
     .expect("shell never ran a command");
     wait_for_busy(&pty, Some(false)).await;
 
-    pty.write(b"sleep 2\n").expect("write");
+    // Until Ctrl+C, so it cannot be over before anyone looked.
+    pty.write(b"sleep 60\n").expect("write");
     wait_for_busy(&pty, Some(true)).await;
+    pty.write(b"\x03").expect("write");
     wait_for_busy(&pty, Some(false)).await;
     pty.stop();
 

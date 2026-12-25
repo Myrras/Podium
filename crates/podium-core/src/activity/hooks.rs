@@ -769,12 +769,10 @@ mod tests {
             .stdout(std::process::Stdio::piped())
             .spawn()
             .expect("sh");
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(payload.to_string().as_bytes())
-            .unwrap();
+        // A hook that does not need the payload may be gone before it is there.
+        let mut stdin = child.stdin.take().unwrap();
+        let _ = stdin.write_all(payload.to_string().as_bytes());
+        drop(stdin);
         let out = child.wait_with_output().unwrap();
         assert!(out.status.success());
         out.stdout

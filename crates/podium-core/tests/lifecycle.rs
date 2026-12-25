@@ -2,6 +2,9 @@
 //! keeps a status file like Claude Code's, and is `cat -v` on a raw terminal:
 //! it shows every byte it was typed, Enter as `^M`.
 
+#[path = "common/exe.rs"]
+mod exe;
+
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -141,12 +144,7 @@ fn router(dir: &std::path::Path) -> String {
         "type": "result", "subtype": "success", "is_error": false, "result": answer,
     });
     let path = dir.join("router");
-    std::fs::write(&path, format!("#!/bin/sh\necho '{line}'\n")).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    exe::write_exe(&path, &format!("#!/bin/sh\necho '{line}'\n"));
     path.to_string_lossy().into_owned()
 }
 
@@ -315,15 +313,31 @@ impl Rig {
 
     /// All it printed, once `needle` is in there.
     async fn screen(&self, process: ProcessId, needle: &str) -> String {
+        self.screen_with(process, needle, 1).await
+    }
+
+    /// All it printed, once `needle` is in there `times` times.
+    async fn screen_with(&self, process: ProcessId, needle: &str, times: usize) -> String {
         let mut text = String::new();
         for _ in 0..3000 {
             text = self.now(process).await;
-            if text.contains(needle) {
+            if count(&text, needle) >= times {
                 return text;
             }
             sleep(Duration::from_millis(10)).await;
         }
         panic!("no {needle:?} in {text:?}");
+    }
+
+    /// Once the watch has looked at every agent as it is now. It shows that on
+    /// `other`, another job at work: that it has a question, and by the time
+    /// that is gone the look that saw it is over.
+    async fn looked(&self, other: (JobId, ProcessId)) {
+        let (id, process) = other;
+        self.says(process, "waiting", Some("approve Bash"));
+        self.question(id).await;
+        self.says(process, "busy", None);
+        self.state(id, JobState::Working).await;
     }
 
     async fn now(&self, process: ProcessId) -> String {
@@ -602,6 +616,7 @@ async fn a_reopened_job_has_its_agent_back_and_waiting() {
 async fn a_prompt_in_the_terminal_is_a_question_until_it_is_answered() {
     let rig = Rig::new(config()).await;
     let (id, process) = rig.job().await;
+    let other = rig.job().await;
     rig.says(process, "waiting", Some("approve Bash"));
     let question = rig.question(id).await;
     assert!(question.terminal);
@@ -617,12 +632,12 @@ async fn a_prompt_in_the_terminal_is_a_question_until_it_is_answered() {
     // after they looked away.
     rig.orch.set_viewing(Some(process));
     rig.says(process, "waiting", Some("approve Bash"));
-    sleep(Duration::from_millis(100)).await;
+    rig.looked(other).await;
     rig.orch.set_viewing(None);
-    sleep(Duration::from_millis(100)).await;
+    rig.looked(other).await;
     assert_eq!(rig.get(id).summary.question, None);
     rig.says(process, "busy", None);
-    sleep(Duration::from_millis(100)).await;
+    rig.looked(other).await;
 
     // The agent's own question stays when a prompt opens, and is still the
     // one to answer when that is gone.
@@ -633,11 +648,12 @@ async fn a_prompt_in_the_terminal_is_a_question_until_it_is_answered() {
     let user = async {
         let own = rig.question(id).await;
         rig.says(process, "waiting", None);
-        sleep(Duration::from_millis(100)).await;
+        rig.looked(other).await;
         assert_eq!(rig.get(id).summary.question.as_ref(), Some(&own));
         rig.says(process, "busy", None);
-        sleep(Duration::from_millis(100)).await;
+        rig.looked(other).await;
         assert_eq!(rig.get(id).summary.question.as_ref(), Some(&own));
+        assert!(rig.orch.is_waited_for(own.id));
         rig.orch.job_answer(id, own.id, "Cart").await.unwrap();
     };
     tokio::join!(asks, user);
@@ -664,7 +680,7 @@ async fn an_agent_that_stops_without_a_result_is_told_once_and_then_the_user_is(
     let question = rig.question(id).await;
     assert_eq!(question.text, "The agent stopped without a result.");
     assert!(question.terminal);
-    let text = rig.now(process).await;
+    let text = rig.screen(process, "^M").await;
     assert_eq!(count(&text, NUDGE), 1, "{text:?}");
     assert!(text.ends_with("^M"), "{text:?}");
 
@@ -680,7 +696,8 @@ async fn an_agent_that_stops_without_a_result_is_told_once_and_then_the_user_is(
     // A new message, a new turn.
     rig.orch.job_send(id, "go on").await.unwrap();
     rig.question(id).await;
-    assert_eq!(count(&rig.now(process).await, NUDGE), 2);
+    let text = rig.screen_with(process, NUDGE, 2).await;
+    assert_eq!(count(&text, NUDGE), 2, "{text:?}");
     rig.stop().await;
 }
 
@@ -703,7 +720,7 @@ async fn a_stopped_agent_that_is_started_again_owes_its_result_again() {
     rig.says(process, "idle", None);
     let question = rig.question(id).await;
     assert_eq!(question.text, "The agent stopped without a result.");
-    assert_eq!(count(&rig.now(process).await, NUDGE), 1);
+    assert_eq!(count(&rig.screen(process, NUDGE).await, NUDGE), 1);
 
     // One that is finished owes nothing.
     rig.says(process, "busy", None);
@@ -712,6 +729,9 @@ async fn a_stopped_agent_that_is_started_again_owes_its_result_again() {
     for state in [JobState::Ready, JobState::Done] {
         rig.stop_agent(process).await;
         rig.orch.start_process(process).await.unwrap();
+        // Or it says that it is busy after this.
+        let up = |_: &Job| status_file(process).exists().then_some(());
+        rig.until(id, "it is not up", up).await;
         rig.says(process, "idle", None);
         sleep(Duration::from_millis(100)).await;
         let job = rig.get(id).summary;
@@ -750,7 +770,11 @@ async fn an_agent_the_user_stopped_hears_nothing_until_they_have_it_go_on() {
                 rig.orch.write_stdin(process, b"hm").await.unwrap();
                 rig.orch.write_stdin(process, b"\r").await.unwrap();
             }
-            false => rig.orch.user_restart_process(process).await.unwrap(),
+            false => {
+                // Or the next run would be taken to be up already.
+                std::fs::remove_file(status_file(process)).unwrap();
+                rig.orch.user_restart_process(process).await.unwrap();
+            }
         }
         rig.screen(process, &format!("{word}^M")).await;
     }
@@ -998,6 +1022,7 @@ async fn the_agent_of_a_finished_job_goes_when_nobody_needs_it() {
     };
     let rig = Rig::new(config).await;
     let (id, process) = rig.job().await;
+    let other = rig.job().await;
     rig.calls(process, "job_done", json!({ "result": "Done." }))
         .await;
     rig.says(process, "idle", None);
@@ -1013,8 +1038,7 @@ async fn the_agent_of_a_finished_job_goes_when_nobody_needs_it() {
     rig.orch.job_seen(id).unwrap();
     stays("it is on screen").await;
     rig.says(process, "shell", None);
-    // A look at it may be under way.
-    sleep(SOON).await;
+    rig.looked(other).await;
     rig.orch.set_viewing(None);
     stays("a command runs in the background").await;
     rig.orch.write_stdin(process, b"wip").await.unwrap();
@@ -1027,7 +1051,7 @@ async fn the_agent_of_a_finished_job_goes_when_nobody_needs_it() {
         agent.process_id.is_none().then_some(())
     })
     .await;
-    assert_eq!(rig.agents(), 0);
+    assert_eq!(rig.agents(), 1, "only the other one is left");
     let job = rig.get(id).summary;
     assert_eq!((job.state, job.status_line.as_str()), (JobState::Done, ""));
     let agent = job.agent.unwrap();

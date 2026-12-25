@@ -235,7 +235,9 @@ pub(super) struct Outbox {
     /// Messages go out one by one, in the order they were made.
     turn: tokio::sync::Mutex<()>,
     stopped: watch::Sender<bool>,
-    timeout: Mutex<Duration>,
+    /// Also counts for an attempt that is going on, so a test can end one
+    /// once it is where it should be: a busy machine takes long to get there.
+    timeout: watch::Sender<Duration>,
     /// Since when each question for the user could be told about: the trust
     /// was there and the assistant on, all that time. Only in memory, so a
     /// restart counts from zero.
@@ -248,7 +250,7 @@ impl Default for Outbox {
             attempt: Mutex::default(),
             turn: tokio::sync::Mutex::default(),
             stopped: watch::Sender::default(),
-            timeout: Mutex::new(ATTEMPT_TIMEOUT),
+            timeout: watch::Sender::new(ATTEMPT_TIMEOUT),
             waiting: Mutex::default(),
         }
     }
@@ -553,10 +555,24 @@ impl Orchestrator {
             text,
             call: None,
         });
-        let timeout = *self.outbox.timeout.lock().expect(LOCK_POISONED);
-        let end = tokio::time::timeout(timeout, self.run(&config, source, &input)).await;
+        let started = tokio::time::Instant::now();
+        let mut timeout = self.outbox.timeout.subscribe();
+        let out_of_time = async {
+            loop {
+                let end = started + *timeout.borrow_and_update();
+                tokio::select! {
+                    () = tokio::time::sleep_until(end) => return,
+                    _ = timeout.changed() => {}
+                }
+            }
+        };
+        let end = tokio::select! {
+            biased;
+            end = self.run(&config, source, &input) => end,
+            () = out_of_time => End::Broken(TIMED_OUT),
+        };
         let _ = std::fs::remove_file(&config);
-        end.unwrap_or(End::Broken(TIMED_OUT))
+        end
     }
 
     /// One run of the CLI, up to the end of its turn.
@@ -1300,14 +1316,17 @@ mod session_tests {
         }
 
         // Too slow, before and after the call.
-        *rig.orch.outbox.timeout.lock().unwrap() = Duration::from_millis(1500);
+        let timeout = &rig.orch.outbox.timeout;
         for (posts, state) in [(false, Failed), (true, Unknown)] {
+            timeout.send_replace(ATTEMPT_TIMEOUT);
             rig.orch.job_outgoing_send(id, out, "Yes").unwrap();
             let session = rig.session().await;
             if posts {
                 assert!(session.allows(SEND, &session.right(), "t1").await);
             }
-            rig.last(id, state).await;
+            timeout.send_replace(Duration::ZERO);
+            let late = rig.last(id, state).await;
+            assert!(posts || late.why.unwrap().contains("too long"));
             assert!(!session.allows(SEND, &session.right(), "t2").await);
         }
         // The user looked, and there it was.
@@ -1454,6 +1473,14 @@ mod session_tests {
         let dir = tempfile::tempdir().unwrap();
         let rig = open(dir.path()).await;
         let id = rig.job(TS);
+        // Only an agent asks, one the user started. Without it, the job would
+        // go to the dispatcher once its question is gone, and that asks one of
+        // its own.
+        let agent = crate::orchestrator::jobs::tests::agent(&rig.orch);
+        let agent = rig.orch.job_agent(agent).unwrap();
+        rig.orch.job_set_agent(id, agent).unwrap();
+        let started = |job: &mut Job| job.dispatch.held.clear();
+        rig.orch.jobs.edit(id, started).unwrap();
         let ask = |text: &str| -> QuestionId {
             let options = ["Blue".to_string(), "Red".to_string()];
             let to = QuestionTo::Colleague;

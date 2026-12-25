@@ -3024,7 +3024,7 @@ fn fast_subagents() -> SubagentConfig {
         linger: Duration::from_secs(60),
         report_grace: Duration::from_millis(50),
         tick: Duration::from_millis(20),
-        trust_window: Duration::from_secs(3),
+        trust_window: TEST_TIMEOUT,
         adapter_id: "taskfake".to_string(),
         ..SubagentConfig::default()
     }
@@ -3202,8 +3202,8 @@ async fn a_permission_prompt_beside_the_trust_words_is_not_reported_as_one() {
     })
     .await
     .expect("the prompt is drawn");
-    // Past the whole trust window (3 s here).
-    sleep(Duration::from_millis(3500)).await;
+    // Some looks at it later (one every 200 ms).
+    sleep(Duration::from_secs(1)).await;
     assert!(!orch.agents_awaiting_input().contains_key(&id));
     let out = orch.tail_text(id, 4096).await.expect("tail");
     assert!(!out.contains("typed:"), "nothing typed: {out}");
