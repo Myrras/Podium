@@ -3,7 +3,7 @@
  * Windows the WSL backend), Agents
  * (per-adapter command override + default arguments, the argument merge
  * mode, and when exited agents are removed), Assistant (autonomy mode, rules,
- * desktop notifications, external polling, trusted colleagues), and
+ * desktop notifications, Slack and Teams, trusted colleagues), and
  * MCP (one-click registration of the stdio bridge with external clients like
  * Claude Code and Auggie).
  */
@@ -483,7 +483,7 @@ function AssistantTab() {
       </section>
 
       <section className={styles.section}>
-        <h3 className={styles.sectionLabel}>External polling</h3>
+        <h3 className={styles.sectionLabel}>Slack and Teams</h3>
         <small className={styles.rowHelp}>
           Only what you list here is checked. Every message that waits for you
           becomes a job. A shorter interval costs more.
