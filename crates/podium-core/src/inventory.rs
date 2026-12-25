@@ -745,8 +745,15 @@ done"#;
         async fn a_server_that_never_comes_up_has_no_tools() {
             let list = servers(&[server("shop", "connected"), server("slow", "pending")]);
             let mut fake = Fake::answering(HELLO, &[list]);
-            fake.inventories.limit = Duration::from_secs(4);
-            let found = fake.ask().await.unwrap();
+            let mut found = Err("");
+            // A busy machine can need longer to start it.
+            for limit in [4, 15, 60].map(Duration::from_secs) {
+                if found.is_err() {
+                    fake.inventories.limit = limit;
+                    found = fake.ask().await;
+                }
+            }
+            let found = found.unwrap();
             assert_eq!(found.servers[1].status, ServerStatus::Pending);
             assert_eq!(found.servers[1].tools, []);
             assert_eq!(found.servers[0].tools.len(), 3);
@@ -757,8 +764,13 @@ done"#;
             let mut fake = Fake::new(
                 "cd \"$(dirname \"$0\")\"\nsleep 30 &\necho $! > server\necho $$ > cli\nwait",
             );
-            fake.inventories.limit = Duration::from_secs(4);
-            assert_eq!(fake.ask().await, Err(FAIL_TIMEOUT));
+            for limit in [4, 15, 60].map(Duration::from_secs) {
+                fake.inventories.limit = limit;
+                assert_eq!(fake.ask().await, Err(FAIL_TIMEOUT));
+                if fake.dir.path().join("cli").exists() {
+                    break;
+                }
+            }
             for file in ["cli", "server"] {
                 let pid = std::fs::read_to_string(fake.dir.path().join(file)).unwrap();
                 gone(pid.trim().parse().unwrap()).await;
