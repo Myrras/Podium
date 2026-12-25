@@ -336,8 +336,7 @@ place.
   runs in that project. Agents that still change the same files are told about
   each other once, and each thread names the other job. Your agents can see the
   other jobs in their project (`job_list`) and leave one a note (`job_handover`),
-  which you see in its thread. An agent on a colleague's job can do neither
-  before you allow changes.
+  which you see in its thread. An agent on a colleague's job can do neither.
 - **From Slack and Teams** — every message there that waits for you becomes a
   job, one per thread, in the colleague's own words (see *External check*). No
   agent starts on it, and an agent that is there gets nothing new of it, until
@@ -349,7 +348,7 @@ place.
   press **Allow changes** on the job; from then on whatever a colleague writes
   waits for you.
 - **New jobs** — Settings → Assistant → New jobs: **Start at once** (default) or
-  **Ask me first**. A job that only looks something up always starts.
+  **Ask me first**. One of yours that only looks something up always starts.
 - **What stays yours** — an agent on a job asks before it merges, makes a tag or
   a release. No agent can force-push, delete a branch on the remote, push a tag or
   push to main or master in the usual spellings; one written another way (`git -C
