@@ -35,12 +35,14 @@ in `src/ipc/jobs.ts`.
   text to the thread as an `agent` entry. Its `id` is minted by the store, and an
   answer names it, so a late click cannot answer a newer question. `to` is `you`
   or `colleague`; `options` with the index `recommended`; `terminal` means that
-  it stands in the agent's terminal and is answered there.
+  it stands in the agent's terminal and is answered there; `quotes` that a
+  colleague's words are in it.
 - `statusLine`: one line on what happens now, from the agent or Podium.
 - `seen`: whether the user has seen the latest question or result.
 - `attachments`: file names. The files themselves go to the dispatcher once.
 - `linked`: the jobs whose agents work in the same files ([Overlap](#overlap)).
-- `thread`: entries `{ id, at, from, text, picked? }`, `from` one of `you`,
+- `askerId`: the colleague's id where they asked.
+- `thread`: entries `{ id, at, from, text, picked?, quotes? }`, `from` one of `you`,
   `agent`, `dispatcher`, `colleague`, `podium`. `picked`: the user clicked this
   answer, so the words are not their own and offer no
   [rule](assistant-rules-and-check.md#rules).
@@ -291,7 +293,8 @@ is done: it routes again, or passes the message on to the agent.
 In this order, each step from the job as stored:
 
 1. **Untrusted colleague**: no model and no agent until the user clicks `Start`
-   on a question that quotes the request. Only the user's own entries count as
+   on a question that quotes the request. So it is for a job that started on
+   trust when that is gone; looked at again right before the agent starts. Only the user's own entries count as
    an answer, and here only that exact text.
 2. **Place**: the job's own project, without a model call. Otherwise the router
    picks a project, `office` (no project) or `unsure`, which asks the user.
@@ -465,8 +468,8 @@ title, and the router does not replace it. Messages of one person in a row
 become one entry.
 
 **Who said it.** The first sender is the asker (`Intake.asker`, their id). Text
-of anyone else in the thread starts with "From <name>, someone else in this
-conversation:", also when they use the asker's name. `Orchestrator::is_trusted`
+of anyone else in the thread starts with "From <name> (<id>), someone else in
+this conversation:", also when they use the asker's name. `Orchestrator::is_trusted`
 (source, sender id) says who is trusted: see [Who asks](#who-asks).
 
 **Once.** `Intake.heard` keeps the id, time and sender of each message, written
@@ -476,8 +479,9 @@ format or another thread id from the model does not bring it back.
 
 **A colleague's text waits for the user** (`DispatchNotes.held`) unless they are
 trusted or it is a follow-up of the asker, whom the user let in, for an agent
-that is running on an unfinished job. Once the user
-[allowed changes](#who-asks) all of it waits, from anyone:
+that is running on an unfinished job. From anyone it waits once the user
+[allowed changes](#who-asks), and when it would bring back an agent that the user
+stopped at work or with a question open:
 
 | Job | Question | Yes | No |
 | --- | -------- | --- | -- |
@@ -498,6 +502,13 @@ that is running on an unfinished job. Once the user
 - A question of the agent's own that was open is put back afterwards.
 - An agent that finishes meanwhile leaves the question open.
 
+**After a broken `jobs.json` or `agents.json`** the check finds the messages of
+the last two days again, or the wrong people are trusted. `assistant.lostAt` is
+that moment: a message from before it waits for the user whoever wrote it, and
+nothing goes out by itself on a job that has one. The user is told once
+(`notices_take`, a toast that stays). The assistant stays on only when what is left of `agents.json` says that
+it was.
+
 **Answered by the user.** A message that no longer waits closes its job as
 `done` with "You answered this yourself.", if no agent is on it. Not when the
 check failed or was partial (an entry was malformed, or it held 30 messages),
@@ -508,6 +519,13 @@ user reopened it, it is not closed a second time.
 **Defences at the boundary** (`jobs.rs`), for every text, name and title of a
 colleague:
 
+- `visible` takes out the characters nobody can see (also from what an agent
+  writes for a colleague): the user must see all of what they approve. The UI
+  shows a colleague's text, and Podium's question that quotes it (`quotes`), as
+  plain text: Markdown hides link targets and comments. The bubble above a desk
+  has no answer buttons for such a question.
+- Another account with the same name, trusted or known, is named in the question
+  and in Settings (`trust::name_key`). Not a look-alike in another alphabet.
 - Claude Code puts the file of an `@path` in the prompt by itself, without a
   tool or a permission. `defuse` puts U+200B after every `@` that does not follow
   a letter, digit or `_`. The router's message has `\u0040` for every `@`, also in
@@ -569,7 +587,8 @@ gone is not restored.
 - *Files*: `--restricted` keeps the file tools in the project folder, or in
   `<assistant workspace>/colleagues/<job>` without one, symlinks included.
   `agent::only_read_settings` denies the usual places of secrets inside it
-  (`SECRETS`) and Podium's data. No `CLAUDE.md`, auto-memory or hooks of the user.
+  (`SECRETS`: data by name and extension, not code such as `credentials.rs`) and
+  Podium's data. No `CLAUDE.md`, auto-memory or hooks of the user.
 - *MCP*: only `job_update`, `job_ask` and `job_done`, on every route
   (`PodiumTools::refuse`, `list_tools`) and in the allow and deny rules. What the
   agent reads can end up with the colleague, so no terminals, to-dos or notes.
@@ -586,7 +605,8 @@ session with the rights of the user's own jobs, and reads so in a message from
 Podium, since a resumed session keeps its first system prompt. Nothing a
 colleague writes changes it. From then on every message of a colleague waits for
 the user, also from the asker and from someone trusted: that trust was for an
-agent that only reads.
+agent that only reads. So does what they wrote before that the agent did not get
+yet.
 
 **Merges, tags and force pushes** come back to the user on every job, their own
 included. Force pushes and pushing a tag are denied (`PUSH_DENY_RULES`, for every agent: see [Pushes](processes-and-agents.md#pushes));
@@ -598,6 +618,72 @@ match the command's text, so another spelling gets past them. Not on Auggie.
 `live_colleague` tries it on a real Claude Code session, run by hand:
 `cargo test -p podium-core --lib live_colleague -- --ignored --nocapture`
 (`PODIUM_LIVE_PLACE=office` for one without a project).
+
+## Outbox
+
+`orchestrator/outbox.rs` writes back to the colleague who asked, in the thread
+they asked in. `JobSummary.outgoing` holds what goes out or went:
+`{ id, kind, text, state, why?, auto?, at, question?, entry? }`. The UI shows
+source, kind of conversation and both ids below a draft and a request.
+
+| `kind` | When | By itself | Otherwise |
+| ------ | ---- | --------- | --------- |
+| `onIt` | an agent started; once per thread in 24 hours | trusted, here | nothing |
+| `question` | `job_ask` to `colleague` | trusted, here, one-to-one, at most 500 characters | a draft |
+| `answer` | `reply` of `job_done` | `may_answer`, one-to-one | a draft |
+| `waits` | a question has waited 15 minutes for the user; once per job | trusted, here | nothing |
+
+"Here" is the conversation the trust was given in. One-to-one (`trust::Room`) is
+`D…` in Slack and `…@unq.gbl.spaces` in Teams: an agent wrote the text after
+reading a stranger's, and in a channel others read it and can write in the
+colleague's name. Neither a question nor an answer goes by itself once the user
+allowed changes on the job or stopped its agent. `trust::way` decides, when it
+is made and again when the post is let through. Nothing goes by itself while the
+assistant is off, or after 10 in the last hour over all jobs. A draft waits for
+the user, also when it could go by itself later.
+
+**Settings.** `assistant.onItText` in `agents.json` (0600; Settings → Assistant →
+Colleagues; empty = no "On it") and each colleague's `autoAnswer`.
+
+**One post, enforced outside the model.** Slack and Teams are only reachable
+through the MCP servers of the user's own CLI, so each message is one
+`claude -p`. It has no built-in tools; its input is JSON with `\u0040` for `@`,
+so no `@path` is read. `permissions.ask: ["mcp__*"]` goes before every `allow` and
+holds in every permission mode, and `--permission-prompt-tool` sends the question
+to Podium (`gate.rs`, `/mcp-gate`, with a key per attempt in a 0600 file). `may_post`
+lets one call through: a tool in `SENDERS` in which every value is the
+conversation, the thread or the text, byte for byte. The user's hooks are off
+(`disableAllHooks`): one could change a call or answer in Podium's place. When
+Podium cannot be reached, the CLI refuses the call.
+
+- The place comes from the job's `origin` and must look exactly like an id of
+  that source (`Address::of`). A message in a Teams *channel* needs a team id,
+  which a job does not have: only chats. In a Slack channel only in a thread,
+  or it would be a new message to everybody. Without a place the UI only offers
+  a copy (`canReach`).
+- *States*: `draft` → `sending` (stored before the CLI starts) → `posting`
+  (stored before the call is let through) → `sent`. `sent` needs that call's own
+  success (`judge`: an error of the call or at the top of its answer, never a
+  text further down); `failed` means certainly not posted. Anything else is `unknown`, and only
+  the user sends that again. After a restart `sending` is `failed` and `posting`
+  is `unknown`.
+- *Text*: `harmless` takes the mentions out of an agent's text, and for Teams the
+  tags, when it is handed in, so the user sees what goes out. What the user types
+  is left as it is. `SIGNATURE` is the last line of every message.
+- *Questions*: one that is over is dropped when it did not go out. When the
+  user does not send it, the agent reads so in a message.
+- *Loops*: the routine check is told that messages with that last line are the
+  user's own and count as a reply, if the user's own account sent them: anyone
+  can type that line. `JobSummary::sent` skips one that it lists
+  anyway, and a job on which Podium wrote is never closed as "answered".
+
+Known limits: a tool that a connector marks as "always ask" cannot run without a
+person, so it ends as `failed`. A server with other tool names is not known: add
+it to `SENDERS`.
+
+`live_every_call_comes_to_podium` proves the gate on the real CLI with a fake
+Slack server. `one_real_message` sends one to the conversation in
+`PODIUM_OUTBOX_CONVERSATION`. Both are run by hand, with `-- --ignored`.
 
 ## Seams
 

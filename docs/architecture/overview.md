@@ -13,7 +13,7 @@ podium/
 ├─ .github/workflows/          # thin callers of Myrras/rust-base@v2 (ci, pr-checks, build, integration)
 ├─ crates/podium-core/src/
 │  ├─ orchestrator.rs          # Orchestrator — THE public entry point (all mutation goes through it)
-│  ├─ orchestrator/            # its job methods: jobs.rs, dispatch.rs (gives a job its agent), office.rs (agents of jobs without a project), delivery.rs (types messages), lifecycle.rs (keeps the agent on its job), overlap.rs (agents in the same files, job_list / job_handover), intake.rs (Slack/Teams messages become jobs)
+│  ├─ orchestrator/            # its job methods: jobs.rs, dispatch.rs (gives a job its agent), office.rs (agents of jobs without a project), delivery.rs (types messages), lifecycle.rs (keeps the agent on its job), overlap.rs (agents in the same files, job_list / job_handover), intake.rs (Slack/Teams messages become jobs), trust.rs (whose requests start by themselves), outbox.rs (writes back to a colleague)
 │  ├─ project.rs               # project open/reload, cwd resolution (traversal-guarded)
 │  ├─ config.rs                # podium.yml serde types (deny_unknown_fields)
 │  ├─ process/                 # ProcessKind/Status/Spec, pty.rs (engine), scrollback.rs, supervisor.rs
@@ -26,6 +26,8 @@ podium/
 │  ├─ rules.rs                 # the user's rules (RuleStore → rules.json), converted once from assistant-memory.md
 │  ├─ proactivity.rs           # the timer of the routine check, and which agents wait for the user
 │  ├─ sweep.rs                 # the external sweep's own headless Haiku session (Slack/Teams routine check); what it finds goes to orchestrator/intake.rs
+│  ├─ gate.rs                  # what the CLI sessions of sweep.rs and orchestrator/outbox.rs may do with the user's MCP servers
+│  ├─ trust.rs                 # trusted colleagues, and what goes out to them by itself
 │  ├─ issues.rs                # the Git board: issues + PRs/MRs of a project's origin repo in Kanban columns (GitHub via `gh`, temporarily self-hosted GitLab)
 │  ├─ boards.rs                # persistent Git-board cache (BoardStore → boards.json, CachedBoard)
 │  ├─ worktree.rs              # Podium-managed git worktrees (create/list/remove under .podium/worktrees/)

@@ -301,8 +301,10 @@ async fn an_agent_on_a_job_gets_its_own_worktree_without_a_question() {
     let prompt = s.launches().pop().unwrap().0;
     assert!(prompt.contains("name its branch in your result"));
     let id = s
-        .create_from("Look at it", Some(s.webshop), colleague(true), vec![])
+        .create_from("Look at it", Some(s.webshop), colleague(false), vec![])
         .await;
+    s.question(id).await;
+    s.answer(id, "Start").await;
     s.started(id).await;
     assert_eq!(last(), IN_PLACE, "a colleague's");
     by_user().await;
@@ -564,8 +566,11 @@ async fn an_untrusted_colleague_reaches_nothing_until_the_user_says_so() {
     let prompt = &s.launches()[0].0;
     assert!(prompt.starts_with("[Added by Podium, not typed by the user]"));
 
-    // A trusted one is dispatched like the user.
+    // Nor does one who was trusted when they wrote, and is not any more.
     let id = s.create_from(text, None, colleague(true), vec![]).await;
+    assert_eq!(s.question(id).await.1, ["Start", "Cancel"]);
+    assert!(s.asked().is_empty());
+    s.answer(id, "Start").await;
     assert_eq!(project(&s.started(id).await), "webshop");
     assert_eq!(s.asked().len(), 1);
     s.stop().await;

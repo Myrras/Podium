@@ -10,7 +10,7 @@
 //! were offered come back, and anything else counts as not knowing. The memory
 //! lines themselves are never taken from the model, only their numbers.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -185,8 +185,10 @@ fn command_line(config: &RouterConfig) -> CoreResult<String> {
     ))
 }
 
-fn spawn(config: &RouterConfig) -> CoreResult<tokio::process::Child> {
-    let (shell, prefix) = match &config.cwd {
+/// Run `line`, a one-shot `claude`, in the login shell. `cwd` is created when
+/// missing.
+pub(crate) fn spawn(cwd: Option<&Path>, line: &str) -> CoreResult<tokio::process::Child> {
+    let (shell, prefix) = match cwd {
         Some(cwd) => {
             std::fs::create_dir_all(cwd)?;
             crate::platform::login_shell_in(crate::platform::wsl(), cwd)?
@@ -198,13 +200,13 @@ fn spawn(config: &RouterConfig) -> CoreResult<tokio::process::Child> {
         cmd.env_remove(key);
     }
     cmd.args(prefix)
-        .arg(command_line(config)?)
+        .arg(line)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         // Child output is never logged.
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    if let Some(cwd) = &config.cwd {
+    if let Some(cwd) = cwd {
         cmd.current_dir(cwd);
     }
     crate::platform::hide_console_window(cmd.as_std_mut());
@@ -213,7 +215,8 @@ fn spawn(config: &RouterConfig) -> CoreResult<tokio::process::Child> {
 
 /// One run of the CLI: `message` in, its closing text out.
 async fn ask(config: &RouterConfig, message: &str) -> Result<String, &'static str> {
-    let mut child = spawn(config).map_err(|e| {
+    let child = command_line(config).and_then(|line| spawn(config.cwd.as_deref(), &line));
+    let mut child = child.map_err(|e| {
         tracing::warn!("could not start the router: {e}");
         FAIL_START
     })?;

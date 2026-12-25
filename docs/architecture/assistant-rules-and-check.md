@@ -13,6 +13,8 @@ of `agents.json` (`AssistantSettings`, `assistant.rs`).
 | `proactive` | default on: "Desktop notifications" ([Notifications](#notifications)) |
 | `pollIntervalMinutes`, `sweepScope` | the [External sweep](#external-sweep) |
 | `colleagues` | whose requests start without asking ([Who asks](jobs.md#who-asks)) |
+| `onItText` | what a trusted colleague reads when an agent starts ([Outbox](jobs.md#outbox)) |
+| `lostAt` | when `jobs.json` or `agents.json` was unreadable ([Intake](jobs.md#intake)) |
 
 What the UI hears comes as `assistant:event`, a `type`-tagged `AssistantEvent`:
 
@@ -83,18 +85,16 @@ sources for anything needing the user. It runs **on Haiku in a session of
 its own** (`sweep.rs`, `SweepManager`), one
 headless child per check, `exec claude -p --input-format stream-json
 --output-format stream-json --verbose --model haiku` (`SWEEP_MODEL`)
-`--setting-sources user --permission-mode bypassPermissions
---disallowedTools Edit,MultiEdit,Write,NotebookEdit,Bash,Agent,Task,
-SendMessage,AskUserQuestion,WebFetch,WebSearch,Read,Grep,Glob,LS,mcp__podium,
-mcp__podium__<tool>…
---settings '{"permissions":{"deny":["Read(//{app_data_dir}/mcp/**)"]}}'`
+`--setting-sources user --settings … --mcp-config … --permission-prompt-tool
+mcp__podium_gate__may_call --permission-mode default --tools ToolSearch
+--disable-slash-commands --disallowedTools Edit,…,LS,mcp__podium,
+mcp__podium__<tool>…`
 plus its own short read-only identity (`--append-system-prompt`; the whole
 answer goes in the final message, since only the turn's closing `result` text is
 read), spawned through the login shell ( `--cd` in WSL mode,
-`spawn_gated`, `hide_console_window`, stderr dropped). It is passed **no
-Podium `--mcp-config`** and runs in an empty directory of its own,
+`spawn_gated`, `hide_console_window`, stderr dropped). It runs in an empty directory of its own,
 `{app_data_dir}/sweep-workspace` (created when missing; `set_launch` derives
-it and the denied `mcp` dir from the assistant's cwd, the app data dir).
+it from the assistant's cwd, the app data dir).
 The sweep runs in its own cwd (`sweep-workspace` under the app data dir), so
 Slack/Teams MCP servers must be user-scope; a local-scope server added from the
 app-data dir is invisible to it. Such a sweep has no Slack/Teams tools: the
@@ -112,23 +112,24 @@ named and its parsed messages are dropped; with neither source left no sweep
 runs. A job of a conversation that is no longer listed stays as it is.
 Settings written with the old global and type switches load; those fields are
 ignored. The scope is a wording limit,
-not an access control: the session still holds the user's full Slack/Teams
-access. That session
-also loads the user's own `podium mcp-bridge` server (the agents' route:
-spawn/stop/remove agents, ungated), whose input here is untrusted
-Slack/Teams text — so the whole `podium` server is denied: the
-server-level rule `mcp__podium` (the CLI's form for every tool of a server;
-not run against a real CLI here) and, as a second layer generated from the
-router like a lookup's, `mcp__podium__<tool>` for each tool. A bridge
-registered under another name is not covered. The sweep reads only through
-its Slack/Teams MCP servers, so every local file reader (`Read`, `Grep`,
-`Glob`, `LS`) is denied too, with `WebFetch`/`WebSearch` so an injected
-message cannot carry data out; the `--settings` deny of `Read` on the MCP
-config dir (token files, caller keys) stays as a second layer, and
-`--setting-sources user` keeps project and local settings and `CLAUDE.md`
-files out. The open surface is the user's own other MCP servers: **the sweep can still call them (Slack send, Teams
-post, …) without a prompt, and Podium cannot enforce its read-only wording
-on those; Haiku reading untrusted messages is also easy to talk into things.** Binary and cwd follow `configure_assistant`;
+not an access control: the session can read all of the user's Slack and Teams.
+
+**It can only read.** Its input is untrusted chat text and nobody watches it, so
+every call of an MCP tool comes to Podium (`gate.rs`, shared with the
+[outbox](jobs.md#outbox)), whatever the user's own settings or modes allow:
+`permissions.ask: ["mcp__*"]` goes before every `allow`, and
+`--permission-prompt-tool` sends the question to `/mcp-gate`, with a key per run
+in a 0600 file. The user's hooks are off. `gate::reads` lets a call through when
+the server's name says Slack, Teams or 365, a source of this check, and the
+tool's name has a word that reads (`search`, `read`, `list`, `get`, …) and none
+that acts (`send`, `post`, `mark`, …) or that means Outlook, a calendar or
+SharePoint, which the server of Teams has too. A tool that does not say it only reads is
+refused. A refused call does not end the check. When none was let through the
+check failed, with that as the reason; when a source was not read, it is partial.
+Its only built-in tool is `ToolSearch`. The `podium` server and the built-in
+tools are denied as well, as a second layer.
+`live_the_routine_check_only_reads` proves it on the real CLI with a fake Slack.
+Binary and cwd follow `configure_assistant`;
 `configure_sweep` (`SweepConfig`) also sets the turn timeout. **Every sweep
 spawns a fresh session** (no `--resume`, no state between sweeps) and ends it
 afterwards: stdin is closed so the CLI can stop its MCP servers, then it is

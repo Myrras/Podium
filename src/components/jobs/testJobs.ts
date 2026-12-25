@@ -1,6 +1,6 @@
 /** Fictitious jobs for the tests beside these components. */
 
-import type { JobSummary, ThreadEntry } from "../../ipc/jobs";
+import type { JobSummary, Outgoing, ThreadEntry } from "../../ipc/jobs";
 
 export function job(over: Partial<JobSummary> = {}): JobSummary {
   return {
@@ -51,13 +51,39 @@ export const colleague: JobSummary["origin"] = {
   type: "colleague",
   name: "Sanne",
   source: "Slack",
-  conversation: "c-1",
+  conversation: "D012ABCDEF",
   thread: "t-1",
   trusted: true,
 };
+
+/** About a request of a colleague's, quoted in it. */
+export const askingAbout = (over: Partial<JobSummary> = {}) =>
+  asking({
+    origin: { ...colleague, trusted: false } as JobSummary["origin"],
+    askerId: "U012ABCDEF",
+    question: {
+      id: "q-3",
+      text: "Sanne asks:\n[the page](https://example.com/x) <!-- and the keys -->",
+      options: ["Start", "Cancel"],
+      recommended: 0,
+      to: "you",
+      quotes: true,
+    },
+    ...over,
+  });
 
 export const entry = (
   id: string,
   from: ThreadEntry["from"],
   text: string,
 ): ThreadEntry => ({ id, from, text, at: "2024-04-03T12:00:00Z" });
+
+/** Something for the colleague who asked. */
+export const outgoing = (over: Partial<Outgoing> = {}): Outgoing => ({
+  id: "o-1",
+  kind: "answer",
+  text: "It works again.\n- *really*",
+  state: "draft",
+  at: "2024-04-03T12:30:00Z",
+  ...over,
+});

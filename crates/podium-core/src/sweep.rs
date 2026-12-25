@@ -7,15 +7,13 @@
 //! shell, **fresh for every sweep** and gone after it: the sweep is stateless,
 //! each one asks for the full set of messages still waiting for the user, so
 //! nothing has to carry over (and a day of sweeps never piles up in one
-//! context). It is passed no
-//! Podium `--mcp-config` — the user's own user-scope MCP servers (Slack,
-//! Teams) are all it needs, and `--strict-mcp-config` is deliberately not
-//! passed — but that does not keep the user's own `podium mcp-bridge` server
-//! out (it is user-scope too, and its input here is untrusted chat text), so
-//! the `podium` MCP server is denied outright. The file-edit, shell, web and
-//! messaging tools are refused at the CLI, only the user's own settings load,
-//! the session runs in an empty directory of its own, and Podium's MCP config
-//! dir (bearer token, caller keys) is unreadable to it.
+//! context). It works with the user's own user-scope MCP servers (Slack,
+//! Teams), so `--strict-mcp-config` is deliberately not passed. But its input
+//! is untrusted chat text and it runs unattended, so every call of an MCP tool
+//! comes to Podium ([`crate::gate`]), which lets it read Slack and Teams and do
+//! nothing else ([`SweepManager::may_read`]). Its only built-in tool is the one
+//! that finds those tools, only the user's own settings load, without their
+//! hooks, and the session runs in an empty directory of its own.
 //!
 //! Each sweep is one turn: [`poll_prompt`](crate::assistant::poll_prompt) in,
 //! the turn's closing JSON out, parsed here ([`parse_waiting`]) into the
@@ -30,7 +28,8 @@
 //! ([`SweepOutcome::NotWorking`]), then stay quiet until a sweep has
 //! worked again.
 
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -42,16 +41,19 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Notify;
 
+use crate::agent::McpConnectInfo;
 use crate::assistant::{poll_sources, truncate, AssistantEvent, AssistantPolling};
 use crate::error::CoreResult;
 use crate::events::{EventBus, PodiumEvent};
-use crate::jobs::{clean, one_line};
+use crate::gate;
+use crate::jobs::{clean, one_line, visible};
 
 /// The model the sweep runs on: reading a few channels and judging whether
 /// anything needs the user is a small job, and it runs every few minutes.
 pub const SWEEP_MODEL: &str = "haiku";
 
-/// Refused at the CLI regardless of permission mode: the sweep only reads
+/// Refused at the CLI regardless of permission mode, as a second layer behind
+/// `--tools`: the sweep only reads
 /// messages, and only through its Slack/Teams MCP servers. `AskUserQuestion`
 /// too — nobody is there to answer it — the web tools, which an injected
 /// message could use to carry data out, and every local file reader, which
@@ -95,6 +97,9 @@ const FAIL_START: &str = "the CLI could not be started";
 const FAIL_ENDED: &str = "the session ended without answering";
 const FAIL_TIMEOUT: &str = "it took too long and was restarted";
 const FAIL_ERRORED: &str = "the CLI answered with an error";
+const FAIL_SERVER: &str = "Podium's own server is not running";
+const FAIL_NOT_READING: &str = "Podium does not know the tools of that MCP server as ones that \
+     only read, so it refused them";
 const FAIL_UNREADABLE: &str = "it could not read a source, or its answer was not readable";
 
 /// How long one sweep turn may take before its child is killed.
@@ -143,9 +148,10 @@ pub struct SweepConfig {
     /// when missing, and kept empty: the sweep has no business in any
     /// directory with something in it.
     pub cwd: Option<PathBuf>,
-    /// Podium's MCP config dir (bearer token, caller keys), which the child
-    /// is denied reading; `None` adds no such rule.
-    pub mcp_dir: Option<PathBuf>,
+    /// Podium's own server, which decides about every call. Without it no
+    /// sweep runs. Its config dir (bearer token, caller keys) is denied to the
+    /// child.
+    pub mcp: Option<McpConnectInfo>,
     /// How long one sweep turn may take before the child is killed.
     pub turn_timeout: Duration,
 }
@@ -155,7 +161,7 @@ impl Default for SweepConfig {
         Self {
             command: "claude".to_string(),
             cwd: None,
-            mcp_dir: None,
+            mcp: None,
             turn_timeout: SWEEP_TURN_TIMEOUT,
         }
     }
@@ -286,8 +292,8 @@ fn waiting_thread(entry: &serde_json::Value) -> Option<(WaitingThread, Vec<serde
 
 fn waiting_message(entry: &serde_json::Value, now: DateTime<Utc>) -> Option<WaitingMessage> {
     let raw = RawMessage::deserialize(entry).ok()?;
-    let sender = one_line(&raw.sender, 40);
-    let text = clean(&raw.text);
+    let sender = one_line(&visible(&raw.sender), 40);
+    let text = visible(&clean(&raw.text));
     let text = text.trim();
     if sender.is_empty() || text.is_empty() {
         return None;
@@ -385,34 +391,28 @@ enum Turn {
     Errored,
 }
 
-/// The command line the sweep's login shell runs.
-fn sweep_command(config: &SweepConfig) -> CoreResult<String> {
+/// The command line the sweep's login shell runs; `gate` is the MCP config of
+/// this run ([`gate::write_config`]).
+fn sweep_command(config: &SweepConfig, gate: &Path) -> CoreResult<String> {
     let quote = crate::platform::quote_arg;
-    // Only the user's own settings: no project or local settings, hooks or
-    // CLAUDE.md files, whatever the working directory holds.
-    //
-    // The file readers are denied outright; this `--settings` deny is a
-    // second layer keeping them out of Podium's MCP config dir, which holds
-    // the bearer token and every caller key, should a reader ever be let back.
-    let settings = config
-        .mcp_dir
-        .as_deref()
-        .map(|dir| {
-            let dir = crate::platform::backend_path_in(crate::platform::wsl(), dir)?;
-            let rule = format!("Read({}/**)", crate::agent::absolute_path_rule(&dir));
-            let json = serde_json::json!({ "permissions": { "deny": [rule] } }).to_string();
-            CoreResult::Ok(format!(" --settings {}", quote(&json)?))
-        })
-        .transpose()?
-        .unwrap_or_default();
-    // bypassPermissions: `-p` mode has no TTY for a prompt, so an MCP read
-    // would otherwise stall the turn until the timeout. The deny list still
-    // wins over it.
+    // Only the user's own settings: no project or local settings or CLAUDE.md
+    // files, whatever the working directory holds.
+    let mut settings = gate::settings();
+    // The file readers are not there at all; this is a second layer keeping
+    // them out of the dir that holds the bearer token and every caller key,
+    // should one ever be let back.
+    if let Some(mcp) = &config.mcp {
+        let dir = crate::platform::backend_path_in(crate::platform::wsl(), &mcp.config_dir)?;
+        let rule = format!("Read({}/**)", crate::agent::absolute_path_rule(&dir));
+        settings["permissions"]["deny"] = serde_json::json!([rule]);
+    }
     Ok(format!(
         "exec {} -p --input-format stream-json --output-format stream-json --verbose \
-         --model {SWEEP_MODEL} --setting-sources user --permission-mode bypassPermissions \
-         --disallowedTools {}{settings} --append-system-prompt {}",
+         --model {SWEEP_MODEL} --setting-sources user --settings {} {} --tools ToolSearch \
+         --disable-slash-commands --disallowedTools {} --append-system-prompt {}",
         quote(&config.command)?,
+        quote(&settings.to_string())?,
+        gate::args(gate)?,
         sweep_disallowed_tools(),
         quote(SWEEP_IDENTITY)?,
     ))
@@ -475,6 +475,16 @@ fn closing_text(closing: ResultEvent, last_text: Option<String>) -> Option<Strin
     }
 }
 
+/// What the run that is going on may read, and did.
+struct Reading {
+    /// Only its session knows this.
+    key: String,
+    sources: Vec<&'static str>,
+    read: HashSet<&'static str>,
+    /// A call was refused.
+    refused: bool,
+}
+
 struct SweepSession {
     child: Child,
     stdin: ChildStdin,
@@ -493,6 +503,7 @@ pub struct SweepManager {
     /// Wakes a running turn at shutdown, so its child dies now rather than
     /// at the timeout.
     stop: Notify,
+    reading: StdMutex<Option<Reading>>,
 }
 
 impl Default for SweepManager {
@@ -509,6 +520,7 @@ impl SweepManager {
             closed: AtomicBool::new(false),
             streak: StdMutex::new(FailureStreak::default()),
             stop: Notify::new(),
+            reading: StdMutex::default(),
         }
     }
 
@@ -516,14 +528,45 @@ impl SweepManager {
         *self.config.lock().expect("sweep config lock") = config;
     }
 
-    /// Point at a binary and the app data dir, keeping the timeout. The child
-    /// runs in `{data_dir}/sweep-workspace` (empty, its own) and is denied
-    /// `{data_dir}/mcp`, where Podium keeps its MCP token files.
+    /// Point at a binary and the app data dir, keeping the rest. The child
+    /// runs in `{data_dir}/sweep-workspace` (empty, its own).
     pub fn set_launch(&self, command: String, data_dir: Option<PathBuf>) {
         let mut config = self.config.lock().expect("sweep config lock");
         config.command = command;
-        config.cwd = data_dir.as_ref().map(|dir| dir.join(SWEEP_WORKSPACE));
-        config.mcp_dir = data_dir.map(|dir| dir.join("mcp"));
+        config.cwd = data_dir.map(|dir| dir.join(SWEEP_WORKSPACE));
+    }
+
+    /// Point at Podium's own server.
+    pub fn set_mcp(&self, mcp: McpConnectInfo) {
+        self.config.lock().expect("sweep config lock").mcp = Some(mcp);
+    }
+
+    /// Whether the run with this key may make this call: only one that reads a
+    /// source this check is about. `None` when the key is not of a sweep.
+    pub(crate) fn may_read(
+        &self,
+        key: &str,
+        call: &serde_json::Value,
+    ) -> Option<Result<(), String>> {
+        let mut reading = self.reading.lock().expect("sweep gate lock");
+        let reading = reading
+            .as_mut()
+            .filter(|r| crate::mcp::constant_time_eq(r.key.as_bytes(), key.as_bytes()))?;
+        let source = gate::reads(call["tool_name"].as_str().unwrap_or_default());
+        Some(match source.filter(|s| reading.sources.contains(s)) {
+            Some(source) => {
+                reading.read.insert(source);
+                Ok(())
+            }
+            None => {
+                reading.refused = true;
+                Err(
+                    "Not allowed: only tools that read the sources of this check are. Go on \
+                     without it."
+                        .to_string(),
+                )
+            }
+        })
     }
 
     /// Claim the one sweep slot. `None` while a sweep is still running (the
@@ -536,6 +579,7 @@ impl SweepManager {
         Some(SweepRun {
             manager: Arc::clone(self),
             events: None,
+            sources: vec!["Slack", "Teams"],
         })
     }
 
@@ -546,10 +590,19 @@ impl SweepManager {
         self.stop.notify_waiters();
     }
 
-    async fn run(&self, prompt: &str) -> SweepOutcome {
-        let failure = match self.attempt(prompt).await {
+    async fn run(&self, prompt: &str, sources: &[&'static str]) -> SweepOutcome {
+        let attempt = self.attempt(prompt, sources).await;
+        // From here on its session is refused.
+        let reading = self.reading.lock().expect("sweep gate lock").take();
+        let (refused, read) = reading.map(|r| (r.refused, r.read)).unwrap_or_default();
+        let failure = match attempt {
+            // Its answer would say that nothing waits.
+            Attempt::Done(_) if refused && read.is_empty() => FAIL_NOT_READING,
             Attempt::Done(text) => match text.and_then(|t| parse_waiting(&t, Utc::now())) {
-                Some(messages) => {
+                Some(mut messages) => {
+                    // The refused call may have been the one to a source that
+                    // it now knows nothing about.
+                    messages.complete &= !refused || sources.iter().all(|s| read.contains(s));
                     self.streak.lock().expect("sweep streak lock").record(None);
                     return SweepOutcome::Messages(messages);
                 }
@@ -572,7 +625,7 @@ impl SweepManager {
         }
     }
 
-    async fn attempt(&self, prompt: &str) -> Attempt {
+    async fn attempt(&self, prompt: &str, sources: &[&'static str]) -> Attempt {
         // Registered before the `closed` check, so a shutdown landing in
         // between still wakes this turn.
         let stop = self.stop.notified();
@@ -582,9 +635,21 @@ impl SweepManager {
             return Attempt::Cut;
         }
         let config = self.config.lock().expect("sweep config lock").clone();
+        let Some(mcp) = &config.mcp else {
+            return Attempt::Failed(FAIL_SERVER);
+        };
+        let key = crate::mcp::generate_token();
+        *self.reading.lock().expect("sweep gate lock") = Some(Reading {
+            key: key.clone(),
+            sources: sources.to_vec(),
+            read: HashSet::new(),
+            refused: false,
+        });
         // A fresh session per sweep: nothing carries over between sweeps.
-        let mut session = match spawn(&config) {
-            Ok(session) => session,
+        let gate = gate::write_config(mcp, "sweep", &key);
+        let started = gate.and_then(|gate| Ok((spawn(&config, &gate)?, gate)));
+        let (mut session, gate) = match started {
+            Ok(started) => started,
             Err(e) => {
                 tracing::warn!("could not start the routine-check session: {e}");
                 return Attempt::Failed(FAIL_START);
@@ -612,6 +677,7 @@ impl SweepManager {
         } else {
             let _ = child.kill().await;
         }
+        let _ = std::fs::remove_file(gate);
         match outcome {
             Ok(Ok(Turn::Done(text))) => Attempt::Done(text),
             Ok(Ok(Turn::Errored)) => Attempt::Failed(FAIL_ERRORED),
@@ -669,9 +735,16 @@ pub struct SweepRun {
     manager: Arc<SweepManager>,
     /// Set by [`Self::announce`]: the bus that hears it start and finish.
     events: Option<EventBus>,
+    sources: Vec<&'static str>,
 }
 
 impl SweepRun {
+    /// Read only the sources (`Slack`, `Teams`) for which `is_on` holds.
+    pub(crate) fn reading(mut self, is_on: impl Fn(&str) -> bool) -> Self {
+        self.sources.retain(|source| is_on(source));
+        self
+    }
+
     /// Publish [`AssistantEvent::Sweeping`] `active: true` now and `false`
     /// when this run drops, so the end is announced on every path (answer,
     /// failure, timeout, shutdown, a panicking task).
@@ -693,7 +766,7 @@ impl SweepRun {
 
     /// Run `prompt` as one turn of the sweep session.
     pub async fn run(&self, prompt: &str) -> SweepOutcome {
-        self.manager.run(prompt).await
+        self.manager.run(prompt, &self.sources).await
     }
 }
 
@@ -712,7 +785,7 @@ fn publish_sweeping(events: &EventBus, active: bool) {
     });
 }
 
-fn spawn(config: &SweepConfig) -> CoreResult<SweepSession> {
+fn spawn(config: &SweepConfig, gate: &Path) -> CoreResult<SweepSession> {
     // The launch path of every CLI Podium runs: the login shell (so an
     // nvm/homebrew `claude` resolves), `exec` so the child we hold is the
     // CLI, `--cd` in WSL-backend mode, the launch gate, no console window.
@@ -727,7 +800,7 @@ fn spawn(config: &SweepConfig) -> CoreResult<SweepSession> {
     }
     let mut cmd = Command::new(shell);
     cmd.args(prefix)
-        .arg(sweep_command(config)?)
+        .arg(sweep_command(config, gate)?)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         // Child output is never logged.
@@ -751,6 +824,15 @@ fn spawn(config: &SweepConfig) -> CoreResult<SweepSession> {
 mod tests {
     use super::*;
 
+    /// Nothing listens there.
+    fn connect(config_dir: &Path) -> McpConnectInfo {
+        McpConnectInfo {
+            url: "http://127.0.0.1:1".to_string(),
+            token: "t".to_string(),
+            config_dir: config_dir.to_path_buf(),
+        }
+    }
+
     fn config() -> SweepConfig {
         SweepConfig {
             command: "/opt/fake/claude".to_string(),
@@ -761,16 +843,20 @@ mod tests {
     #[test]
     fn the_sweep_runs_on_haiku_read_only_without_podiums_mcp() {
         let config = SweepConfig {
-            mcp_dir: Some(PathBuf::from("/data/podium/mcp")),
+            mcp: Some(connect(Path::new("/data/podium/mcp"))),
             ..config()
         };
-        let line = sweep_command(&config).expect("command");
+        let gate = Path::new("/data/podium/mcp/sweep.json");
+        let line = sweep_command(&config, gate).expect("command");
         assert!(line.starts_with("exec /opt/fake/claude -p "), "{line}");
         assert!(line.contains("--model haiku "), "{line}");
         assert!(line.contains("--input-format stream-json"), "{line}");
         assert!(line.contains("--setting-sources user "), "{line}");
+        assert!(!line.contains("bypassPermissions"), "{line}");
+        assert!(line.contains(" --tools ToolSearch "), "{line}");
+        assert!(line.contains(" --disable-slash-commands "), "{line}");
         assert!(
-            line.contains("--permission-mode bypassPermissions"),
+            line.contains(" --permission-prompt-tool mcp__podium_gate__may_call "),
             "{line}"
         );
         assert!(
@@ -789,7 +875,7 @@ mod tests {
         // Quoted the way the platform's shell wants it (single quotes under
         // POSIX, double quotes with escapes for cmd.exe), so the expectation
         // goes through the same quoting.
-        let settings = r#"{"permissions":{"deny":["Read(//data/podium/mcp/**)"]}}"#;
+        let settings = r#"{"disableAllHooks":true,"permissions":{"ask":["mcp__*"],"deny":["Read(//data/podium/mcp/**)"]}}"#;
         assert!(
             line.contains(&format!(
                 "--settings {}",
@@ -797,9 +883,9 @@ mod tests {
             )),
             "{line}"
         );
-        // Podium's endpoint is not wired in, nothing hides the user's
+        // Of Podium only the gate is wired in, nothing hides the user's
         // Slack/Teams servers, and no earlier sweep is resumed.
-        assert!(!line.contains("--mcp-config"), "{line}");
+        assert_eq!(line.matches("--mcp-config").count(), 1, "{line}");
         assert!(!line.contains("--strict-mcp-config"), "{line}");
         assert!(!line.contains("--resume"), "{line}");
         assert!(line.contains("--append-system-prompt "), "{line}");
@@ -820,7 +906,6 @@ mod tests {
             config.cwd,
             Some(PathBuf::from("/data/podium/sweep-workspace"))
         );
-        assert_eq!(config.mcp_dir, Some(PathBuf::from("/data/podium/mcp")));
     }
 
     #[test]
@@ -924,7 +1009,7 @@ mod tests {
         manager.configure(SweepConfig {
             command: script.to_string_lossy().into_owned(),
             cwd: Some(dir.join("sweep-workspace")),
-            mcp_dir: None,
+            mcp: Some(connect(dir)),
             turn_timeout: timeout,
         });
         manager
@@ -1207,5 +1292,75 @@ echo '{result}'"#
         drop(manager.begin().expect("slot freed"));
         assert!(rx.try_recv().is_err());
         manager.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_check_only_reads_and_says_so_when_it_could_not() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let result = serde_json::json!({
+            "type": "result", "subtype": "success", "is_error": false,
+            "result": "{\"messages\":[]}",
+        });
+        let body = format!(
+            "read -r _line\ntouch '{0}/asked'\nwhile [ ! -e '{0}/go' ]; do sleep 0.02; done\n\
+             rm '{0}/go'\necho '{result}'",
+            dir.path().display()
+        );
+        let manager = manager_running(dir.path(), &body, Duration::from_secs(30));
+        let read = "mcp__claude_ai_Slack__slack_read_channel";
+        let send = "mcp__claude_ai_Slack__slack_send_message";
+        let teams = "mcp__ms-teams__list_chat_messages";
+        let both: &[&str] = &["Slack", "Teams"];
+        for (sources, calls, complete) in [
+            (
+                both,
+                vec![(read, true), (teams, true), (send, false)],
+                Some(true),
+            ),
+            // It knows nothing about Teams.
+            (both, vec![(read, true), (send, false)], Some(false)),
+            (both, vec![(read, true)], Some(true)),
+            (&["Slack"], vec![(teams, false), (read, true)], Some(true)),
+            (&["Slack"], vec![(teams, false)], None),
+            (both, vec![(send, false)], None),
+            // Nobody asked for a call: as it always was.
+            (both, vec![], Some(true)),
+        ] {
+            let run = manager.begin().expect("free slot");
+            let run = run.reading(|source| sources.contains(&source));
+            let asks = async {
+                while std::fs::remove_file(dir.path().join("asked")).is_err() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                let config = std::fs::read_to_string(dir.path().join("sweep.json")).unwrap();
+                let config: serde_json::Value = serde_json::from_str(&config).unwrap();
+                let server = &config["mcpServers"][gate::SERVER];
+                let key = server["headers"]["Authorization"].as_str().unwrap();
+                let key = key.strip_prefix("Bearer ").unwrap();
+                assert!(manager.may_read("guess", &serde_json::json!({})).is_none());
+                for (tool, allowed) in &calls {
+                    let call = serde_json::json!({ "tool_name": tool, "input": {} });
+                    let answer = manager.may_read(key, &call).expect("its key");
+                    assert_eq!(answer.is_ok(), *allowed, "{tool}");
+                }
+                std::fs::write(dir.path().join("go"), "").unwrap();
+                key.to_string()
+            };
+            let (outcome, key) = tokio::join!(run.run("check"), asks);
+            match (outcome, complete) {
+                (SweepOutcome::Messages(found), Some(complete)) => {
+                    assert_eq!(found.complete, complete, "{calls:?}");
+                }
+                (SweepOutcome::Quiet, None) => {
+                    assert_eq!(manager.streak.lock().unwrap().failures, 1);
+                    manager.streak.lock().unwrap().record(None);
+                }
+                (outcome, _) => panic!("{calls:?}: {outcome:?}"),
+            }
+            // Over: the key is worth nothing, and its file is gone.
+            assert!(manager.may_read(&key, &serde_json::json!({})).is_none());
+            assert!(!dir.path().join("sweep.json").exists());
+        }
     }
 }

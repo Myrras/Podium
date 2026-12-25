@@ -70,8 +70,8 @@ describe("JobThread", () => {
     seed({ origin: colleague });
     thread = [
       entry("1", "you", "Please look"),
-      entry("2", "colleague", "[the page](https://example.com) <b>raw</b>"),
-      entry("3", "agent", "On it"),
+      entry("2", "colleague", "Hello"),
+      entry("3", "agent", "[the page](https://example.com) <b>raw</b>"),
       entry("4", "podium", "Restarted"),
     ];
     const { container } = await open();
@@ -81,6 +81,20 @@ describe("JobThread", () => {
     expect(container.querySelector("b")).toBeNull();
     await userEvent.click(screen.getByRole("link", { name: "the page" }));
     expect(openUrl).toHaveBeenCalledWith("https://example.com");
+  });
+
+  it("shows a colleague's words as they are, also where they are quoted", async () => {
+    seed({ origin: colleague });
+    const text = "[the page](https://example.com/x) <!-- a comment -->\n# more";
+    thread = [
+      entry("1", "colleague", text),
+      { ...entry("2", "agent", `Sanne asks:\n${text}`), quotes: true },
+    ];
+    const { container } = await open();
+    const [own, quoted] = [...container.querySelectorAll("[data-from] p")];
+    expect(own!.textContent).toBe(text);
+    expect(quoted!.textContent).toBe(`Sanne asks:\n${text}`);
+    expect(container.querySelector("a, h1")).toBeNull();
   });
 
   it.each(["You", "podium", "Y\u200bou ", "ADA", "Agent"])(

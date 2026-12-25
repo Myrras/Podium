@@ -36,6 +36,8 @@ export interface JobQuestion {
   to: "you" | "colleague";
   /** It stands in the agent's terminal and is answered there. */
   terminal?: boolean;
+  /** It has a colleague's words in it, all of which the user has to read. */
+  quotes?: boolean;
 }
 
 /** The project a job is about; still readable once that is closed. */
@@ -62,6 +64,26 @@ export interface ThreadEntry {
   text: string;
   /** A clicked answer: the words are not the user's own. */
   picked?: boolean;
+  /** Podium's, with a colleague's words in it: plain text. */
+  quotes?: boolean;
+}
+
+/** A message to the colleague who asked for the job. */
+export interface Outgoing {
+  id: string;
+  kind: "onIt" | "question" | "answer" | "waits";
+  text: string;
+  /** `unknown` = it may have gone out; only the user sends it again. */
+  state: "draft" | "sending" | "posting" | "sent" | "failed" | "unknown";
+  /** Why it did not go out. */
+  why?: string;
+  /** It went without the user. */
+  auto?: boolean;
+  /** When its state last changed. */
+  at: string;
+  /** The question it asks, and the thread entry of that. */
+  question?: string;
+  entry?: string;
 }
 
 /** A job without its thread: what the list and `jobs:changed` carry. */
@@ -81,6 +103,10 @@ export interface JobSummary {
   seen: boolean;
   /** The user lets the agent on a colleague's job change things. */
   changesAllowed?: boolean;
+  /** The id of the colleague who asked, where they asked. */
+  askerId?: string;
+  /** What goes out to the colleague, or went, oldest first. */
+  outgoing?: Outgoing[];
   createdAt: string;
   updatedAt: string;
 }
@@ -125,6 +151,26 @@ export function jobAnswer(
 /** Let the agent on a colleague's job change things from now on. */
 export function jobAllowChanges(id: JobId): Promise<void> {
   return invoke("job_allow_changes", { id });
+}
+
+/**
+ * Send a message to the colleague as it reads now, changed or not; also to try
+ * one again. How it goes arrives in `jobs:changed`.
+ */
+export function jobOutgoingSend(
+  id: JobId,
+  outgoingId: string,
+  text: string,
+): Promise<void> {
+  return invoke("job_outgoing_send", { id, outgoingId, text });
+}
+
+/** Leave a message unsent; one that may have gone out did. */
+export function jobOutgoingSettle(
+  id: JobId,
+  outgoingId: string,
+): Promise<void> {
+  return invoke("job_outgoing_settle", { id, outgoingId });
 }
 
 /** The user looked at the job: a `ready` one becomes `done`. */

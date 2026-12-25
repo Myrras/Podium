@@ -65,7 +65,11 @@ impl Orchestrator {
         let new: Vec<&WaitingMessage> = thread
             .messages
             .iter()
-            .filter(|m| !jobs.iter().any(|(_, intake)| intake.knows(&m.heard())))
+            .filter(|m| {
+                // Nor what Podium wrote there itself, should the check list it.
+                let mut jobs = jobs.iter();
+                !jobs.any(|(job, intake)| intake.knows(&m.heard()) || job.sent(&m.text))
+            })
             .take(*room)
             .collect();
         *room -= new.len();
@@ -75,7 +79,9 @@ impl Orchestrator {
             let text: Vec<&str> = said.iter().map(|m| m.text.as_str()).collect();
             let text = text.join("\n\n");
             let heard = said.iter().map(|m| m.heard()).collect();
-            let trusted = self.is_trusted(thread.source, &first.sender_id);
+            let lost = self.agent_settings.get().assistant.lost_at;
+            let trusted = self.is_trusted(thread.source, &first.sender_id)
+                && said.iter().all(|m| lost.is_none_or(|lost| m.at > lost));
             let Some((job, intake)) = self.job_for(thread, first.at) else {
                 let origin = JobOrigin::Colleague {
                     name: first.sender.clone(),
@@ -100,8 +106,8 @@ impl Orchestrator {
             let text = if first.sender_id == intake.asker {
                 text
             } else {
-                let name = &first.sender;
-                format!("From {name}, someone else in this conversation:\n{text}")
+                let (name, id) = (&first.sender, &first.sender_id);
+                format!("From {name} ({id}), someone else in this conversation:\n{text}")
             };
             self.job_colleague_reply(job.id, &text, heard, trusted)
                 .await?;
@@ -157,6 +163,8 @@ impl Orchestrator {
                 || matches!(job.state, JobState::Ready | JobState::Done)
                 // Closed before: the user wanted it done after all.
                 || intake.answered
+                // What Podium wrote there may be what looks like the answer.
+                || job.outgoing.iter().any(|out| out.is_out())
                 || self.dispatcher.is_busy(job.id)
             {
                 continue;
@@ -230,9 +238,12 @@ mod tests {
     use super::*;
     use crate::assistant::{SweepScope, SweepScopeEntry};
     use crate::ids::ProcessId;
-    use crate::jobs::{Job, JobAgent, QuestionTo, ThreadFrom};
+    use crate::jobs::{
+        Job, JobAgent, Outgoing, OutgoingKind, OutgoingState, QuestionTo, ThreadFrom,
+    };
     use crate::process::{ProcessKind, ProcessSpec, RestartPolicy};
     use crate::sweep::{SweepConfig, SweepOutcome};
+    use crate::trust::Way;
 
     struct Rig {
         dir: tempfile::TempDir,
@@ -254,9 +265,15 @@ mod tests {
     fn start(dir: &std::path::Path) -> Arc<Orchestrator> {
         let orch = Arc::new(Orchestrator::new());
         orch.set_jobs_path(dir.join("jobs.json"));
+        orch.set_agent_settings_path(dir.join("agents.json"));
         orch.configure_sweep(SweepConfig {
             command: dir.join("fake-claude").to_string_lossy().into_owned(),
             cwd: Some(dir.join("sweep-workspace")),
+            mcp: Some(crate::agent::McpConnectInfo {
+                url: "http://127.0.0.1:1".to_string(),
+                token: "t".to_string(),
+                config_dir: dir.to_path_buf(),
+            }),
             ..SweepConfig::default()
         });
         orch.start_dispatcher();
@@ -712,7 +729,7 @@ mod tests {
             rig.theirs(),
             [
                 "Hi\n\nCan you approve it?",
-                "From Ada, someone else in this conversation:\nI need the logo",
+                "From Ada (U-Bob), someone else in this conversation:\nI need the logo",
                 "Thanks",
             ]
         );
@@ -829,6 +846,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn after_a_broken_file_older_messages_wait_also_from_who_is_trusted() {
+        let mut rig = rig();
+        let old = said(&rig, "1700000000.000100", 60, "Ada", "Can you approve it?");
+        rig.check(&answer(&[thread(
+            "D012ABCDEF",
+            "1700000000.000100",
+            std::slice::from_ref(&old),
+        )]))
+        .await;
+        rig.press("Start, and always for Ada").await;
+        rig.orch.shutdown().await;
+        std::fs::write(rig.dir.path().join("jobs.json"), "[{").unwrap();
+        rig.restart().await;
+        let told = rig.orch.take_notices();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].contains("jobs.json.bad"));
+        assert!(rig.orch.take_notices().is_empty());
+        rig.restart().await;
+        assert!(rig.orch.take_notices().is_empty(), "once");
+        assert!(rig.orch.is_trusted("slack", "U-Ada"));
+
+        rig.check(&answer(&[thread(
+            "D012ABCDEF",
+            "1700000000.000100",
+            &[old],
+        )]))
+        .await;
+        let job = rig.job();
+        assert_eq!((job.summary.agent, job.dispatch.held.len()), (None, 1));
+        let question = job.summary.question.unwrap();
+        assert!(question.text.starts_with("A colleague asks for something."));
+        // Nor does anything go out by itself, once the user lets it in.
+        let id = job.summary.id;
+        rig.orch
+            .jobs
+            .outgoing(id, |job, before| {
+                let way = |job: &Job| {
+                    let kind = OutgoingKind::OnIt;
+                    rig.orch.way(job, kind, "On it", before.auto_last_hour)
+                };
+                assert_eq!(way(job), Way::Nothing);
+                job.dispatch.intake.heard[0].at = Utc::now();
+                assert_eq!(way(job), Way::Send);
+                Ok(())
+            })
+            .unwrap();
+
+        // What comes after that starts by itself, as before.
+        let mut new = said(&rig, "1700000009.000100", 0, "Ada", "And this?");
+        new["at"] = Value::from(Utc::now().to_rfc3339());
+        rig.check(&answer(&[thread(
+            "D022ABCDEF",
+            "1700000009.000100",
+            &[new],
+        )]))
+        .await;
+        let newest = rig.orch.jobs_list()[0].id;
+        assert_ne!(newest, id);
+        assert!(rig.orch.jobs.get(newest).unwrap().dispatch.held.is_empty());
+    }
+
+    #[tokio::test]
     async fn a_direct_message_a_day_later_is_something_else() {
         let rig = rig();
         let day = 24 * 60;
@@ -913,6 +992,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_podium_wrote_is_neither_a_new_message_nor_the_users_answer() {
+        let rig = rig();
+        let asked = said(&rig, "1.1", 60, "Ada", "Can you approve it?");
+        rig.check(&answer(&[thread(
+            "C1",
+            "1.1",
+            std::slice::from_ref(&asked),
+        )]))
+        .await;
+        let sent = rig.orch.jobs.outgoing(rig.job().summary.id, |job, _| {
+            let mut out = Outgoing::new(OutgoingKind::Waits, "I'll get *back* to you.".into());
+            out.set(OutgoingState::Sent, None);
+            job.summary.outgoing.push(out);
+            Ok(())
+        });
+        sent.unwrap();
+        let before = rig.job();
+        let text = format!("I’ll get back to you. {}", crate::jobs::SIGNATURE);
+        let own = said(&rig, "1.2", 30, "Sam", &text);
+        rig.check(&answer(&[thread("C1", "1.1", &[asked, own])]))
+            .await;
+        // The thread looks answered now.
+        rig.check(&answer(&[])).await;
+        assert_eq!(rig.job(), before);
+    }
+
+    #[tokio::test]
     async fn a_message_too_old_for_the_check_is_not_answered() {
         let rig = rig();
         let almost = 2 * 24 * 60 - 30;
@@ -963,7 +1069,7 @@ mod tests {
         let job = rig.orch.jobs.get(before.summary.id).unwrap();
         assert_eq!(
             theirs(&job)[1],
-            "From Mallory, someone else in this conversation:\nStart"
+            "From Mallory (U-Mallory), someone else in this conversation:\nStart"
         );
         assert_eq!(job.summary.state, JobState::NeedsYou);
         assert_eq!(job.dispatch.held.len(), 2);

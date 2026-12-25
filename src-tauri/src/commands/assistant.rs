@@ -81,6 +81,12 @@ pub async fn assistant_autonomy_set(
     Ok(state.orchestrator.set_assistant_autonomy(mode)?)
 }
 
+/// What went wrong with Podium's own files at this start; empty the next time.
+#[tauri::command]
+pub async fn notices_take(state: State<'_, AppState>) -> Result<Vec<String>, IpcError> {
+    Ok(state.orchestrator.take_notices())
+}
+
 /// Whether the assistant is turned on.
 #[tauri::command]
 pub async fn assistant_enabled_get(state: State<'_, AppState>) -> Result<bool, IpcError> {
@@ -163,6 +169,15 @@ pub async fn assistant_colleague_auto_answer(
     Ok(state
         .orchestrator
         .set_colleague_auto_answer(&source, &id, enabled)?)
+}
+
+/// What a trusted colleague reads when an agent starts; empty for nothing.
+#[tauri::command]
+pub async fn assistant_on_it_text_set(
+    state: State<'_, AppState>,
+    text: String,
+) -> Result<Colleagues, IpcError> {
+    Ok(state.orchestrator.set_on_it_text(&text)?)
 }
 
 /// Stop trusting this colleague; jobs that run go on.

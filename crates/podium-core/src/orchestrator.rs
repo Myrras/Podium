@@ -46,6 +46,7 @@ mod intake;
 mod jobs;
 mod lifecycle;
 mod office;
+mod outbox;
 mod overlap;
 mod trust;
 
@@ -368,6 +369,8 @@ pub struct Orchestrator {
     dispatcher: dispatch::Dispatcher,
     /// Which jobs are getting their agent back right now.
     reviving: lifecycle::Reviving,
+    /// What is on its way to a colleague.
+    outbox: outbox::Outbox,
     /// Global, cross-project agent settings (command override + default args
     /// per adapter, plus the merge mode).
     agent_settings: AgentSettingsStore,
@@ -376,6 +379,8 @@ pub struct Orchestrator {
     session_memory: SessionMemoryStore,
     /// How Podium runs the `claude` CLI for itself.
     assistant: Mutex<AssistantConfig>,
+    /// What to tell the user once the UI asks.
+    notices: Mutex<Vec<String>>,
     /// The user's rules.
     rules: crate::rules::RuleStore,
     /// The external sweep's own Haiku session ([`crate::sweep`]).
@@ -408,12 +413,14 @@ impl Orchestrator {
         Self {
             inner: Arc::new(Mutex::new(Inner::default())),
             assistant: Mutex::default(),
+            notices: Mutex::default(),
             rules: crate::rules::RuleStore::default(),
             sweep: Arc::new(SweepManager::new()),
             jobs: Arc::new(JobStore::new(events.clone())),
             answer_waiters: Mutex::default(),
             dispatcher: dispatch::Dispatcher::default(),
             reviving: Mutex::default(),
+            outbox: outbox::Outbox::default(),
             events,
             supervisor,
             adapters: AdapterRegistry::default(),
@@ -451,7 +458,16 @@ impl Orchestrator {
     /// Record how spawned agents reach the built-in MCP server. Until this
     /// is called, agents launch without MCP wiring.
     pub fn set_mcp_connect_info(&self, info: McpConnectInfo) {
+        self.sweep.set_mcp(info.clone());
         *self.mcp.lock().expect(LOCK_POISONED) = Some(info);
+    }
+
+    /// Whether the run with this key may make this call ([`crate::gate`]).
+    pub(crate) fn may_call(&self, key: &str, call: &serde_json::Value) -> Result<(), String> {
+        match self.sweep.may_read(key, call) {
+            Some(answer) => answer,
+            None => self.may_post(key, call),
+        }
     }
 
     /// Point the to-do store at its backing file (app data dir) and load it.
@@ -496,9 +512,11 @@ impl Orchestrator {
     /// (that tick is skipped) or after shutdown. See [`crate::sweep`]. The
     /// run announces itself ([`AssistantEvent::Sweeping`]) until it drops.
     pub fn begin_external_sweep(&self) -> Option<SweepRun> {
-        self.sweep
-            .begin()
-            .map(|run| run.announce(self.events.clone()))
+        let polling = self.assistant_polling();
+        self.sweep.begin().map(|run| {
+            run.reading(|source| !polling.listed_in(source).is_empty())
+                .announce(self.events.clone())
+        })
     }
 
     /// The user's rules (Settings → Assistant).
@@ -921,7 +939,14 @@ impl Orchestrator {
     /// Point the global agent settings at their backing file (app data dir)
     /// and load them. Until this is called, settings are held in memory only.
     pub fn set_agent_settings_path(&self, path: PathBuf) {
-        self.agent_settings.set_path(path);
+        if !self.agent_settings.set_path(path) {
+            self.tell_lost(
+                "Podium could not read its settings. The file is kept as agents.json.bad. Look \
+                 at Settings → Assistant: the assistant may be off, and nobody is trusted.",
+            );
+        }
+        self.jobs
+            .set_trusted(self.agent_settings.get().assistant.colleagues);
     }
 
     /// Point the remembered-sessions store at its backing file (app data
@@ -3465,6 +3490,7 @@ impl Orchestrator {
         self.inner.lock().expect(LOCK_POISONED).shutting_down = true;
         self.sweep.shutdown().await;
         self.dispatcher.stop();
+        self.outbox.stop();
         if self.agent_settings.get().remember_sessions {
             self.capture_agent_sessions().await;
         }

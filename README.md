@@ -346,7 +346,20 @@ place.
   or under Settings → Assistant → Colleagues: an agent then starts at once on what
   they ask. An agent on a colleague's job can only read, trusted or not, until you
   press **Allow changes** on the job; from then on whatever a colleague writes
-  waits for you.
+  waits for you, and so it does after you stopped the agent. The question and
+  Settings show where someone writes and their id, and warn when another account
+  has the same name.
+- **Writing back** — the agent on a colleague's job drafts its answer, and its
+  questions for them, in the job: **Send**, **Edit** or **Don't send**. It goes
+  out in your name through your own Slack or Teams server, in the same thread,
+  and ends with "Written by my AI assistant". To someone you trust, "On it" (your
+  own words, in Settings) and short questions go out by themselves, and answers
+  too with their switch on. An agent's own words only do so in a direct message,
+  the one where you started to trust them; in a channel or a group you press
+  Send. Podium checks every message before Claude may post it: the right place
+  and exactly this text, or nothing. When it is not sure that one went out, it
+  says so. In a channel of Teams, or outside a thread in a Slack channel, you
+  copy the text.
 - **New jobs** — Settings → Assistant → New jobs: **Start at once** (default) or
   **Ask me first**. One of yours that only looks something up always starts.
 - **What stays yours** — an agent on a job asks before it merges, makes a tag or
@@ -375,15 +388,16 @@ place.
   versions was turned into rules once and stays where it was.
 - **External check** — every 5 minutes by default, and never more often, the
   Slack channels, Slack direct messages and Teams chats you listed (through your
-  *own* MCP servers) are checked by a separate Haiku session told to only read
-  (Podium cannot enforce that on your own MCP
-  servers). Each check looks for messages from the last 2 days that ask you
+  *own* MCP servers) are checked by a separate Haiku session. It can only read
+  Slack and Teams: Podium decides about every tool it uses and refuses the rest,
+  such as sending, mail, calendars and your other servers. Each check looks for messages from the last 2 days that ask you
   something and have no reply or emoji reaction from you (where your tools show
   reactions); each thread becomes a job. You are told when the check keeps failing.
   Under **Settings → Assistant → External polling** you list what is checked,
   by name or id (`#release`, `Jane Doe`), each row with its own switch. Nothing
   listed means nothing is checked; there is no switch for all of Slack or Teams.
-  These are instructions to the checking session, not access control.
+  The list is an instruction to the checking session, not access control: it can
+  read your other conversations.
 - **Desktop notifications** — Settings → Assistant → Notifications → "Desktop
   notifications". A job that needs you or has its result notifies you while
   Podium is not in front. So do, for an agent without a job, a question, a crash
@@ -464,7 +478,7 @@ you added by hand alone.
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | **General**   | View (**Project mode** or **Floor mode**), theme (**dark**, **light**, **retro**, **glass dark**, **glass light**), reduce motion, terminal font size and shell command, notification sound (including your own file); on Windows, the WSL backend distro and whether Windows-drive projects run natively |
 | **Agents**    | Default adapter, per-adapter command override and default args, how global and `podium.yml` args merge, "suggest worktree", "remember agent sessions" — when you quit Podium, each Claude Code agent in the list, running or not, is resumed on its conversation (after a `/clear`, the one from after it, with the same limits as a restart) the next time its project opens, with its to-dos and model; off by default, not for agents whose own args pick the session, kept for 14 days, forgotten when turned off; "remove exited agents after" — minutes after its last exit that a finished, crashed or stopped agent is removed from the list, with its terminal and to-do links (default 5, `0` = never, at most 1440; terminals and services stay) |
-| **Assistant** | New jobs: start at once or ask first. Rules (each with a switch, for everywhere or one project). Desktop notifications on/off. External polling interval (off, or 5 to 60 minutes) + the Slack channels, direct messages and Teams chats to check. Colleagues: whose requests start without asking you. Their agents only read. |
+| **Assistant** | New jobs: start at once or ask first. Rules (each with a switch, for everywhere or one project). Desktop notifications on/off. External polling interval (off, or 5 to 60 minutes) + the Slack channels, direct messages and Teams chats to check. Colleagues: whose requests start without asking you (their agents only read), whether answers go to them by themselves in a direct message, and what they read when an agent starts. |
 | **Issues**    | GitHub/GitLab setups for the Git board: name, URL (`http://` kept), `gh` account or GitLab token (stored in the OS keychain)          |
 | **MCP**       | One-click registration of the stdio bridge with Claude Code, Auggie and the Claude desktop app, with an installed indicator and a copyable command |
 

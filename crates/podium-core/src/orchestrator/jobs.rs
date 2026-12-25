@@ -67,8 +67,25 @@ impl Orchestrator {
     /// Point the job store at its backing file (app data dir) and load it.
     /// Until this is called, jobs are held in memory only.
     pub fn set_jobs_path(&self, path: PathBuf) {
-        self.jobs.set_path(path);
+        if !self.jobs.set_path(path) {
+            self.agent_settings.lost();
+            self.tell_lost(
+                "Podium could not read its jobs. The file is kept as jobs.json.bad. What \
+                 colleagues wrote until now waits for you, also from who you trust.",
+            );
+        }
         self.sync_job_projects();
+    }
+
+    /// That a file was unreadable, for the UI once it is there.
+    pub(super) fn tell_lost(&self, what: &str) {
+        let mut notices = self.notices.lock().expect(LOCK_POISONED);
+        notices.push(what.to_string());
+    }
+
+    /// What the user has to be told about this start, once.
+    pub fn take_notices(&self) -> Vec<String> {
+        std::mem::take(&mut *self.notices.lock().expect(LOCK_POISONED))
     }
 
     /// Every job, newest update first.
@@ -234,7 +251,7 @@ impl Orchestrator {
     }
 
     /// End the call waiting for a question that closed without an answer.
-    fn end_wait(&self, closed: Option<QuestionId>) {
+    pub(super) fn end_wait(&self, closed: Option<QuestionId>) {
         if let Some(question) = closed {
             self.answer_waiters
                 .lock()
@@ -273,6 +290,9 @@ impl Orchestrator {
     ) -> CoreResult<QuestionId> {
         let (question, updated) = self.jobs.ask(id, text, options, recommended, to)?;
         self.end_wait(updated.closed);
+        if to == QuestionTo::Colleague {
+            self.send_draft(id);
+        }
         Ok(question)
     }
 
@@ -337,8 +357,22 @@ impl Orchestrator {
 
     /// The agent's result: the job is `ready`.
     pub(crate) fn job_finish(&self, id: JobId, result: &str) -> CoreResult<()> {
-        let updated = self.jobs.finish(id, result)?;
+        self.job_finish_with(id, result, None)
+    }
+
+    /// [`Self::job_finish`], with what the agent wrote for the colleague who
+    /// asked.
+    pub(crate) fn job_finish_with(
+        &self,
+        id: JobId,
+        result: &str,
+        reply: Option<&str>,
+    ) -> CoreResult<()> {
+        let updated = self.jobs.finish(id, result, reply)?;
         self.end_wait(updated.closed);
+        if reply.is_some() {
+            self.send_draft(id);
+        }
         Ok(())
     }
 

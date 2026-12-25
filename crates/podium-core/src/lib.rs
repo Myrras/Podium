@@ -15,6 +15,7 @@ pub mod boards;
 pub mod config;
 pub mod error;
 pub mod events;
+mod gate;
 pub mod ids;
 pub mod issues;
 pub mod jobs;
@@ -46,11 +47,13 @@ pub use assistant::{AssistantConfig, AssistantEvent, AssistantSettings, Attachme
 pub use boards::CachedBoard;
 pub use error::{CoreError, CoreResult};
 pub use events::{EventBus, PodiumEvent};
-pub use ids::{CommentId, JobId, LinkId, ProcessId, ProjectId, QuestionId, ScratchpadId, TodoId};
+pub use ids::{
+    CommentId, JobId, LinkId, OutgoingId, ProcessId, ProjectId, QuestionId, ScratchpadId, TodoId,
+};
 pub use issues::{Board, IssueProvider, IssuesOverview, ItemKind};
 pub use jobs::{
-    Job, JobAgent, JobOrigin, JobProject, JobQuestion, JobState, JobSummary, QuestionTo,
-    ThreadEntry, ThreadFrom,
+    Job, JobAgent, JobOrigin, JobProject, JobQuestion, JobState, JobSummary, Outgoing,
+    OutgoingKind, OutgoingState, QuestionTo, ThreadEntry, ThreadFrom,
 };
 pub use mcp::McpServer;
 pub use orchestrator::{

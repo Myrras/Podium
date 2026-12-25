@@ -5,7 +5,15 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import type {
   AgentSettingsDto,
@@ -118,8 +126,16 @@ const ada = {
 const sampleColleagues = {
   trusted: [ada],
   known: [
-    { job: "job-7", source: "Teams", name: "Grace", title: "Sample export" },
+    {
+      job: "job-7",
+      source: "Teams",
+      id: "8:orgid:7",
+      conversation: "19:ab@thread.v2",
+      name: "Grace",
+      title: "Sample export",
+    },
   ],
+  onItText: "On it.",
 };
 
 const invoke = vi.fn((cmd: string, args?: unknown) => {
@@ -172,7 +188,12 @@ const invoke = vi.fn((cmd: string, args?: unknown) => {
       });
     case "assistant_colleague_trust":
     case "assistant_colleague_remove":
-      return Promise.resolve({ trusted: [], known: [] });
+      return Promise.resolve({ trusted: [], known: [], onItText: "" });
+    case "assistant_on_it_text_set":
+      return Promise.resolve({
+        ...sampleColleagues,
+        onItText: (args as { text: string }).text,
+      });
     case "assistant_polling_set":
       return Promise.resolve(args);
     case "backend_settings_get":
@@ -532,6 +553,53 @@ describe("SettingsModal — Assistant tab", () => {
       source: "slack",
       id: "U01",
     });
+  });
+
+  it("shows where colleagues write by id, and warns of a name that is taken", async () => {
+    const grace = sampleColleagues.known[0]!;
+    const taken = { ...grace, job: "job-8", name: "ＡDA", id: "8" };
+    const base = invoke.getMockImplementation()!;
+    onTestFinished(() => void invoke.mockImplementation(base));
+    invoke.mockImplementation((cmd, args) =>
+      cmd === "assistant_colleagues_get"
+        ? Promise.resolve({ ...sampleColleagues, known: [grace, taken] })
+        : base(cmd, args),
+    );
+    render(<SettingsModal open onClose={() => undefined} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
+    const card = await screen.findByRole("group", { name: "Ada (Slack)" });
+    expect(card).toHaveTextContent(
+      "Slack · direct message · person U01 · conversation D1",
+    );
+    expect(card).toHaveTextContent("Mind the name");
+    const pick = screen.getByLabelText("Colleague who wrote before");
+    const form = pick.closest("section")!;
+    const warnings = () => within(form).getAllByText(/Mind the name/);
+    fireEvent.change(pick, { target: { value: "job-7" } });
+    expect(form).toHaveTextContent(
+      "Teams · group chat · person 8:orgid:7 · conversation 19:ab@thread.v2",
+    );
+    expect(warnings()).toHaveLength(1); // Ada's, above
+    fireEvent.change(pick, { target: { value: "job-8" } });
+    expect(warnings()).toHaveLength(2);
+  });
+
+  it("stores what colleagues read when an agent starts, once it changed", async () => {
+    render(<SettingsModal open onClose={() => undefined} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
+    const field = await screen.findByLabelText(
+      "When an agent starts, they get",
+    );
+    expect(field).toHaveValue("On it.");
+    const sets = () =>
+      invoke.mock.calls.filter(([cmd]) => cmd === "assistant_on_it_text_set");
+    fireEvent.blur(field);
+    expect(sets()).toEqual([]);
+    fireEvent.change(field, { target: { value: "" } });
+    fireEvent.blur(field);
+    await waitFor(() =>
+      expect(sets()).toEqual([["assistant_on_it_text_set", { text: "" }]]),
+    );
   });
 
   it("offers only colleagues who wrote before, with nowhere to type an id", async () => {

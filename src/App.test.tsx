@@ -18,6 +18,7 @@ const backend = vi.hoisted(() => ({ networkingMode: null as string | null }));
 const assistant = vi.hoisted(() => ({
   subagents: [] as unknown[],
   jobs: [] as unknown[],
+  notices: [] as string[],
   setResult: true,
 }));
 
@@ -35,11 +36,13 @@ const invoke = vi.hoisted(() =>
             ? assistant.subagents
             : cmd === "jobs_list"
               ? assistant.jobs
-              : cmd === "assistant_enabled_get"
-                ? true
-                : cmd === "assistant_enabled_set"
-                  ? assistant.setResult
-                  : [],
+              : cmd === "notices_take"
+                ? assistant.notices.splice(0)
+                : cmd === "assistant_enabled_get"
+                  ? true
+                  : cmd === "assistant_enabled_set"
+                    ? assistant.setResult
+                    : [],
     ),
   ),
 );
@@ -132,6 +135,13 @@ describe("App — WSL networking warning", () => {
 });
 
 describe("App", () => {
+  it("says that a file was damaged, until the user closes it", async () => {
+    assistant.notices = ["Podium could not read its jobs."];
+    render(<App />);
+    await screen.findByText("Podium could not read its jobs.");
+    expect(useToastStore.getState().toasts).toMatchObject([{ sticky: true }]);
+  });
+
   it("renders the shell with the brand and the empty sidebar state", () => {
     render(<App />);
 

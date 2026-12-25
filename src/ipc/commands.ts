@@ -726,6 +726,11 @@ export function assistantAutonomySet(
   return invoke("assistant_autonomy_set", { mode });
 }
 
+/** What went wrong with Podium's own files at this start; told once. */
+export function noticesTake(): Promise<string[]> {
+  return invoke("notices_take");
+}
+
 /** Whether the assistant is switched on. */
 export function assistantEnabledGet(): Promise<boolean> {
   return invoke("assistant_enabled_get");
@@ -779,6 +784,11 @@ export function assistantColleagueAutoAnswer(
   enabled: boolean,
 ): Promise<Colleagues> {
   return invoke("assistant_colleague_auto_answer", { source, id, enabled });
+}
+
+/** What a trusted colleague reads when an agent starts; empty for nothing. */
+export function assistantOnItTextSet(text: string): Promise<Colleagues> {
+  return invoke("assistant_on_it_text_set", { text });
 }
 
 /** Stop trusting this colleague. */

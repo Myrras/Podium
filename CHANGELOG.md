@@ -20,6 +20,9 @@ when it merges.
 - An agent on a job makes its own git worktree when needed, without asking.
 - Trust a colleague from the question about their request or under Settings → Assistant → Colleagues: what they ask then starts at once.
 - An agent on a colleague's job can only read, until you press Allow changes on the job.
+- Answer a colleague from the job: the agent drafts its answer and its questions, and you press Send, Edit or Don't send. It goes out in your name in the same Slack or Teams conversation, and ends with "Written by my AI assistant".
+- A colleague you trust gets "On it" when an agent starts, short questions of the agent and, with a switch per person, its answers without you. What an agent writes only goes out by itself in a direct message, never in a channel or a group.
+- A question about a colleague's request shows where they write and their id, and warns when another account has the same name. What they wrote shows as plain text, without hidden characters.
 - Rules in Settings → Assistant: what the assistant remembered is now a list with a switch per rule, for everywhere or for one project. Your memory file is converted once and stays where it is. A message in a thread that starts with "always", "never" or "from now on" offers to save it as a rule.
 - Floor mode: a map with a room per project and a desk per agent, with to-dos, scratchpads, commands and services as fixtures on each room's wall, right-click menus, the agent's terminal in a modal with a single header bar (stop icon at the left; stop asks first; × closes the agent or terminal and asks first, Shift skips that; a click beside it hides the modal), and markers at the edge for rooms that need you. The Git board opens in a modal over the floor, also from a Git board button on each room's nameplate. An open to-do or scratchpad, the terminal modal and the Git board modal resize from their corner and remember their size. Choose it on first start or in Settings > General > View; Project mode stays as it was. Desks run oldest to newest; drag one onto another to reorder a room.
 - Floor mode: a front desk in the corner with the assistant's bot. Give it a job, answer the jobs that need you there, and find the finished ones in its tray. The assistant's power button sits on it. The bot reads through letters while it checks Slack and Teams.
@@ -39,6 +42,7 @@ when it merges.
 - Agents on jobs always leave merges, tags and releases to you.
 - An agent asks before it pushes or opens a PR/MR, unless your own Claude Code rules allow it.
 - Turning the assistant off no longer stops agents that are at work.
+- When Podium cannot read its settings file, it keeps it as `agents.json.bad`, tells you, and leaves the assistant off unless it can still see that it was on. Settings are saved for you only.
 
 ### Fixed
 
@@ -54,6 +58,10 @@ when it merges.
 - The list of helpers above the chat. A helper now has a job: open it for its thread and its terminal.
 - Telling the assistant that an agent may push. Say it in the job's thread, or answer the agent's question.
 - The MCP tools `spawn_subagent`, `list_subagents`, `answer_subagent`, `ask_assistant`, `report_to_assistant`, `add_response`, `update_assistant_memory` and `verify_sender`. Agents on a job use `job_update`, `job_ask` and `job_done`.
+
+### Security
+
+- The routine check of Slack and Teams can now only read them. It reads messages of others and ran with all your MCP tools allowed, so a message could talk it into sending, deleting or using your other servers. Podium now decides about every tool it uses.
 
 ## [3.6.1] - 2026-12-23
 

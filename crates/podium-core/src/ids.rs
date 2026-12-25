@@ -75,6 +75,10 @@ uuid_newtype!(
     /// Identifies one question on a job, so an answer cannot land on a later one.
     QuestionId
 );
+uuid_newtype!(
+    /// Identifies one message to a colleague, so a click cannot send a later one.
+    OutgoingId
+);
 
 #[cfg(test)]
 mod tests {

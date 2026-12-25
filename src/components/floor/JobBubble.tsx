@@ -120,6 +120,7 @@ function Bubble({
         <JobQuestion
           job={job}
           compact
+          onOpenThread={() => useFloorStore.getState().openJob(job.id)}
           onOpenTerminal={() =>
             useFloorStore.getState().openJob(job.id, "terminal")
           }

@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use podium_core::assistant::{AssistantEvent, AssistantPolling, SweepScope, SweepScopeEntry};
 use podium_core::{
-    AssistantConfig, JobOrigin, JobState, Orchestrator, PodiumEvent, ProactivityConfig,
-    ProcessKind, ProcessSpec, RestartPolicy, SweepConfig,
+    AssistantConfig, JobOrigin, JobState, McpConnectInfo, Orchestrator, PodiumEvent,
+    ProactivityConfig, ProcessKind, ProcessSpec, RestartPolicy, SweepConfig,
 };
 use tokio::sync::broadcast::Receiver;
 use tokio::time::timeout;
@@ -146,6 +146,7 @@ fn setup_in(dir: &Path, script: &str) -> Orchestrator {
         cwd: Some(dir.to_path_buf()),
         data_dir: Some(dir.to_path_buf()),
     });
+    orch.set_mcp_connect_info(no_server(dir));
     orch
 }
 
@@ -310,7 +311,12 @@ async fn the_sweep_runs_on_haiku_in_a_fresh_session_and_a_quiet_one_reaches_nobo
     ] {
         assert!(denied.contains(&tool), "{tool} not denied: {denied:?}");
     }
-    assert!(!argv.iter().any(|a| a == "--mcp-config"), "{argv:?}");
+    // Every MCP call is put to Podium, which lets it read.
+    assert_eq!(
+        arg_after(&argv, "--permission-prompt-tool").as_deref(),
+        Some("mcp__podium_gate__may_call")
+    );
+    assert_eq!(arg_after(&argv, "--tools").as_deref(), Some("ToolSearch"));
     assert!(!argv.iter().any(|a| a == "--strict-mcp-config"), "{argv:?}");
     // Only the user's own settings, plus a deny on Podium's MCP config dir.
     assert_eq!(
@@ -475,12 +481,22 @@ async fn a_source_switched_off_during_the_sweep_brings_no_jobs() {
     orch.shutdown().await;
 }
 
+/// Only its presence matters: nothing listens there.
+fn no_server(dir: &Path) -> McpConnectInfo {
+    std::fs::create_dir_all(dir.join("mcp")).expect("config dir");
+    McpConnectInfo {
+        url: "http://127.0.0.1:1".to_string(),
+        token: "t".to_string(),
+        config_dir: dir.join("mcp"),
+    }
+}
+
 /// Sweep settings for a fake CLI in `dir`, with `turn_timeout`.
 fn sweep_config(dir: &Path, turn_timeout: Duration) -> SweepConfig {
     SweepConfig {
         command: dir.join("fake-claude").to_string_lossy().into_owned(),
         cwd: Some(dir.join("sweep-workspace")),
-        mcp_dir: Some(dir.join("mcp")),
+        mcp: Some(no_server(dir)),
         turn_timeout,
     }
 }

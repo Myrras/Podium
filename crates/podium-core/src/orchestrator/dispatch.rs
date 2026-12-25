@@ -74,6 +74,12 @@ impl Dispatcher {
         self.running.lock().expect(LOCK_POISONED).contains_key(&id)
     }
 
+    /// For a task that outlives the call it starts in; `None` before
+    /// [`Orchestrator::start_dispatcher`] and once the app is gone.
+    pub(super) fn orchestrator(&self) -> Option<Arc<Orchestrator>> {
+        self.orchestrator.get().and_then(Weak::upgrade)
+    }
+
     /// End the router calls that are still going (app shutdown).
     pub(super) fn stop(&self) {
         self.stopped.send_replace(true);
@@ -129,7 +135,7 @@ impl Orchestrator {
     }
 
     fn dispatch_in_background(&self, id: JobId, attachments: Vec<Attachment>) {
-        let Some(orchestrator) = self.dispatcher.orchestrator.get().and_then(Weak::upgrade) else {
+        let Some(orchestrator) = self.dispatcher.orchestrator() else {
             tracing::warn!("a job waits: the dispatcher is not started");
             return;
         };
@@ -191,6 +197,9 @@ impl Orchestrator {
                 self.jobs.ask_about_held(id)?;
                 return Ok(());
             }
+            if self.lost_trust(&job) {
+                return self.jobs.hold_request(id);
+            }
 
             let open = self.open_projects();
             let picked = match &notes.asked {
@@ -246,6 +255,12 @@ impl Orchestrator {
             }
             return self.start_agent(id, place, &open).await;
         }
+    }
+
+    /// Whether this job started on trust alone that its asker lost since.
+    fn lost_trust(&self, job: &Job) -> bool {
+        matches!(&job.summary.origin, JobOrigin::Colleague { trusted: true, source, .. }
+            if !self.is_trusted(source, &job.dispatch.intake.asker))
     }
 
     /// Have the router pick a place, and keep the title and the memory lines
@@ -429,8 +444,15 @@ impl Orchestrator {
         };
         self.job_set_status_line(id, &status)?;
         let job = self.jobs.get(id)?;
+        // Again: the router took its time.
+        if self.lost_trust(&job) {
+            return self.jobs.hold_request(id);
+        }
         match self.spawn_job_agent(&job, &place, open).await {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                self.say_on_it(id);
+                Ok(())
+            }
             // The next run asks what to do with it.
             Err(CoreError::ShuttingDown) => Ok(()),
             Err(e) => {
@@ -888,6 +910,12 @@ fn agent_prompt(
          job_ask tool: nobody is reading this terminal. If you worked in a git worktree, name its \
          branch in your result.",
     );
+    if job.summary.origin != JobOrigin::You {
+        prompt.push_str(
+            " Give job_done a `reply` too: the answer for the colleague, in their language, that \
+             stands on its own and holds only what they asked about.",
+        );
+    }
     if successor && !job.dispatch.has_work() {
         prompt.push_str(
             "\n\nThere is nothing to do now: this was handled before, and the user opened it again. \
@@ -1002,6 +1030,35 @@ mod tests {
         assert_eq!(question(id).options, [GO_ON, "Ignore"]);
         assert_eq!(held(), 4);
         assert_eq!(orch.job_get(id).unwrap().summary.agent, None);
+    }
+
+    #[tokio::test]
+    async fn a_job_whose_asker_lost_the_trust_asks_first() {
+        let orch = started();
+        // As when it goes while the router is busy, and before that.
+        for at_the_start in [true, false] {
+            let id = orch.jobs.create("Hi", None, colleague(true), vec![]);
+            let id = id.unwrap();
+            orch.job_add_entry(id, ThreadFrom::Colleague, "And hurry")
+                .unwrap();
+            if at_the_start {
+                let place = Place::Office(SubagentKind::Full);
+                orch.start_agent(id, place, &[]).await.unwrap();
+            } else {
+                orch.dispatch_job(id, vec![]).await.unwrap();
+                idle(&orch).await;
+            }
+            let job = orch.jobs.get(id).unwrap();
+            assert_eq!(job.summary.agent, None);
+            assert_eq!(job.dispatch.held.len(), 2);
+            let question = job.summary.question.unwrap();
+            assert_eq!(question.options, [START, CANCEL]);
+            assert!(question.text.contains("not on your trusted list"));
+            assert!(question.text.contains("Hi\n\nAnd hurry"));
+            // The user's yes counts, without the trust.
+            orch.jobs.answer(id, question.id, START, false).unwrap();
+            assert!(!orch.lost_trust(&orch.jobs.get(id).unwrap()));
+        }
     }
 
     #[tokio::test]

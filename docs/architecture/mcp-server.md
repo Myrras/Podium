@@ -84,6 +84,11 @@ The same surface is served on two routes, with one bearer token.
 | `/mcp` | spawned agents and, through the stdio bridge, external apps | 35 tools. The job tools are left out for a caller without a key of its own, and `job_list` and `job_handover` for an agent on a job without a project, or on a colleague's once the user allowed changes. Until then an agent on a [colleague's job](jobs.md#who-asks) has only the three job tools, on whatever route. |
 | `/mcp-lookup` (`mcp::LOOKUP_PATH`) | a *lookup* [helper](helpers.md) | 11 tools. It lists and runs only `subagent::unprompted_podium_tools()`: the 8 read-only tools and the three job tools (`PodiumTools::list_tools`, `refuse`). |
 
+Beside them is `/mcp-gate` (`gate.rs`), which has no tools of Podium's and does
+not take the bearer token: only the sessions that write to a colleague and check
+Slack and Teams are asked about there, each with a key of its own run
+([Outbox](jobs.md#outbox)).
+
 On the lookup route `call_tool` refuses anything else before dispatch, so a
 lookup's "no writes" holds on the server, not only through the tool names the
 CLI hides.

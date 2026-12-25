@@ -171,6 +171,22 @@ describe("jobStore", () => {
       ]);
     });
 
+    it("tells once that a question for a colleague waits to be sent", () => {
+      const out = {
+        id: "o",
+        kind: "question" as const,
+        text: "Which page?",
+        state: "draft" as const,
+        at: "2026-01-01T00:00:00Z",
+      };
+      store().applyJobs([job("a", { outgoing: [out] }), job("b")]);
+      store().applyJobs([
+        job("a", { outgoing: [{ ...out, state: "failed" }] }),
+        job("b"),
+      ]);
+      expect(pings()).toEqual([["Needs you", "Job a: Which page?"]]);
+    });
+
     it("is quiet in front of the window, with the setting off, and at startup", () => {
       focus(true);
       store().applyJobs([job("a", asks), job("b")]);

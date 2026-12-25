@@ -660,6 +660,9 @@ export interface Colleague {
 export interface KnownColleague {
   job: string;
   source: string;
+  /** Their id there, and where they wrote: only for showing. */
+  id: string;
+  conversation: string;
   name: string;
   title: string;
 }
@@ -668,6 +671,8 @@ export interface KnownColleague {
 export interface Colleagues {
   trusted: Colleague[];
   known: KnownColleague[];
+  /** What they read when an agent starts; empty for nothing. */
+  onItText: string;
 }
 
 /** Structured error every IPC command can reject with (`IpcError`). */

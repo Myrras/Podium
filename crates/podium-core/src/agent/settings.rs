@@ -8,8 +8,8 @@
 //! server-side in [`crate::Orchestrator::spawn_agent`], so every caller (the
 //! UI and agents spawning over MCP) gets the same treatment.
 //!
-//! Writes are atomic (temp file + rename); a missing or corrupt file is
-//! treated as defaults. Until [`AgentSettingsStore::set_path`] is called the
+//! Writes are atomic (temp file + rename); a missing file is
+//! treated as defaults, a corrupt one is kept as `agents.json.bad`. Until [`AgentSettingsStore::set_path`] is called the
 //! store is in-memory only (tests, or a data dir that failed to resolve).
 
 use std::collections::BTreeMap;
@@ -195,12 +195,46 @@ impl AgentSettingsStore {
     }
 
     /// Point the store at its backing file and load whatever is there. Any
-    /// in-memory settings accumulated before this call are replaced.
-    pub fn set_path(&self, path: PathBuf) {
-        let settings = load(&path);
+    /// in-memory settings accumulated before this call are replaced, except
+    /// that something was [lost](Self::lost). `false` when the file could not
+    /// be read: it is kept as `.bad`.
+    pub fn set_path(&self, path: PathBuf) -> bool {
+        // An earlier version wrote it for everyone to read.
+        #[cfg(unix)]
+        let _ =
+            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600));
+        let loaded = load(&path);
+        let readable = loaded.is_ok();
+        let (path, mut settings) = match loaded {
+            Ok(settings) => (Some(path), settings),
+            Err(left) => {
+                tracing::warn!("the settings file is unreadable, starting fresh");
+                // Else memory only, so the file survives.
+                let kept = std::fs::rename(&path, path.with_extension("json.bad"));
+                let mut settings = AgentSettings::default();
+                settings.assistant.enabled = was_enabled(&left);
+                settings.assistant.lost_at = Some(chrono::Utc::now());
+                (kept.is_ok().then_some(path), settings)
+            }
+        };
         let mut inner = self.inner.lock().expect(LOCK_POISONED);
-        inner.path = Some(path);
+        let lost_at = inner.settings.assistant.lost_at;
+        let stored = settings.assistant.lost_at;
+        settings.assistant.lost_at = lost_at.max(stored);
+        inner.path = path;
         inner.settings = settings;
+        if !readable || lost_at > stored {
+            save_or_warn(&inner);
+        }
+        readable
+    }
+
+    /// Podium's jobs were unreadable just now, see
+    /// [`AssistantSettings::lost_at`](crate::assistant::AssistantSettings).
+    pub fn lost(&self) {
+        let mut inner = self.inner.lock().expect(LOCK_POISONED);
+        inner.settings.assistant.lost_at = Some(chrono::Utc::now());
+        save_or_warn(&inner);
     }
 
     /// A clone of the current settings.
@@ -300,6 +334,14 @@ impl AgentSettingsStore {
         save(&inner).inspect_err(|_| inner.settings.assistant.colleagues = before)
     }
 
+    /// What a trusted colleague reads when an agent starts. A change that
+    /// cannot be saved is not made.
+    pub fn set_on_it_text(&self, text: String) -> CoreResult<()> {
+        let mut inner = self.inner.lock().expect(LOCK_POISONED);
+        let before = std::mem::replace(&mut inner.settings.assistant.on_it_text, text);
+        save(&inner).inspect_err(|_| inner.settings.assistant.on_it_text = before)
+    }
+
     /// Set (or clear) the global default adapter; returns the updated settings.
     /// A blank id clears it (back to the built-in default).
     pub fn set_default_adapter(&self, adapter_id: Option<String>) -> CoreResult<AgentSettings> {
@@ -346,15 +388,40 @@ impl AgentSettingsStore {
     }
 }
 
-/// Read the settings from disk; a missing or corrupt file is defaults.
-fn load(path: &Path) -> AgentSettings {
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return AgentSettings::default();
-    };
-    serde_json::from_str(&raw).unwrap_or_else(|e| {
-        tracing::warn!("agent settings file is corrupt, starting fresh: {e}");
-        AgentSettings::default()
+/// Read the settings from disk; without a file those are the defaults. `Err`
+/// with what is left of a broken one.
+fn load(path: &Path) -> Result<AgentSettings, String> {
+    match std::fs::read(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(AgentSettings::default()),
+        Err(_) => Err(String::new()),
+        Ok(raw) => {
+            serde_json::from_slice(&raw).map_err(|_| String::from_utf8_lossy(&raw).into_owned())
+        }
+    }
+}
+
+/// Whether the assistant was on, by what is left of the settings file. Off
+/// when that does not say. As text when it is no JSON any more, for a file cut
+/// off halfway: a quoted key cannot stand inside a value, where its quotes are
+/// escaped.
+fn was_enabled(left: &str) -> bool {
+    if let Ok(json) = serde_json::from_str::<serde_json::Value>(left) {
+        return json["assistant"]["enabled"] == true;
+    }
+    let found = left
+        .split_once("\"assistant\"")
+        .and_then(|(_, rest)| rest.split_once("\"enabled\""));
+    found.is_some_and(|(between, value)| {
+        let value = value.trim_start().strip_prefix(':').unwrap_or_default();
+        // Not that of an entry in one of the sweep's lists.
+        between.matches('{').count() == 1 && value.trim_start().starts_with("true")
     })
+}
+
+fn save_or_warn(inner: &Inner) {
+    if let Err(e) = save(inner) {
+        tracing::warn!("the settings could not be saved: {e}");
+    }
 }
 
 /// Atomically persist the settings: write a temp file, then rename it over the
@@ -370,7 +437,7 @@ fn save(inner: &Inner) -> CoreResult<()> {
     let json = serde_json::to_string_pretty(&inner.settings)
         .map_err(|e| CoreError::InvalidInput(format!("failed to encode agent settings: {e}")))?;
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json)?;
+    crate::agent::write_private(&tmp, &json)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
@@ -719,7 +786,65 @@ mod tests {
         std::fs::write(&file, "not json").unwrap();
 
         let store = AgentSettingsStore::new();
-        store.set_path(file);
-        assert_eq!(store.get(), AgentSettings::default());
+        assert!(!store.set_path(file.clone()));
+        let mut settings = store.get();
+        assert!(settings.assistant.lost_at.take().is_some());
+        // Not on: it may have been off.
+        assert!(!std::mem::replace(&mut settings.assistant.enabled, true));
+        assert_eq!(settings, AgentSettings::default());
+        let bad = std::fs::read_to_string(dir.path().join("agents.json.bad"));
+        assert_eq!(bad.unwrap(), "not json");
+        // And the next start knows it, too.
+        let again = AgentSettingsStore::new();
+        assert!(again.set_path(file));
+        assert_eq!(again.get(), store.get());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_user_can_read_the_file_whatever_was_there() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("agents.json");
+        let mode = || std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        std::fs::write(&file, "{}").unwrap();
+        std::fs::set_permissions(&file, PermissionsExt::from_mode(0o644)).unwrap();
+        let store = AgentSettingsStore::new();
+        assert!(store.set_path(file.clone()));
+        assert_eq!(mode(), 0o600);
+        std::fs::remove_file(&file).unwrap();
+        store.set_assistant_enabled(false).unwrap();
+        assert_eq!(mode(), 0o600);
+    }
+
+    #[test]
+    fn a_broken_file_leaves_the_assistant_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("agents.json");
+        for on in [true, false] {
+            let store = AgentSettingsStore::new();
+            store.set_path(dir.path().join("whole.json"));
+            store.set_assistant_enabled(on).unwrap();
+            let whole = std::fs::read_to_string(dir.path().join("whole.json")).unwrap();
+            let half = &whole[..whole.find("proactive").unwrap()];
+            let odd = whole.replace("\"mergeMode\": \"", "\"mergeMode\": \"no ");
+            assert_ne!(whole, odd);
+            for broken in [half, &odd] {
+                std::fs::write(&file, broken).unwrap();
+                let store = AgentSettingsStore::new();
+                assert!(!store.set_path(file.clone()));
+                assert_eq!(store.get().assistant.enabled, on, "{broken}");
+            }
+        }
+        // What is left says it of something else, or not at all.
+        for left in [
+            r#"{"assistant": {"#,
+            r#"{"assistant": {"sweepScope": {"slack": [{"enabled": true"#,
+            r#"{"other": {"enabled": true"#,
+            r#"{"assistant": {"sweepScope": {"enabled": true}}}"#,
+            "",
+        ] {
+            assert!(!was_enabled(left), "{left}");
+        }
     }
 }

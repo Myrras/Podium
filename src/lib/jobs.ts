@@ -1,4 +1,4 @@
-import type { JobId, JobSummary } from "../ipc/jobs";
+import type { JobId, JobSummary, Outgoing } from "../ipc/jobs";
 import type { ProcessId } from "../ipc/types";
 
 type Jobs = Record<JobId, JobSummary>;
@@ -11,7 +11,7 @@ export const EXAMPLE_REQUESTS = [
 ];
 
 /** As people read a name: "Y o\u200bu" and "ＹＯＵ" are "You" too. */
-const looks = (name: string) =>
+export const looks = (name: string) =>
   name
     .normalize("NFKC")
     .replace(/[\p{C}\p{Z}]/gu, "")
@@ -28,6 +28,35 @@ export function askerOf(job: JobSummary | null): string | null {
   return taken.map(looks).includes(looks(name)) ? `${name} (colleague)` : name;
 }
 
+/** What a conversation is, by its id; `null` when that does not say. */
+export function placeOf(source: string, conversation: string): string | null {
+  const ends = (end: string) => conversation.endsWith(end);
+  if (source.toLowerCase() === "slack")
+    return (
+      { D: "direct message", G: "group chat", C: "channel" }[
+        conversation.charAt(0)
+      ] ?? null
+    );
+  if (ends("@unq.gbl.spaces")) return "direct message";
+  if (ends("@thread.v2")) return "group chat";
+  if (ends("@thread.tacv2") || ends("@thread.skype")) return "channel";
+  return null;
+}
+
+/**
+ * Whether Podium can write back where this job was asked. As `Address::of` in
+ * the core, which has the last word: in a channel only in a thread.
+ */
+export function canReach({ origin }: JobSummary): boolean {
+  if (origin.type !== "colleague") return false;
+  const place = placeOf(origin.source, origin.conversation);
+  if (place !== "channel") return place !== null;
+  return (
+    origin.source.toLowerCase() === "slack" &&
+    origin.thread !== origin.conversation
+  );
+}
+
 /** The job the agent in this process works on; the latest one if it had several. */
 export function jobOfProcess(
   jobs: Jobs,
@@ -38,17 +67,29 @@ export function jobOfProcess(
   return id === undefined ? undefined : jobs[id];
 }
 
+/** The question or answer for the colleague that waits for the user, if any. */
+export function unsent(job: JobSummary): Outgoing | undefined {
+  return job.outgoing?.find(
+    (o) =>
+      (o.kind === "question" || o.kind === "answer") &&
+      (o.state === "draft" || o.state === "failed" || o.state === "unknown"),
+  );
+}
+
 /** Jobs by what they ask of the user. `order` is newest update first. */
 export function groupJobs(jobs: Jobs, order: JobId[]) {
   const all = order.flatMap((id) => jobs[id] ?? []);
-  const oldestFirst = (state: JobSummary["state"]) =>
-    all.filter((j) => j.state === state).reverse();
+  const needsUser = (j: JobSummary) =>
+    j.state === "needsYou" || (j.state !== "ready" && !!unsent(j));
   return {
     /** Waits for the user: questions, then results; the longest waiting first. */
-    forYou: [...oldestFirst("needsYou"), ...oldestFirst("ready")],
+    forYou: [
+      ...all.filter(needsUser).reverse(),
+      ...all.filter((j) => j.state === "ready").reverse(),
+    ],
     underway: all.filter(
-      (j) => j.state === "starting" || j.state === "working",
+      (j) => (j.state === "starting" || j.state === "working") && !needsUser(j),
     ),
-    done: all.filter((j) => j.state === "done"),
+    done: all.filter((j) => j.state === "done" && !needsUser(j)),
   };
 }

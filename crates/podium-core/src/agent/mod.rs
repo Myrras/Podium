@@ -767,6 +767,11 @@ const JOB_ASK_RULES: &[&str] = &[
 /// passwords and keys are kept. Nothing outside it is readable at all
 /// ([`crate::subagent::only_read_args`]), but the folder can be a home folder.
 /// Read rules also cover Grep and Glob, and what a symlink leads to.
+///
+/// A deny rule knows no exceptions, and code is called `credentials.rs` or
+/// `id_map.ts` as well. So these names go with the extensions of data, or none
+/// (which is also a folder of that name), and keys by the names that
+/// `ssh-keygen` gives them.
 const SECRETS: &[&str] = &[
     "**/.env",
     "**/.env.*",
@@ -793,8 +798,39 @@ const SECRETS: &[&str] = &[
     "**/*.key",
     "**/*.p12",
     "**/*.pfx",
+    "**/*.env",
+    "**/*.tfvars*",
+    "**/*.tfstate*",
+    "**/*.keystore",
+    "**/*.jks",
+    "**/*.kdbx",
+    "**/auth.json",
     "**/id_rsa*",
+    "**/id_dsa*",
+    "**/id_ecdsa*",
     "**/id_ed25519*",
+    "**/credentials",
+    "**/.credentials",
+    "**/*credentials*.json",
+    "**/*credentials*.y*ml*",
+    "**/*credentials*.toml",
+    "**/*credentials*.ini",
+    "**/*credentials*.txt",
+    "**/*credentials*.csv",
+    "**/*credentials*.xml",
+    "**/*credentials*.properties",
+    "**/secret",
+    "**/secrets",
+    "**/.secret",
+    "**/.secrets",
+    "**/*secret*.json",
+    "**/*secret*.y*ml*",
+    "**/*secret*.toml",
+    "**/*secret*.ini",
+    "**/*secret*.txt",
+    "**/*secret*.csv",
+    "**/*secret*.xml",
+    "**/*secret*.properties",
 ];
 
 /// The `--settings` of an agent that may only read: the job tools, no way to its secrets or Podium's data, and none of the user's notes
@@ -1252,6 +1288,57 @@ mod tests {
         #[cfg(windows)]
         {
             crate::platform::parse_windows_argv(cmd)
+        }
+    }
+
+    #[test]
+    fn secrets_are_data_and_not_code_about_them() {
+        // `*` in one name, as the CLI's rules have it.
+        fn fits(pattern: &str, name: &str) -> bool {
+            match pattern.split_once('*') {
+                None => pattern == name,
+                Some((start, rest)) => name.strip_prefix(start).is_some_and(|name| {
+                    (0..=name.len())
+                        .filter(|at| name.is_char_boundary(*at))
+                        .any(|at| fits(rest, &name[at..]))
+                }),
+            }
+        }
+        let refused = |path: &str| {
+            let names = SECRETS.iter().filter_map(|rule| rule.strip_prefix("**/"));
+            let mut names = names.filter(|rule| !rule.contains('/'));
+            names.any(|rule| path.split('/').any(|name| fits(rule, name)))
+        };
+        for secret in [
+            "prod.env",
+            "id_rsa.old",
+            "keys/id_ecdsa_sk",
+            "credentials",
+            "gcp-credentials-prod.json",
+            "config/credentials.yml.enc",
+            "client_secret_1.apps.json",
+            "k8s/secrets.yaml",
+            "secrets/db_password",
+            "infra/prod.tfvars.json",
+            "terraform.tfstate.backup",
+            "auth.json",
+            "app/release.keystore",
+            "app/release.jks",
+            "team.kdbx",
+        ] {
+            assert!(refused(secret), "{secret}");
+        }
+        for code in [
+            "src/credentials.rs",
+            "src/id_map.ts",
+            "src/id_generator.py",
+            "lib/secretStore.tsx",
+            "docs/secrets.md",
+            "src/env.ts",
+            "src/auth.ts",
+            "package.json",
+        ] {
+            assert!(!refused(code), "{code}");
         }
     }
 

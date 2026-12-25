@@ -22,16 +22,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::{Request, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
-use axum::response::Response;
-use axum::Router;
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Json, Router};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::McpConnectInfo;
 use crate::error::CoreResult;
+use crate::gate;
 use crate::orchestrator::Orchestrator;
 pub(crate) use job_tools::JOB_TOOLS;
 use tools::PodiumTools;
@@ -136,7 +138,12 @@ pub async fn start_with_answer_wait(
     let router = Router::new()
         .nest_service(LOOKUP_PATH, lookup_service)
         .nest_service(AGENT_PATH, service)
-        .layer(middleware::from_fn_with_state(auth, require_bearer));
+        .layer(middleware::from_fn_with_state(auth, require_bearer))
+        .merge(
+            Router::new()
+                .route(gate::PATH, post(ask_gate))
+                .with_state(Arc::clone(&orchestrator)),
+        );
 
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let addr = listener.local_addr()?;
@@ -196,8 +203,23 @@ async fn require_bearer(
     }
 }
 
+/// See [`gate`]. The bearer is the key of the run that asks.
+async fn ask_gate(
+    State(orchestrator): State<Arc<Orchestrator>>,
+    headers: HeaderMap,
+    Json(message): Json<serde_json::Value>,
+) -> Response {
+    let key = headers.get(header::AUTHORIZATION);
+    let key = key.and_then(|v| v.to_str().ok()?.strip_prefix("Bearer "));
+    let key = key.unwrap_or_default();
+    match gate::answer(&message, |call| orchestrator.may_call(key, call)) {
+        Some(answer) => Json(answer).into_response(),
+        None => StatusCode::ACCEPTED.into_response(),
+    }
+}
+
 /// 64 hex chars (~244 bits) from two v4 UUIDs — no extra RNG dependency.
-fn generate_token() -> String {
+pub(crate) fn generate_token() -> String {
     format!(
         "{}{}",
         uuid::Uuid::new_v4().simple(),

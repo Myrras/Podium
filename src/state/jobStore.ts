@@ -13,6 +13,8 @@ import {
   jobAnswer,
   jobCreate,
   jobGet,
+  jobOutgoingSend,
+  jobOutgoingSettle,
   jobReopen,
   jobSeen,
   jobSend,
@@ -22,6 +24,7 @@ import {
   type ThreadEntry,
 } from "../ipc/jobs";
 import type { Attachment, ProjectId } from "../ipc/types";
+import { unsent } from "../lib/jobs";
 import { notifyAssistant } from "../lib/notify";
 import { useAssistantStore } from "./assistantStore";
 import { toastError } from "./toastStore";
@@ -59,6 +62,14 @@ interface JobStoreState {
   reopen: (id: JobId) => Promise<void>;
   /** Let the agent on a colleague's job change things. */
   allowChanges: (id: JobId) => Promise<void>;
+  /** Send a message to the colleague; returns whether it is on its way. */
+  sendOutgoing: (
+    id: JobId,
+    outgoingId: string,
+    text: string,
+  ) => Promise<boolean>;
+  /** The user is done with a message to the colleague. */
+  settleOutgoing: (id: JobId, outgoingId: string) => Promise<boolean>;
   /** Event applier for `jobs:changed`. */
   applyJobs: (jobs: JobSummary[]) => void;
   /** Event applier for `jobs:entry`. */
@@ -81,7 +92,12 @@ function notifyJobs(before: Record<JobId, JobSummary>, jobs: JobSummary[]) {
   if (document.hasFocus() || !useAssistantStore.getState().proactive) return;
   for (const job of jobs) {
     const was = before[job.id]?.state;
-    if (was === undefined || was === job.state) continue;
+    if (was === undefined) continue;
+    // The agent waits for a question that only goes out once the user sends it.
+    const out = unsent(job);
+    if (out?.kind === "question" && unsent(before[job.id])?.id !== out.id)
+      notifyAssistant("Needs you", `${job.title}: ${out.text}`);
+    if (was === job.state) continue;
     if (job.state === "needsYou")
       notifyAssistant(
         "Needs you",
@@ -162,6 +178,11 @@ export const useJobStore = create<JobStoreState>((set, get) => ({
   allowChanges: async (id) => {
     await attempt("Could not allow changes", jobAllowChanges(id));
   },
+
+  sendOutgoing: (id, outgoingId, text) =>
+    attempt("Could not send it", jobOutgoingSend(id, outgoingId, text)),
+  settleOutgoing: (id, outgoingId) =>
+    attempt("Could not change the message", jobOutgoingSettle(id, outgoingId)),
 
   applyJobs: (jobs) => {
     snapshotGen++;

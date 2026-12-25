@@ -97,8 +97,8 @@ The shared skeleton (workspace shape, `justfile`, the CI callers, config files, 
 Shipped and current (v1.1.x). The counts are the source of truth: keep them in sync when you add a command or MCP tool.
 
 - ✅ **`podium-core`**: the whole domain, with the built-in MCP server (axum + rmcp streamable-HTTP, bearer auth, 35 tools). Zero Tauri dependency; unit and real-PTY/MCP integration tests on plain `cargo test`.
-- ✅ **Tauri IPC layer** (`src-tauri`): **105 commands**, per-attach terminal `Channel` streaming, global-event forwarder, locked-down CSP.
-- ✅ **Frontend** (`src/`): sidebar, work-area views, xterm.js terminals outside React, job list and Floor mode, Zustand stores, typed IPC wrappers over all 105 commands.
+- ✅ **Tauri IPC layer** (`src-tauri`): **109 commands**, per-attach terminal `Channel` streaming, global-event forwarder, locked-down CSP.
+- ✅ **Frontend** (`src/`): sidebar, work-area views, xterm.js terminals outside React, job list and Floor mode, Zustand stores, typed IPC wrappers over all 109 commands.
 
 ## Tech stack
 

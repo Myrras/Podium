@@ -10,6 +10,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import { Whereabouts } from "./jobs/Whereabouts";
 import { Modal } from "./Modal";
 import { RulesSection } from "./RulesSection";
 import { useThemeStore, type ThemeMode } from "../state/themeStore";
@@ -21,12 +22,14 @@ import {
 import { useAssistantStore } from "../state/assistantStore";
 import { useIssueStore } from "../state/issueStore";
 import { useLayoutStore } from "../state/layoutStore";
+import { looks, placeOf } from "../lib/jobs";
 import { isWindows } from "../lib/platform";
 import {
   assistantColleagueAutoAnswer,
   assistantColleagueRemove,
   assistantColleaguesGet,
   assistantColleagueTrust,
+  assistantOnItTextSet,
   agentSettingsGet,
   agentSettingsSetAdapter,
   agentSettingsSetDefaultAdapter,
@@ -571,6 +574,15 @@ function ColleaguesSection() {
   useEffect(() => run(assistantColleaguesGet()), []);
 
   const { trusted, known } = list ?? { trusted: [], known: [] };
+  const picked = known.find((k) => k.job === adding);
+  // An id is one of its source; the trusted list writes that in lower case.
+  const hasNamesake = (who: { name: string; source: string; id: string }) =>
+    [...trusted, ...known].some(
+      (o) =>
+        looks(o.name) === looks(who.name) &&
+        (o.id !== who.id ||
+          o.source.toLowerCase() !== who.source.toLowerCase()),
+    );
   return (
     <section className={styles.section}>
       <h3 className={styles.sectionLabel}>Colleagues</h3>
@@ -601,9 +613,15 @@ function ColleaguesSection() {
                 </button>
               </div>
             </div>
+            <Whereabouts
+              source={c.source}
+              conversation={c.conversation}
+              person={c.id}
+            />
+            {hasNamesake(c) && <Namesake />}
             <SettingToggle
               label="Answers go out by themselves"
-              help="Only in the conversation where you started trusting them."
+              help="Only in a direct message, the one where you started trusting them. Short questions go there by themselves too. In a channel or group everything the agent writes waits for you."
               value={c.autoAnswer}
               onChange={(enabled) =>
                 run(assistantColleagueAutoAnswer(c.source, c.id, enabled))
@@ -613,29 +631,41 @@ function ColleaguesSection() {
         );
       })}
       {known.length > 0 ? (
-        <form
-          className={styles.clientCommandRow}
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (adding) run(assistantColleagueTrust(adding));
-          }}
-        >
-          <select
-            aria-label="Colleague who wrote before"
-            value={adding}
-            onChange={(e) => setAdding(e.target.value)}
+        <>
+          <form
+            className={styles.clientCommandRow}
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (adding) run(assistantColleagueTrust(adding));
+            }}
           >
-            <option value="">Someone who wrote before…</option>
-            {known.map((k) => (
-              <option key={k.job} value={k.job}>
-                {`${k.name} (${k.source}): ${k.title}`}
-              </option>
-            ))}
-          </select>
-          <button type="submit" disabled={!adding}>
-            Add
-          </button>
-        </form>
+            <select
+              aria-label="Colleague who wrote before"
+              value={adding}
+              onChange={(e) => setAdding(e.target.value)}
+            >
+              <option value="">Someone who wrote before…</option>
+              {known.map((k) => (
+                <option key={k.job} value={k.job}>
+                  {`${k.name} (${[k.source, placeOf(k.source, k.conversation)].filter(Boolean).join(", ")}): ${k.title}`}
+                </option>
+              ))}
+            </select>
+            <button type="submit" disabled={!adding}>
+              Add
+            </button>
+          </form>
+          {picked && (
+            <div>
+              <Whereabouts
+                source={picked.source}
+                conversation={picked.conversation}
+                person={picked.id}
+              />
+              {hasNamesake(picked) && <Namesake />}
+            </div>
+          )}
+        </>
       ) : (
         list &&
         trusted.length === 0 && (
@@ -644,7 +674,34 @@ function ColleaguesSection() {
           </small>
         )
       )}
+      {list && (
+        <div className={styles.field}>
+          <label htmlFor="on-it-text">When an agent starts, they get</label>
+          <input
+            id="on-it-text"
+            key={list.onItText}
+            defaultValue={list.onItText}
+            placeholder="Nothing"
+            onBlur={(e) => {
+              if (e.target.value.trim() !== list.onItText)
+                run(assistantOnItTextSet(e.target.value));
+            }}
+          />
+          <small className={styles.rowHelp}>
+            Sent to trusted colleagues only, at most once a day in a thread.
+            Empty sends nothing.
+          </small>
+        </div>
+      )}
     </section>
+  );
+}
+
+function Namesake() {
+  return (
+    <small className={styles.rowHelp}>
+      Mind the name: another account has the same one.
+    </small>
   );
 }
 

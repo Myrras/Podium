@@ -29,7 +29,7 @@ import {
   onWorktreesChanged,
 } from "./ipc/events";
 import { onJobEntry, onJobsChanged } from "./ipc/jobs";
-import { backendWslNetworkingMode } from "./ipc/commands";
+import { backendWslNetworkingMode, noticesTake } from "./ipc/commands";
 import { isMac, isWindows } from "./lib/platform";
 import {
   applyFontSizeToTerminals,
@@ -199,6 +199,12 @@ export default function App() {
   useEffect(() => {
     void useAssistantStore.getState().loadEnabled();
     void useAssistantStore.getState().loadProactivity();
+    noticesTake()
+      .then((notices) => {
+        for (const notice of notices)
+          toastError("A file of Podium is damaged", notice, { sticky: true });
+      })
+      .catch(() => undefined);
   }, []);
 
   // Terminals are not React-rendered, so push theme/font changes into the
