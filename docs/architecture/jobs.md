@@ -191,6 +191,10 @@ per process (`drain`), which looks again every 250 ms while something waits.
   then stays in the input box and gets its Enter when the menu is gone. If the
   user meanwhile sends or clears the box, that settles the message; if they add
   to it, it goes out with their own Enter.
+- **A write that fails**: the Enter only follows text that was written whole. With
+  nothing written the message is typed again at the next look. A part stays in the
+  box like a draft of the user's: the message is `Held`, without an Enter, and is
+  typed whole once the box is empty.
 - **Ready**: Claude Code has reported a status in this run. Without one a hook
   that fired is enough after 10 s; without both, messages stay queued, since an
   Enter could accept a startup dialog. For an agent that reports nothing:

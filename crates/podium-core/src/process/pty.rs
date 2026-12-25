@@ -285,10 +285,56 @@ impl PtyProcess {
     }
 
     pub fn write(&self, bytes: &[u8]) -> CoreResult<()> {
+        self.write_counted(bytes).map_err(|(_, e)| e.into())
+    }
+
+    /// [`Self::write`]; an error also says how many bytes went in before it.
+    pub(crate) fn write_counted(&self, bytes: &[u8]) -> Result<(), (usize, std::io::Error)> {
         let mut writer = self.writer.lock().expect(LOCK_POISONED);
-        writer.write_all(bytes)?;
-        writer.flush()?;
-        Ok(())
+        let mut written = 0;
+        while written < bytes.len() {
+            match writer.write(&bytes[written..]) {
+                Ok(0) => return Err((written, std::io::ErrorKind::WriteZero.into())),
+                Ok(n) => written += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err((written, e)),
+            }
+        }
+        writer.flush().map_err(|e| (written, e))
+    }
+
+    /// The next write fails after `takes` bytes; later ones work again.
+    #[cfg(all(test, unix))]
+    pub(crate) fn fail_next_write(&self, takes: usize) {
+        struct Failing {
+            to: Box<dyn Write + Send>,
+            left: Option<usize>,
+        }
+        impl Write for Failing {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                match self.left {
+                    Some(0) => {
+                        self.left = None;
+                        Err(std::io::Error::other("broken on purpose"))
+                    }
+                    Some(left) => {
+                        let n = self.to.write(&bytes[..left.min(bytes.len())])?;
+                        self.left = Some(left - n);
+                        Ok(n)
+                    }
+                    None => self.to.write(bytes),
+                }
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.to.flush()
+            }
+        }
+        let mut writer = self.writer.lock().expect(LOCK_POISONED);
+        let to = std::mem::replace(&mut *writer, Box::new(std::io::sink()));
+        *writer = Box::new(Failing {
+            to,
+            left: Some(takes),
+        });
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> CoreResult<()> {

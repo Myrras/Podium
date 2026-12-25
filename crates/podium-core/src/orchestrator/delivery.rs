@@ -237,15 +237,17 @@ pub(super) fn worded(from: ThreadFrom, text: &str) -> String {
 
 /// Type `text` (without its Enter) and give the CLI the time to take it in.
 /// As one paste when it holds a line break or tab, which are keys otherwise.
-pub(super) async fn type_text(pty: &PtyProcess, text: &str) -> CoreResult<()> {
+/// An error says how many bytes went in before it.
+async fn type_text(pty: &PtyProcess, text: &str) -> Result<(), usize> {
     // An Enter right after a backslash is a line break.
     let end = if text.ends_with('\\') { " " } else { "" };
     let text = &format!("{text}{end}");
-    if text.contains(['\n', '\t']) {
-        pty.write(format!("\x1b[200~{text}\x1b[201~").as_bytes())?;
+    let typed = if text.contains(['\n', '\t']) {
+        pty.write_counted(format!("\x1b[200~{text}\x1b[201~").as_bytes())
     } else {
-        pty.write(text.as_bytes())?;
-    }
+        pty.write_counted(text.as_bytes())
+    };
+    typed.map_err(|(written, _)| written)?;
     tokio::time::sleep(ANSWER_ENTER_DELAY).await;
     Ok(())
 }
@@ -457,8 +459,19 @@ async fn step(inner: &Mutex<Inner>, jobs: &JobStore, id: ProcessId) -> Step {
         }
     };
     if let Some(text) = text {
-        if type_text(&pty, &text).await.is_err() {
-            return Step::Wait(Delivery::Queued);
+        if let Err(written) = type_text(&pty, &text).await {
+            if let Some(p) = inner.lock().expect(LOCK_POISONED).processes.get_mut(&id) {
+                // No Enter for this: it is not the whole message.
+                p.mail.unsent = None;
+                // A part of it stays in the box like a draft of the user's.
+                if written == 0 {
+                    p.mail.draft = Draft::default();
+                }
+            }
+            return Step::Wait(match written {
+                0 => Delivery::Queued,
+                _ => Delivery::Held,
+            });
         }
         match gate(inner, id) {
             Gate::Open { pty: now, .. } if Arc::ptr_eq(&now, &pty) => {}
@@ -669,6 +682,91 @@ impl Orchestrator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An agent that is ready and shows every byte typed to it.
+    #[cfg(unix)]
+    async fn ready() -> (Arc<Orchestrator>, ProcessId, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("fake-cli");
+        crate::test_exe::write_exe(
+            &cli,
+            "#!/bin/sh\nstty raw -echo\nprintf '\\033[?2004h'\nexec cat -v\n",
+        );
+        let orch = Arc::new(Orchestrator::new());
+        orch.set_agent_override("auggie", Some(cli.to_string_lossy().into_owned()), vec![])
+            .unwrap();
+        let project = orch.open_project(dir.path().to_path_buf()).await.unwrap();
+        let adapter = Some("auggie".to_string());
+        let id = orch
+            .spawn_agent(
+                project,
+                adapter,
+                None,
+                None,
+                vec![],
+                vec![],
+                false,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        screen_with(&orch, id, "\x1b[?2004h").await;
+        (orch, id, dir)
+    }
+
+    /// What the agent got since it was ready, once that holds `needle`.
+    #[cfg(unix)]
+    async fn screen_with(orch: &Orchestrator, id: ProcessId, needle: &str) -> String {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let screen = orch.tail_text(id, usize::MAX).await.unwrap();
+                if screen.contains(needle) {
+                    return screen.rsplit("\x1b[?2004h").next().unwrap().to_string();
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+
+    #[cfg(unix)]
+    fn fail_next_write(orch: &Orchestrator, id: ProcessId, takes: usize) {
+        let inner = orch.inner.lock().unwrap();
+        let pty = inner.processes[&id].pty.as_ref().unwrap();
+        pty.fail_next_write(takes);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_message_of_which_nothing_was_written_is_typed_again() {
+        let (orch, id, _dir) = ready().await;
+        fail_next_write(&orch, id, 0);
+        let outcome = orch.deliver(id, ThreadFrom::You, "first").await.unwrap();
+        assert_eq!(outcome, Delivery::Queued);
+        assert_eq!(screen_with(&orch, id, "^M").await, "first^M");
+        orch.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_message_written_in_part_gets_no_enter_and_waits_for_an_empty_box() {
+        let (orch, id, _dir) = ready().await;
+        fail_next_write(&orch, id, 3);
+        let outcome = orch.deliver(id, ThreadFrom::You, "first").await.unwrap();
+        assert_eq!(outcome, Delivery::Held);
+        // Answered at the next look, so there was one since the failure.
+        let outcome = orch.deliver(id, ThreadFrom::You, "second").await.unwrap();
+        assert_eq!(outcome, Delivery::Held);
+        assert_eq!(screen_with(&orch, id, "fir").await, "fir");
+
+        // The user empties the box.
+        orch.write_stdin(id, b"\x03").await.unwrap();
+        let screen = screen_with(&orch, id, "second^M").await;
+        assert_eq!(screen, "fir^Cfirst^Msecond^M");
+        orch.shutdown().await;
+    }
 
     fn draft(keys: &[&[u8]]) -> bool {
         let draft = keys
