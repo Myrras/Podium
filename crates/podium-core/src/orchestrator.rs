@@ -3516,6 +3516,7 @@ impl Orchestrator {
         let agent = self.jobs.get(id)?.summary.agent;
         let fresh = agent.and_then(|agent| agent.process_id);
         let fresh = fresh.ok_or(CoreError::ProcessNotFound)?;
+        self.jobs.goes_on(fresh);
         self.post_to_agent(id, fresh);
         Ok(fresh)
     }

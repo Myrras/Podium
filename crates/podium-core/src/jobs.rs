@@ -874,7 +874,7 @@ impl JobStore {
             let notice = put_aside(job)?;
             job.dispatch.stopped = false;
             if job.summary.state != JobState::Starting {
-                transition(&mut job.summary, JobState::Working)?;
+                transition(job, JobState::Working)?;
             }
             job.dispatch.unheard.push(entry.id);
             Ok([Some(entry), notice].into_iter().flatten())
@@ -914,7 +914,7 @@ impl JobStore {
             (decided, notice) = decide(job, answer)?;
             if decided.is_none() {
                 // Clears the question.
-                transition(&mut job.summary, JobState::Working)?;
+                transition(job, JobState::Working)?;
             }
             if decided != Some(Decision::Ignore) {
                 job.dispatch.stopped = false;
@@ -934,7 +934,8 @@ impl JobStore {
     /// that can do more than read, whoever is trusted. So it is while the user
     /// has the agent stopped, also when something else started it. Before that: from
     /// someone `trusted` it goes on, and so it does from the person the user
-    /// started the job for while its agent is at work: that closes a question
+    /// started the job for while its agent is at work, not while the user is
+    /// asked whether it goes on ([`Asked::Resume`]): that closes a question
     /// that was theirs to answer and puts a finished job back to work.
     /// Otherwise it is held, the user is asked, and there is nothing to pass
     /// on: `None`. `waiting` as for [`Self::answer`].
@@ -973,7 +974,8 @@ impl JobStore {
             marks.extend(heard);
             marks.drain(..marks.len().saturating_sub(MAX_HEARD));
             let finished = matches!(job.summary.state, JobState::Ready | JobState::Done);
-            let strange = finished || !agent_runs || another || on_trust || asks_about_held(job);
+            let at_work = agent_runs && !finished && !resume_is_asked(job);
+            let strange = !at_work || another || on_trust || asks_about_held(job);
             hold = job.summary.changes_allowed || job.dispatch.stopped || (!trusted && strange);
             if hold {
                 job.dispatch.held.push(entry.id);
@@ -987,7 +989,7 @@ impl JobStore {
                 job.dispatch.unheard.push(entry.id);
             }
             if finished {
-                transition(&mut job.summary, JobState::Working)?;
+                transition(job, JobState::Working)?;
             }
             job.summary
                 .question
@@ -1099,7 +1101,7 @@ impl JobStore {
                     before.take_if(|before| before.0.to == QuestionTo::You);
                 }
             } else {
-                transition(&mut job.summary, JobState::Working)?;
+                transition(job, JobState::Working)?;
                 job.dispatch.asked = None;
             }
             let undelivered = hold_unheard(job);
@@ -1162,11 +1164,11 @@ impl JobStore {
         let mut inner = self.inner.lock().expect(LOCK_POISONED);
         let at = position(&inner, id)?;
         let mut jobs = inner.jobs.clone();
-        let job = &mut jobs[at].summary;
-        if job.state == JobState::Ready {
+        let job = &mut jobs[at];
+        if job.summary.state == JobState::Ready {
             transition(job, JobState::Done)?;
         }
-        job.seen = true;
+        job.summary.seen = true;
         if jobs[at] == inner.jobs[at] {
             return Ok(());
         }
@@ -1201,7 +1203,7 @@ impl JobStore {
                     "only a finished job can be reopened".to_string(),
                 ));
             }
-            transition(&mut job.summary, JobState::Working)?;
+            transition(job, JobState::Working)?;
             job.dispatch.stopped = false;
             Ok(None)
         })
@@ -1211,7 +1213,7 @@ impl JobStore {
     pub fn set_agent(&self, id: JobId, agent: JobAgent) -> CoreResult<Updated> {
         self.update(id, |job| {
             if job.summary.state == JobState::Starting {
-                transition(&mut job.summary, JobState::Working)?;
+                transition(job, JobState::Working)?;
             }
             job.summary.agent = Some(JobAgent {
                 name: one_line(&agent.name, MAX_LINE_CHARS),
@@ -1309,7 +1311,7 @@ impl JobStore {
                         QuestionTo::You => JobState::NeedsYou,
                         QuestionTo::Colleague => JobState::Working,
                     };
-                    transition(&mut job.summary, state)?;
+                    transition(job, state)?;
                     job.summary.question = Some(question);
                     job.dispatch.asked = asked;
                 }
@@ -1349,7 +1351,7 @@ impl JobStore {
             if job.summary.question.is_some() || (silent && !nudged) {
                 return Ok(None);
             }
-            transition(&mut job.summary, JobState::NeedsYou)?;
+            transition(job, JobState::NeedsYou)?;
             job.summary.question = Some(question);
             job.dispatch.asked = Some(match silent {
                 true => Asked::Silent,
@@ -1389,11 +1391,12 @@ impl JobStore {
         nudge
     }
 
-    /// Whether `about` still has to go to the agent.
+    /// Whether `about` still has to go to the agent. Nothing while the user is
+    /// asked whether it goes on: whatever it is told would have it do so.
     pub fn wants(&self, about: &About) -> bool {
         let inner = self.inner.lock().expect(LOCK_POISONED);
         let job = |id: &JobId| inner.jobs.iter().find(|j| j.summary.id == *id);
-        let goes_on = |id: &JobId| job(id).filter(|j| !j.dispatch.stopped);
+        let goes_on = |id: &JobId| job(id).filter(|j| !j.dispatch.stopped && !resume_is_asked(j));
         match about {
             About::Nothing => true,
             About::Entry(id, entry) => goes_on(id).is_some_and(|j| {
@@ -1548,6 +1551,13 @@ impl JobStore {
         again
     }
 
+    /// Whether the user is asked if the agent in `process` goes on.
+    pub fn waits_to_go_on(&self, process: ProcessId) -> bool {
+        let inner = self.inner.lock().expect(LOCK_POISONED);
+        let its = |j: &&Job| j.summary.agent.as_ref().and_then(|a| a.process_id) == Some(process);
+        inner.jobs.iter().find(its).is_some_and(resume_is_asked)
+    }
+
     /// The agent runs in `process` and is going on, so whether it may
     /// ([`Asked::Resume`]) is no question any more, also when that waits behind
     /// one about a colleague's text. The job, if that was asked.
@@ -1648,7 +1658,7 @@ impl JobStore {
                 out.retain(|o| o.kind != OutgoingKind::Answer || o.is_out());
                 out.push(Outgoing::new(OutgoingKind::Answer, text));
             }
-            transition(&mut job.summary, JobState::Ready)?;
+            transition(job, JobState::Ready)?;
             job.summary.question = None;
             job.dispatch.owes = Owes::Nothing;
             job.dispatch.go_on = false;
@@ -1824,9 +1834,12 @@ impl JobStore {
 /// and nothing goes back to `starting`; an agent that carries on after its
 /// result may ask or finish again. Keeps two things true: a question for the
 /// user is open only in `needsYou`, and a new question or result is unseen.
-fn transition(job: &mut JobSummary, to: JobState) -> CoreResult<()> {
+///
+/// What a question was about goes with it, or it would count for what comes
+/// after. Not without an agent: the dispatcher still has to read the answer.
+fn transition(job: &mut Job, to: JobState) -> CoreResult<()> {
     use JobState::*;
-    let allowed = match job.state {
+    let allowed = match job.summary.state {
         Starting => matches!(to, Working | NeedsYou | Ready),
         Working | NeedsYou => matches!(to, Working | NeedsYou | Ready),
         Ready | Done => matches!(to, Working | NeedsYou | Ready | Done),
@@ -1834,18 +1847,21 @@ fn transition(job: &mut JobSummary, to: JobState) -> CoreResult<()> {
     if !allowed {
         return Err(CoreError::InvalidInput(format!(
             "a job cannot go from {:?} to {to:?}",
-            job.state
+            job.summary.state
         )));
     }
     if to != NeedsYou {
-        job.question.take_if(|q| q.to == QuestionTo::You);
+        let closed = job.summary.question.take_if(|q| q.to == QuestionTo::You);
+        if closed.is_some() && job.summary.agent.is_some() {
+            job.dispatch.asked = None;
+        }
     }
     match to {
-        NeedsYou | Ready => job.seen = false,
-        Done => job.seen = true,
+        NeedsYou | Ready => job.summary.seen = false,
+        Done => job.summary.seen = true,
         Starting | Working => {}
     }
-    job.state = to;
+    job.summary.state = to;
     Ok(())
 }
 
@@ -2144,7 +2160,7 @@ fn ask_about_held(job: &mut Job, about: AboutAsker) -> CoreResult<ThreadEntry> {
     let (mut question, mut entry) = new_question(&text, &options, Some(0), QuestionTo::You)?;
     question.quotes = true;
     entry.quotes = true;
-    transition(&mut job.summary, JobState::NeedsYou)?;
+    transition(job, JobState::NeedsYou)?;
     if job.summary.agent.is_none() {
         job.summary.status_line.clear();
     }
@@ -2236,13 +2252,13 @@ fn decide(job: &mut Job, answer: &str) -> CoreResult<(Option<Decision>, Option<T
         }
         Decision::Ignore
     };
-    transition(&mut job.summary, JobState::Working)?;
+    transition(job, JobState::Working)?;
     // A yes brings the agent back as well.
     let before = before.filter(|before| !yes || before.1 != Some(Asked::Resume));
     if let Some((question, asked)) = before.map(|before| *before) {
         // A question for the colleague has its answer when that goes on.
         if question.to == QuestionTo::You {
-            transition(&mut job.summary, JobState::NeedsYou)?;
+            transition(job, JobState::NeedsYou)?;
         }
         if question.to == QuestionTo::You || !yes {
             job.summary.question = Some(question);
@@ -2281,8 +2297,8 @@ fn put_aside(job: &mut Job) -> CoreResult<Option<ThreadEntry>> {
 
 /// Done, without anything for the user to look at.
 fn close(job: &mut Job) -> CoreResult<()> {
-    transition(&mut job.summary, JobState::Ready)?;
-    transition(&mut job.summary, JobState::Done)?;
+    transition(job, JobState::Ready)?;
+    transition(job, JobState::Done)?;
     job.summary.question = None;
     job.summary.status_line.clear();
     job.dispatch.asked = None;
@@ -3025,6 +3041,38 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_that_carried_on_owes_nothing_for_its_silence_before() {
+        for writes in [true, false] {
+            let store = store();
+            let id = store
+                .create("the request", None, colleague("Alice"), vec![])
+                .unwrap();
+            store.edit(id, |job| job.dispatch.held.clear()).unwrap();
+            store.set_agent(id, agent(Some(ProcessId::new()))).unwrap();
+            store
+                .edit(id, |job| job.dispatch.owes = Owes::Result)
+                .unwrap();
+            assert!(store.nudge(id));
+            store.ask_in_terminal(id, "It stopped", true).unwrap();
+            assert_eq!(store.get(id).unwrap().dispatch.asked, Some(Asked::Silent));
+            if writes {
+                let sent = store.send(id, "Go on").unwrap();
+                store.heard(&About::Entry(id, sent.entry.unwrap()));
+            }
+            store.finish(id, "It works", None).unwrap();
+            store
+                .colleague_reply(id, "Thanks", vec![], false, true, false)
+                .unwrap();
+            let about = store.get(id).unwrap().summary.question.unwrap();
+            store.answer(id, about.id, IGNORE, false).unwrap();
+            store.reopen(id).unwrap();
+            let job = store.get(id).unwrap();
+            assert_eq!(job.summary.state, JobState::Working);
+            assert_eq!(job.dispatch.owes, Owes::Nothing, "{writes}");
+        }
+    }
+
+    #[test]
     fn a_question_of_the_agents_waits_behind_one_about_held_text() {
         for (to, answer) in [
             (QuestionTo::You, GO_ON),
@@ -3221,16 +3269,14 @@ mod tests {
             (Done, vec![Working, NeedsYou, Ready, Done]),
         ];
         let store = store();
-        let base = store.get(create(&store, "x")).unwrap().summary;
+        let base = store.get(create(&store, "x")).unwrap();
         for (from, targets) in allowed {
             for to in [Starting, Working, NeedsYou, Ready, Done] {
-                let mut job = JobSummary {
-                    state: from,
-                    ..base.clone()
-                };
+                let mut job = base.clone();
+                job.summary.state = from;
                 let result = transition(&mut job, to);
                 assert_eq!(result.is_ok(), targets.contains(&to), "{from:?} -> {to:?}");
-                assert_eq!(job.state, if result.is_ok() { to } else { from });
+                assert_eq!(job.summary.state, if result.is_ok() { to } else { from });
             }
         }
     }

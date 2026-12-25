@@ -95,6 +95,8 @@ struct Seat {
     sure: bool,
     wsl: Option<&'static WslBackend>,
     job: Option<JobSummary>,
+    /// It stands still until the user has it go on: a message would.
+    waits: bool,
 }
 
 impl Seat {
@@ -340,7 +342,8 @@ impl Orchestrator {
         // Not to one that has ended: a note starts none.
         let process = other.agent.as_ref().and_then(|agent| agent.process_id);
         let Some(process) = process.filter(|p| {
-            at_work(&other) && self.seats().iter().any(|seat| seat.process == Some(*p))
+            let there = |seat: &Seat| seat.process == Some(*p) && !seat.waits;
+            at_work(&other) && self.seats().iter().any(there)
         }) else {
             return refused(NOBODY);
         };
@@ -401,6 +404,7 @@ impl Orchestrator {
                     sure: found.is_some() || !asked,
                     folder: found.unwrap_or(start),
                     wsl,
+                    waits: self.jobs.waits_to_go_on(process),
                     job: jobs
                         .iter()
                         .find(|j| j.agent.as_ref().and_then(|a| a.process_id) == Some(process))
@@ -432,6 +436,7 @@ impl Orchestrator {
                         sure: true,
                         wsl: *wsl,
                         job: Some(job),
+                        waits: false,
                     });
                 }
             }
@@ -521,7 +526,8 @@ impl Orchestrator {
 }
 
 /// Compare the jobs in `repo` two by two. Only an agent at work is told: a
-/// message would set one that has finished to work again.
+/// message would set one that has finished, or that waits for the user to have
+/// it go on, to work again.
 fn check(watch: &mut Watch, repo: &Path, seats: &[Seat]) -> Vec<(ProcessId, String)> {
     let changed = changes(seats, &mut watch.checkouts, |job, at| {
         at == repo && unmerged(job)
@@ -538,7 +544,7 @@ fn check(watch: &mut Watch, repo: &Path, seats: &[Seat]) -> Vec<(ProcessId, Stri
                 .links
                 .insert(pair(job.id, other.id), repo.to_path_buf());
             for (seat, to, about) in [(seat, job, other), (other_seat, other, job)] {
-                let Some(process) = seat.process.filter(|_| at_work(to)) else {
+                let Some(process) = seat.process.filter(|_| at_work(to) && !seat.waits) else {
                     continue;
                 };
                 let told = watch.told.entry((to.id, about.id)).or_default();
@@ -559,7 +565,7 @@ mod tests {
     use super::super::insert_process;
     use super::*;
     use crate::ids::ProjectId;
-    use crate::jobs::{JobAgent, JobProject};
+    use crate::jobs::{Asked, JobAgent, JobProject, QuestionTo};
     use crate::process::{ProcessSpec, RestartPolicy};
 
     fn git(at: &Path, args: &[&str]) {
@@ -792,6 +798,34 @@ mod tests {
         crate::worktree::remove(None, &rig.shop(), "right", true).unwrap();
         rig.look(0);
         assert!(rig.linked(a).is_empty());
+    }
+
+    #[test]
+    fn an_agent_that_waits_for_the_user_to_go_on_is_told_after_that() {
+        let mut rig = Rig::new();
+        let (left, right) = (rig.worktree("cart"), rig.worktree("prices"));
+        let (a, b) = (
+            rig.agent("Fix the cart", &left),
+            rig.agent("Round the prices", &right),
+        );
+        write(&left, "src/cart.txt", "a\n");
+        write(&right, "src/cart.txt", "b\n");
+        let (options, to) = ([crate::jobs::GO_ON.to_string()], QuestionTo::You);
+        let about = Some(Asked::Resume);
+        let asked = rig
+            .orch
+            .jobs
+            .ask_about(b.1, "Go on?", &options, None, to, about);
+        asked.unwrap();
+        let told = |messages: Vec<(ProcessId, String)>| -> Vec<ProcessId> {
+            messages.into_iter().map(|(process, _)| process).collect()
+        };
+        assert_eq!(told(rig.turn_ends(a, 0)), [a.0]);
+        assert_eq!(rig.linked(a), [b.1]);
+        let refused = rig.orch.job_handover(a.1, b.1, "Mind the cart");
+        assert!(refused.unwrap_err().to_string().contains("no agent"));
+        rig.orch.jobs.goes_on(b.0);
+        assert_eq!(told(rig.turn_ends(a, 30)), [b.0]);
     }
 
     #[test]
