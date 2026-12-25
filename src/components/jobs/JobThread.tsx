@@ -79,6 +79,7 @@ function Thread({
   const jobs = useJobStore((s) => s.jobs);
   const thread = useJobStore((s) => s.threads[id]);
   const loadThread = useJobStore((s) => s.loadThread);
+  const resyncs = useJobStore((s) => s.resyncs);
   const seen = useJobStore((s) => s.seen);
   const reopen = useJobStore((s) => s.reopen);
   const allowChanges = useJobStore((s) => s.allowChanges);
@@ -89,7 +90,7 @@ function Thread({
 
   useEffect(() => {
     if (exists) void loadThread(id);
-  }, [id, exists, loadThread]);
+  }, [id, exists, loadThread, resyncs]);
 
   // Seen on opening, and again for what arrives while the window shows it.
   const opened = useRef(false);

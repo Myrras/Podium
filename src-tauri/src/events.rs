@@ -64,8 +64,12 @@ pub fn spawn_forwarder(app: AppHandle, orchestrator: Arc<Orchestrator>) {
                 Ok(event) => forward(&app, event),
                 Err(RecvError::Lagged(skipped)) => {
                     // Lifecycle events are tiny and rare; lagging here means
-                    // something is very wrong. The UI can resync via list_*.
+                    // something is very wrong. Said once per gap, before the
+                    // events that are left: the UI asks for its state again.
                     tracing::warn!(skipped, "event bus lagged; dropped UI events");
+                    if let Err(e) = app.emit("events:missed", ()) {
+                        tracing::warn!("failed to emit event to webview: {e}");
+                    }
                 }
                 Err(RecvError::Closed) => break,
             }

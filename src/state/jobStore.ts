@@ -38,6 +38,10 @@ let snapshotGen = 0;
 /** Same guard for `loadThread` against `jobs:entry`. */
 let entryGen = 0;
 
+/** The latest `load`, and `loadThread` per job: only its answer counts. */
+let lastLoad = 0;
+const lastThreadLoad = new Map<JobId, number>();
+
 interface JobStoreState {
   jobs: Record<JobId, JobSummary>;
   /** Newest update first. */
@@ -46,6 +50,10 @@ interface JobStoreState {
   threads: Record<JobId, ThreadEntry[]>;
   /** Load the list (on app start). */
   load: () => Promise<void>;
+  /** Goes up with every `resync`; an open thread loads itself again then. */
+  resyncs: number;
+  /** Load the list and the open thread again: events may have been missed. */
+  resync: () => void;
   /** Load one job's thread (when it is opened). */
   loadThread: (id: JobId) => Promise<void>;
   /** Create a job; returns its id, or `null` when that failed. */
@@ -76,10 +84,15 @@ interface JobStoreState {
   applyEntry: (id: JobId, entry: ThreadEntry) => void;
 }
 
-function indexed(jobs: JobSummary[]): Pick<JobStoreState, "jobs" | "order"> {
+/** The state with `list` as the jobs. */
+function withJobs(s: JobStoreState, list: JobSummary[]) {
+  const jobs = Object.fromEntries(list.map((j) => [j.id, j]));
+  // A job dropped at the cap takes its thread with it.
+  const threads = Object.entries(s.threads).filter(([id]) => jobs[id]);
   return {
-    jobs: Object.fromEntries(jobs.map((j) => [j.id, j])),
-    order: jobs.map((j) => j.id),
+    jobs,
+    order: list.map((j) => j.id),
+    threads: Object.fromEntries(threads),
   };
 }
 
@@ -125,16 +138,27 @@ export const useJobStore = create<JobStoreState>((set, get) => ({
 
   load: async () => {
     const gen = snapshotGen;
+    const mine = ++lastLoad;
     try {
       const jobs = await jobsList();
       // A snapshot that landed while this was in flight is newer.
-      if (gen === snapshotGen) set(indexed(jobs));
+      if (gen !== snapshotGen || mine !== lastLoad) return;
+      notifyJobs(get().jobs, jobs);
+      set((s) => withJobs(s, jobs));
     } catch (e) {
       toastError("Could not load jobs", toIpcError(e).message);
     }
   },
 
+  resyncs: 0,
+  resync: () => {
+    set((s) => ({ resyncs: s.resyncs + 1 }));
+    void get().load();
+  },
+
   loadThread: async (id) => {
+    const mine = (lastThreadLoad.get(id) ?? 0) + 1;
+    lastThreadLoad.set(id, mine);
     try {
       let gen: number;
       let thread: ThreadEntry[];
@@ -142,6 +166,7 @@ export const useJobStore = create<JobStoreState>((set, get) => ({
       do {
         gen = entryGen;
         thread = (await jobGet(id)).thread;
+        if (mine !== lastThreadLoad.get(id)) return;
       } while (gen !== entryGen);
       set((s) => ({ threads: { ...s.threads, [id]: thread } }));
     } catch (e) {
@@ -154,6 +179,8 @@ export const useJobStore = create<JobStoreState>((set, get) => ({
       const job = await jobCreate(text, projectId, attachments);
       // The snapshot with this job is usually here already, and newer.
       if (!get().jobs[job.id]) {
+        // A list still on its way was made without this job.
+        snapshotGen++;
         set((s) => ({
           jobs: { ...s.jobs, [job.id]: job },
           order: [job.id, ...s.order],
@@ -187,16 +214,7 @@ export const useJobStore = create<JobStoreState>((set, get) => ({
   applyJobs: (jobs) => {
     snapshotGen++;
     notifyJobs(get().jobs, jobs);
-    set((s) => {
-      const next = indexed(jobs);
-      return {
-        ...next,
-        // A job dropped at the cap takes its thread with it.
-        threads: Object.fromEntries(
-          Object.entries(s.threads).filter(([id]) => next.jobs[id]),
-        ),
-      };
-    });
+    set((s) => withJobs(s, jobs));
   },
 
   applyEntry: (id, entry) => {

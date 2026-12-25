@@ -112,6 +112,32 @@ describe("JobThread", () => {
     },
   );
 
+  it("loads again after missed events, and keeps what is being typed", async () => {
+    const j = seed();
+    thread = [entry("1", "agent", "First sample")];
+    await open();
+    await userEvent.type(input(), "Half a sen");
+
+    thread = [...thread, entry("2", "agent", "Second sample")];
+    let answer: (jobs: JobSummary[]) => void = () => undefined;
+    const others = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation((command, args) =>
+      command === "jobs_list"
+        ? new Promise((r) => (answer = r))
+        : others(command, args),
+    );
+    await act(async () => useJobStore.getState().resync());
+    // On screen all the while.
+    expect(screen.getByText("First sample")).toBeInTheDocument();
+    expect(screen.getByText("Second sample")).toBeInTheDocument();
+    await act(async () => answer([{ ...j, state: "ready" }]));
+    expect(screen.getByText("Ready")).toBeInTheDocument();
+    expect(input()).toHaveValue("Half a sen");
+    expect(input()).toHaveFocus();
+    expect(calls("job_get")).toHaveLength(2);
+    await userEvent.clear(input());
+  });
+
   it("names the jobs in the same files and opens them", async () => {
     const other = job({ id: "job-2", title: "Round the sample prices" });
     const j = job({ linked: ["job-2", "job-gone"] });

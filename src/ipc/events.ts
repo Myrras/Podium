@@ -97,6 +97,11 @@ export function onBoardChanged(
   return listen<ProjectRefEvent>("board:changed", (e) => handler(e.payload));
 }
 
+/** Events were dropped: what came in through them may be out of date. */
+export function onEventsMissed(handler: () => void): Promise<UnlistenFn> {
+  return listen("events:missed", () => handler());
+}
+
 /** The native macOS menu's Settings… item (⌘,) was activated (`lib.rs`). */
 export function onMenuOpenSettings(handler: () => void): Promise<UnlistenFn> {
   return listen("menu:open-settings", () => handler());

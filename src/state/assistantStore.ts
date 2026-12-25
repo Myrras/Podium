@@ -38,6 +38,9 @@ import { toastError, toastInfo } from "./toastStore";
  */
 let subagentsSnapshotGen = 0;
 
+/** The latest `loadSubagents`: only its answer counts. */
+let lastSubagentsLoad = 0;
+
 /**
  * The ended helper rows that are past their `expiresAt` at `now`. The
  * backend drops them itself and says so in a snapshot, but that snapshot can
@@ -157,10 +160,12 @@ export const useAssistantStore = create<AssistantState>((set, get) => ({
   requestFocus: () => set((s) => ({ focusRequest: s.focusRequest + 1 })),
   loadSubagents: async () => {
     const gen = subagentsSnapshotGen;
+    const mine = ++lastSubagentsLoad;
     try {
       const subagents = await assistantSubagentsList();
       // A snapshot that landed while this was in flight is newer.
-      if (gen === subagentsSnapshotGen) set({ subagents });
+      if (gen === subagentsSnapshotGen && mine === lastSubagentsLoad)
+        set({ subagents });
     } catch {
       // An empty list is a fine fallback; the next snapshot corrects it.
     }
