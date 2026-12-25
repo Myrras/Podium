@@ -374,13 +374,14 @@ pub enum AssistantEvent {
     AgentFinished { process_id: ProcessId, text: String },
 }
 
-/// Temp file + rename, so a crash mid-write can never tear the file.
+/// Temp file + rename, so a crash mid-write can never tear the file. For the
+/// user only.
 pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> CoreResult<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes)?;
+    crate::agent::write_private(&tmp, bytes)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
 }

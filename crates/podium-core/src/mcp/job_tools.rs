@@ -223,7 +223,6 @@ impl PodiumTools {
                 .map_err(|_| McpError::invalid_params("invalid job id", None))?;
         self.orchestrator
             .job_handover(job, to, &p.note)
-            .await
             .map_err(core_error)?;
         Ok(text_result("The note is on its way.".to_string()))
     }

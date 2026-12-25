@@ -117,7 +117,7 @@ impl Orchestrator {
             self.job_set_agent(id, agent)
         });
         if let Err(e) = linked {
-            let _ = self.user_stop_process(process).await;
+            let _ = self.stop_process(process).await;
             return Err(e);
         }
         self.hub().left_line(process);
@@ -313,9 +313,12 @@ pub(super) mod tests {
         config: SubagentConfig,
         cli: Arc<FakeCli>,
     ) -> Rig {
-        let orch = Orchestrator::new()
+        let mut orch = Orchestrator::new()
             .with_adapters(AdapterRegistry::new(vec![adapter, Arc::new(AUGGIE)]))
             .with_subagent_config(config);
+        if let Ok(max) = std::fs::read_to_string(dir.join("max-command-line")) {
+            orch.max_command_line = max.parse().unwrap();
+        }
         orch.set_agent_settings_path(dir.join("agents.json"));
         orch.set_assistant_autonomy(AutonomyMode::Full).unwrap();
         orch.set_jobs_path(dir.join("jobs.json"));
@@ -644,6 +647,33 @@ pub(super) mod tests {
         assert!(call(&argv, "job_done", json!({ "result": "Old" }))
             .await
             .is_err());
+        rig.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[cfg_attr(windows, ignore = "the fake CLIs are POSIX shell")]
+    async fn a_follow_up_while_podium_ends_it_is_no_stop_of_the_user_s() {
+        let dir = tempfile::tempdir().unwrap();
+        let rig = open(dir.path()).await;
+        rig.orch.watch_jobs(crate::JobWatchConfig {
+            tick: Duration::from_millis(5),
+            ..Default::default()
+        });
+        let job = rig.job("lookup", "Sample notes").await;
+        let agent = job.agent.unwrap();
+        let process = agent.process_id.unwrap();
+        rig.stored(&agent.session_id.unwrap());
+        let argv = rig.argv(process).await;
+        call(&argv, "job_done", json!({ "result": "Two notes." }))
+            .await
+            .unwrap();
+        rig.orch.job_send(job.id, "And the third?").await.unwrap();
+        let back = rig.process(job.id);
+        assert_ne!(back, process);
+        rig.argv(back).await;
+        assert!(!rig.orch.jobs.get(job.id).unwrap().dispatch.stopped);
+        rig.orch.user_stop_process(back).await.unwrap();
+        assert!(rig.orch.jobs.get(job.id).unwrap().dispatch.stopped);
         rig.stop().await;
     }
 

@@ -8,8 +8,12 @@
 
 import { useState } from "react";
 
-import type { JobQuestion as Question, JobSummary } from "../../ipc/jobs";
-import { askerOf, unsent } from "../../lib/jobs";
+import type {
+  JobQuestion as Question,
+  JobSummary,
+  ThreadEntry,
+} from "../../ipc/jobs";
+import { askerOf, unsent, withoutQuote } from "../../lib/jobs";
 import { useJobStore } from "../../state/jobStore";
 import styles from "./JobQuestion.module.css";
 import { AskerWhereabouts } from "./Whereabouts";
@@ -19,12 +23,15 @@ export function JobQuestion({
   onOpenTerminal,
   onOpenThread,
   compact = false,
+  above,
 }: {
   job: JobSummary;
   onOpenTerminal: () => void;
   /** For `compact`, which has no room for all of a colleague's words. */
   onOpenThread?: () => void;
   compact?: boolean;
+  /** The thread's last entry, right above this. */
+  above?: ThreadEntry;
 }) {
   const question = job.question;
   if (question?.to !== "you") return null;
@@ -48,7 +55,13 @@ export function JobQuestion({
     );
   // Keyed: a new question starts with live buttons and an empty field.
   return (
-    <Open key={question.id} job={job} question={question} compact={compact} />
+    <Open
+      key={question.id}
+      job={job}
+      question={question}
+      text={withoutQuote(job, question.text, above)}
+      compact={compact}
+    />
   );
 }
 
@@ -67,10 +80,12 @@ export function QuestionAnnouncer({ job }: { job: JobSummary }) {
 function Open({
   job,
   question,
+  text,
   compact,
 }: {
   job: JobSummary;
   question: Question;
+  text: string;
   compact: boolean;
 }) {
   const answer = useJobStore((s) => s.answer);
@@ -93,8 +108,8 @@ function Open({
 
   return (
     <div className={styles.question} data-compact={compact || undefined}>
-      <p className={styles.text} title={compact ? question.text : undefined}>
-        {question.text}
+      <p className={styles.text} title={compact ? text : undefined}>
+        {text}
       </p>
       {question.quotes && <AskerWhereabouts job={job} />}
       {ordered.length > 0 && (

@@ -597,7 +597,7 @@ impl Orchestrator {
             .and_then(|()| self.job_set_agent(id, agent));
         if linked.is_err() {
             // Nobody would know it, and trying again would start a second.
-            let _ = self.user_stop_process(process).await;
+            let _ = self.stop_process(process).await;
         }
         if let Some(path) = made {
             self.note_worktree(process, path);
@@ -752,17 +752,13 @@ impl Orchestrator {
         }
     }
 
-    fn keep_file(&self, id: JobId, name: &str, bytes: &[u8]) -> CoreResult<String> {
+    pub(super) fn keep_file(&self, id: JobId, name: &str, bytes: &[u8]) -> CoreResult<String> {
         let dir = self.jobs.files_dir(id).ok_or_else(|| {
             CoreError::InvalidInput("jobs are not saved to disk this run".to_string())
         })?;
         std::fs::create_dir_all(&dir)?;
         let path = dir.join(name);
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        std::io::Write::write_all(&mut options.open(&path)?, bytes)?;
+        crate::agent::write_private(&path, bytes)?;
         Ok(path.to_string_lossy().into_owned())
     }
 

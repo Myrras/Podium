@@ -224,6 +224,7 @@ output never travels this path).
 | `project:opened` / `project:updated` / `project:closed` / `todo:changed` / `scratchpad:changed` / `worktree:changed` / `board:changed` | `{projectId}` |
 | `jobs:changed` | `{jobs: JobSummary[]}` (all of them, newest update first) |
 | `jobs:entry` | `{jobId, entry: ThreadEntry}` (follows its `jobs:changed`) |
+| `events:missed` | none; the forwarder fell behind and dropped events. The UI loads its helpers, jobs and open thread again, as it does when the window comes back |
 | `assistant:event` | a bare, `type`-tagged `AssistantEvent` ([the assistant](assistant-rules-and-check.md)) |
 
 ## Field casing

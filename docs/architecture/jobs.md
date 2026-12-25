@@ -236,8 +236,8 @@ a job is often one long turn. Git runs on a blocking thread and only reads.
   other branch has.
 - **Same folder**: git cannot tell two agents in one checkout apart, on a job or
   not, and the hooks do not report edited files. So nothing is said about either.
-- **Told**: one message to each agent at work through `deliver`, again only when a
-  file is added. One whose job is `ready` gets none: it would start working
+- **Told**: one message to each agent at work through `deliver_if_running`, which
+  never starts one, again only when a file is added. One whose job is `ready` gets none: it would start working
   again. What was told is kept in memory, so once more after a restart. An agent
   on a colleague's job reads "another job", without the title or the tools; the
   title of a colleague's job is "A colleague's request", as in `job_list`.
@@ -348,6 +348,20 @@ characters is refused. Inline images and texts are saved as
 `job-files/<job id>/<n>.<ext>` beside `jobs.json`, 0600, and removed when the job
 drops off the list.
 
+The agent reads that folder and the paths the user attached without asking
+(`readable_files`, allow rules in its `--settings`). The rules are part of the
+launch and never change while it runs, so the folder is in them from the start,
+also when it is empty. With the user's own `--settings`, or on Auggie, it asks.
+`live_job_files` tries it on the real CLI (ignored by default).
+
+The prompt travels on the command line. On Windows that has 32,767 characters,
+so a longer one goes to `<process id>.md` in that folder and the agent starts
+with one line that says to read it (`takes_prompt`). The same for a `claude.cmd`
+of the user's own, whatever the length: `cmd.exe` stops at 8,191 characters or a
+newline and acts on `&`. An npm shim is seen through to its program
+(`npm_shim_target`), and `check_batch_args` refuses what is left. macOS and Linux
+have room, so there the agent always gets its prompt itself.
+
 ## Lifecycle
 
 `orchestrator/lifecycle.rs` keeps an agent on its job, whatever happens to the
@@ -364,6 +378,7 @@ in `JobWatchConfig`.
 | `answers` | which question a late answer belongs to, for the wording |
 | `owes` | whether the agent still has to finish with a result or a question, and whether it was told so |
 | `go_on` | it was cut off in its work |
+| `stopped` | the user stopped it, took it off the list or typed `/exit`, at work or with a question open (`JobStore::user_stopped`, only from `user_stop_process`, `user_remove_process` and the watch). A stop of Podium's own (after a result, a restart, allowing changes, tidying up, closing a project, quitting) or of another agent does not count |
 | `asked` | what a question of Podium's own was about. `Resume`, `Prompt` and `Silent` are the ones here; the button of a `Resume` is for Podium and never reaches the agent |
 
 **Bringing it back** (`resume_job_agent`, also behind `job_send` and
@@ -491,7 +506,8 @@ stopped at work or with a question open:
 | agent not running, or changes allowed | `Go on` / `Ignore` | the agent gets it, and comes back for it | as it was |
 
 - The question quotes everything that is held, and says "… (more in the thread)"
-  where it was cut. New text means a new question, so a click on the old one is
+  where it was cut. The thread leaves the quote out when the entry right above
+  the question is exactly that text (`withoutQuote`). New text means a new question, so a click on the old one is
   refused. The answer is settled in `JobStore::answer`, in one write.
 - Only the text of a button, as the answer to that question, lets it through.
   Anything else the user writes goes to the agent without it, and the thread
@@ -585,7 +601,9 @@ gone is not restored.
   the user's and project's own args only `--model` and `--effort` stay: some of
   the others would add up with Podium's instead of losing to them.
 - *Files*: `--restricted` keeps the file tools in the project folder, or in
-  `<assistant workspace>/colleagues/<job>` without one, symlinks included.
+  `<assistant workspace>/colleagues/<job>` without one, symlinks included. The
+  job's own `job-files` folder comes with it (`--add-dir`) when it exists, unless
+  the project folder holds Podium's data; never a path from the thread.
   `agent::only_read_settings` denies the usual places of secrets inside it
   (`SECRETS`: data by name and extension, not code such as `credentials.rs`) and
   Podium's data. No `CLAUDE.md`, auto-memory or hooks of the user.

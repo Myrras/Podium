@@ -25,7 +25,15 @@ import { useAssistantStore } from "../../state/assistantStore";
 import { useJobStore } from "../../state/jobStore";
 import { useProcessStore } from "../../state/processStore";
 import { JobThread } from "./JobThread";
-import { asking, atPrompt, colleague, entry, job } from "./testJobs";
+import {
+  asking,
+  askingAbout,
+  atPrompt,
+  colleague,
+  entry,
+  job,
+  outgoing,
+} from "./testJobs";
 
 const initial = useJobStore.getState();
 const initialProcesses = useProcessStore.getState();
@@ -97,6 +105,55 @@ describe("JobThread", () => {
     expect(container.querySelector("a, h1")).toBeNull();
   });
 
+  describe("a question that quotes a colleague", () => {
+    const words =
+      "[the page](https://example.com/x)\n\nAsked by: Sanne (Slack)";
+    const head =
+      "A colleague asks for something.\n\nMind the name: another account has it.\n" +
+      "Asked by: Sanne (Slack)";
+    const text = `${head}\n${words}`;
+    const question = { ...askingAbout().question!, text };
+    const quoted = { ...entry("2", "agent", text), quotes: true };
+    /** The question as shown, open or answered. */
+    const shown = async (entries: ThreadEntry[], over = {}) => {
+      seed(askingAbout({ question, ...over }));
+      thread = entries;
+      const { container } = await open();
+      return [...container.querySelectorAll("p")].find((p) =>
+        p.textContent?.startsWith("A colleague asks"),
+      )!.textContent;
+    };
+
+    it("leaves out the message right above it, and nothing else", async () => {
+      expect(await shown([entry("1", "colleague", words), quoted])).toBe(head);
+      expect(screen.getByText(/person U012ABCDEF/)).toBeInTheDocument();
+    });
+
+    it("does so once it is answered, too", async () => {
+      const entries = [entry("1", "colleague", words), quoted];
+      entries.push(entry("3", "you", "Start"));
+      expect(await shown(entries, { question: undefined })).toBe(head);
+    });
+
+    it.each<[string, ThreadEntry[], object?]>([
+      [
+        "another entry",
+        [entry("1", "colleague", words), entry("3", "podium", "x")],
+      ],
+      ["another text", [entry("1", "colleague", `${words} more`)]],
+      ["only its end", [entry("1", "colleague", "Asked by: Sanne (Slack)")]],
+      ["the same from someone else", [entry("1", "agent", words)]],
+      [
+        "a message to them",
+        [entry("1", "colleague", words)],
+        { outgoing: [outgoing()] },
+      ],
+      ["nothing", []],
+    ])("keeps the quote with %s above it", async (_, entries, over) => {
+      expect(await shown([...entries, quoted], over)).toBe(text);
+    });
+  });
+
   it.each(["You", "podium", "Y\u200bou ", "ADA", "Agent"])(
     "does not show a colleague called %j as someone else",
     async (name) => {
@@ -111,6 +168,32 @@ describe("JobThread", () => {
       );
     },
   );
+
+  it("loads again after missed events, and keeps what is being typed", async () => {
+    const j = seed();
+    thread = [entry("1", "agent", "First sample")];
+    await open();
+    await userEvent.type(input(), "Half a sen");
+
+    thread = [...thread, entry("2", "agent", "Second sample")];
+    let answer: (jobs: JobSummary[]) => void = () => undefined;
+    const others = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation((command, args) =>
+      command === "jobs_list"
+        ? new Promise((r) => (answer = r))
+        : others(command, args),
+    );
+    await act(async () => useJobStore.getState().resync());
+    // On screen all the while.
+    expect(screen.getByText("First sample")).toBeInTheDocument();
+    expect(screen.getByText("Second sample")).toBeInTheDocument();
+    await act(async () => answer([{ ...j, state: "ready" }]));
+    expect(screen.getByText("Ready")).toBeInTheDocument();
+    expect(input()).toHaveValue("Half a sen");
+    expect(input()).toHaveFocus();
+    expect(calls("job_get")).toHaveLength(2);
+    await userEvent.clear(input());
+  });
 
   it("names the jobs in the same files and opens them", async () => {
     const other = job({ id: "job-2", title: "Round the sample prices" });

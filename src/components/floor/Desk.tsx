@@ -4,7 +4,7 @@ import { CrosshairIcon } from "../icons";
 import type { JobSummary } from "../../ipc/jobs";
 import type { ProcessInfo } from "../../ipc/types";
 import { deskState, jobDeskState } from "../../lib/floor/rooms";
-import { askerOf } from "../../lib/jobs";
+import { askerOf, SEND_MARK, toSend } from "../../lib/jobs";
 import { formatSince, pillState } from "../../lib/processStatus";
 import { useProcessActivity } from "../../lib/useAgentActivity";
 import { followCamera } from "../../lib/floor/follow";
@@ -77,8 +77,10 @@ export function Desk({
     terminal && (ps === "exited" || ps === "crashed" || ps === "notStarted");
   const menu = useContextMenu(followCamera);
   const since = formatSince(act.sinceMs, now);
+  const message = toSend(job);
   const word =
-    terminal && state !== "needs"
+    message ??
+    (terminal && state !== "needs"
       ? stopped
         ? "stopped"
         : "terminal"
@@ -86,12 +88,12 @@ export function Desk({
         ? "ready to review"
         : state === "ended" || state === "crashed"
           ? state
-          : `${state === "needs" ? "waiting" : state}${since ? ` ${since}` : ""}`;
+          : `${state === "needs" ? "waiting" : state}${since ? ` ${since}` : ""}`);
   const title = job?.title ?? process.name;
   const asker = askerOf(job);
   // What a gone agent said last is no longer so.
   const gone = state === "ended" || state === "crashed";
-  const label = (!gone && job?.statusLine) || word;
+  const label = (!gone && !message && job?.statusLine) || word;
   const name = [title, word, asker && `for ${asker}`]
     .filter(Boolean)
     .join(", ");
@@ -214,7 +216,7 @@ export function Desk({
           {/* A question of its job brings its own mark: `children`. */}
           {state === "needs" && job?.question?.to !== "you" && (
             <span className={`${styles.mark} ${styles.ask}`} aria-hidden="true">
-              ?
+              {message ? SEND_MARK : "?"}
             </span>
           )}
           {(terminal ? stopped && ps === "crashed" : state === "crashed") && (

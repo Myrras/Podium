@@ -78,6 +78,7 @@ import userEvent from "@testing-library/user-event";
 
 import { useAssistantStore } from "./state/assistantStore";
 import { useFloorStore } from "./state/floorStore";
+import { useJobStore } from "./state/jobStore";
 import { useLayoutStore } from "./state/layoutStore";
 import { useToastStore } from "./state/toastStore";
 import App from "./App";
@@ -214,6 +215,26 @@ describe("App", () => {
     await waitFor(() =>
       expect(screen.queryByText(/The assistant is off/)).toBeNull(),
     );
+  });
+
+  it("loads helpers and jobs again on return and after missed events", async () => {
+    render(<App />);
+    const handler = () =>
+      vi
+        .mocked(listen)
+        .mock.calls.find(([name]) => name === "events:missed")?.[1];
+    await waitFor(() => expect(handler()).toBeDefined());
+    const { resyncs } = useJobStore.getState();
+    for (const [n, again] of [
+      () => window.dispatchEvent(new Event("focus")),
+      () => handler()?.({ event: "events:missed", id: 0, payload: null }),
+    ].entries()) {
+      invoke.mockClear();
+      again();
+      for (const list of ["assistant_subagents_list", "jobs_list"])
+        expect(invoke).toHaveBeenCalledWith(list);
+      expect(useJobStore.getState().resyncs).toBe(resyncs + n + 1);
+    }
   });
 
   it("closes the open Git board when its project closes", async () => {

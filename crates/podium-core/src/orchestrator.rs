@@ -389,6 +389,9 @@ pub struct Orchestrator {
     subagent_config: SubagentConfig,
     /// Whether the sub-agent driver runs yet — started on the first spawn.
     subagent_driver: AtomicBool,
+    /// Longest command line of an agent
+    /// ([`MAX_COMMAND_LINE`](crate::platform::MAX_COMMAND_LINE)).
+    max_command_line: usize,
     /// When each process's reported state last changed, as of the latest
     /// [`Self::output_activity`] poll.
     reported_seen: Mutex<activity::Seen>,
@@ -431,6 +434,7 @@ impl Orchestrator {
             agent_settings: AgentSettingsStore::new(),
             session_memory: SessionMemoryStore::new(),
             subagent_config: SubagentConfig::default(),
+            max_command_line: crate::platform::MAX_COMMAND_LINE,
             subagent_driver: AtomicBool::new(false),
             reported_seen: Mutex::default(),
             neighbours: Mutex::default(),
@@ -741,13 +745,25 @@ impl Orchestrator {
     }
 
     /// The user's own stop of any process — the terminal pane, `process_stop`.
-    /// A helper goes through [`Self::stop_subagent`].
+    /// A helper goes through [`Self::stop_subagent`]. Nothing else may come
+    /// here: a job keeps that the user stopped its agent.
     pub async fn user_stop_process(&self, id: ProcessId) -> CoreResult<()> {
         if self.is_subagent(id) {
-            self.stop_subagent(id).await
+            self.stop_subagent(id).await?;
         } else {
-            self.stop_process(id).await
+            self.stop_process(id).await?;
         }
+        self.jobs.user_stopped(id);
+        Ok(())
+    }
+
+    /// The user takes a process off the list, which stops it. See
+    /// [`Self::user_stop_process`].
+    pub async fn user_remove_process(&self, id: ProcessId) -> CoreResult<()> {
+        if !self.is_subagent(id) {
+            self.jobs.user_stopped(id);
+        }
+        self.remove_process(id).await
     }
 
     /// A sub-agent handed in its result: it is `done`, its slot goes to the
@@ -2290,9 +2306,10 @@ impl Orchestrator {
         // Whoever asks decides what it may do. Read from the job here, so no
         // way to start an agent can forget it.
         let job_now = job.map(|id| self.jobs.get(id)).transpose()?;
-        let job_now = job_now.map(|job| job.summary);
-        let from_colleague = job_now.as_ref().is_some_and(|j| j.origin != JobOrigin::You);
-        let only_reads = job_now.is_some_and(|job| job.only_reads());
+        let from_colleague = job_now
+            .as_ref()
+            .is_some_and(|j| j.summary.origin != JobOrigin::You);
+        let only_reads = job_now.as_ref().is_some_and(|j| j.summary.only_reads());
         if only_reads {
             subagent = subagent.map(|_| SubagentKind::Lookup);
         }
@@ -2425,6 +2442,9 @@ impl Orchestrator {
             }
             _ => root,
         };
+        let job_files = |job: &crate::jobs::Job| {
+            readable_files(job, self.jobs.files_dir(job.summary.id), &root, wsl)
+        };
         let process_id = ProcessId::new();
         // To-dos seed a context-rich prompt; failing that, scratchpads;
         // otherwise use the raw one.
@@ -2484,24 +2504,47 @@ impl Orchestrator {
             uuid::Uuid::new_v4().simple(),
             uuid::Uuid::new_v4().simple()
         );
-        let plan = adapter.build_launch(&AgentLaunchCtx {
-            project_id,
-            process_id,
-            project_root: &root,
-            wsl,
-            prompt: final_prompt.as_deref(),
-            extra_args: &merged_args,
-            command_override,
-            mcp: mcp.as_ref(),
-            named,
-            worktree,
-            worktree_name: wt_name,
-            suggest_worktree: global.suggest_worktree && suggest_worktree && !worktree,
-            subagent,
-            on_job: job.is_some(),
-            only_reads,
-            caller_key: Some(&caller_key),
-        })?;
+        let launch = |prompt: Option<&str>, job_files: &[String]| {
+            let mut args = merged_args.clone();
+            // `--restricted` takes no rule for what is outside its folder.
+            for folder in job_files.iter().filter(|_| only_reads) {
+                let folder = crate::platform::backend_path_in(wsl, Path::new(folder))?;
+                args.extend(["--add-dir".to_string(), folder]);
+            }
+            adapter.build_launch(&AgentLaunchCtx {
+                project_id,
+                process_id,
+                project_root: &root,
+                wsl,
+                prompt,
+                extra_args: &args,
+                command_override,
+                mcp: mcp.as_ref(),
+                named,
+                worktree,
+                worktree_name: wt_name,
+                suggest_worktree: global.suggest_worktree && suggest_worktree && !worktree,
+                subagent,
+                on_job: job.is_some(),
+                only_reads,
+                job_files,
+                caller_key: Some(&caller_key),
+            })
+        };
+        let files = job_now.as_ref().map_or(Vec::new(), &job_files);
+        let mut plan = launch(final_prompt.as_deref(), &files)?;
+        let fits = crate::platform::takes_prompt(wsl, &plan.command, self.max_command_line);
+        if let (false, Some(job), Some(prompt)) = (fits, &job_now, &final_prompt) {
+            let name = format!("{process_id}.md");
+            let kept = self.keep_file(job.summary.id, &name, prompt.as_bytes())?;
+            // Without a folder that it may read there is only the long way.
+            let files = job_files(job);
+            if files.iter().any(|file| Path::new(&kept).starts_with(file)) {
+                let kept = crate::platform::backend_path_in(wsl, Path::new(&kept))?;
+                let prompt = format!("Read {kept} first, to the end: your whole task is in it.");
+                plan = launch(Some(&prompt), &files)?;
+            }
+        }
         let mut session = plan.restart.map(|commands| AgentSession {
             commands,
             adapter: Arc::clone(&adapter),
@@ -3699,6 +3742,42 @@ fn subagent_unstarted(inner: &Inner, id: ProcessId) -> bool {
             .is_some_and(|p| matches!(p.status, ProcessStatus::NotStarted)),
         _ => false,
     }
+}
+
+/// What the agent on `job` may read outside `root`, the folder it works in:
+/// `folder`, with this job's files, and what the user attached. The rules are
+/// part of how it is started and nothing changes them later, so the folder is
+/// among them before there is anything in it.
+///
+/// One that may only read gets just that folder, and only when it is there.
+/// Not when it works in a folder that holds Podium's data: a rule against the
+/// rest of that would be against these files as well.
+fn readable_files(
+    job: &crate::jobs::Job,
+    folder: Option<PathBuf>,
+    root: &Path,
+    wsl: Option<&crate::platform::WslBackend>,
+) -> Vec<String> {
+    let only_reads = job.summary.only_reads();
+    let holds = |folder: &Path| {
+        let real = |path: &Path| path.canonicalize().unwrap_or(path.to_path_buf());
+        let seen = |path: &Path| crate::platform::backend_path_in(wsl, path).ok();
+        real(folder).starts_with(real(root))
+            || seen(folder)
+                .zip(seen(root))
+                .is_some_and(|(folder, root)| Path::new(&folder).starts_with(root))
+    };
+    let folder = folder.filter(|folder| !only_reads || (folder.is_dir() && !holds(folder)));
+    let kept = |file: &str| {
+        let folder = folder.as_ref();
+        folder.is_some_and(|folder| Path::new(file).starts_with(folder))
+    };
+    let attached = job.dispatch.files.iter();
+    let attached = attached.filter(|file| !only_reads && !kept(file));
+    let folder = folder
+        .iter()
+        .map(|folder| folder.to_string_lossy().into_owned());
+    folder.chain(attached.cloned()).collect()
 }
 
 /// Request a graceful stop (SIGTERM, then SIGKILL after a grace period) and

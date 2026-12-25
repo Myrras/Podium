@@ -213,6 +213,14 @@ pub(crate) fn reads(tool: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether a call with this `input` opens nothing but Teams: a tool that takes
+/// a `uri` opens mail and files by it too.
+pub(crate) fn uri_allowed(input: &Value) -> bool {
+    input
+        .get("uri")
+        .is_none_or(|uri| uri.as_str().is_some_and(|uri| uri.starts_with("teams:")))
+}
+
 /// Lower-case, split where anything but a letter or digit is, and in camelCase.
 fn words(name: &str) -> Vec<String> {
     let name: Vec<char> = name.chars().collect();
@@ -299,6 +307,24 @@ mod tests {
             "mcp__selene__list_results",
         ] {
             assert_eq!(reads(tool), None, "{tool}");
+        }
+    }
+
+    #[test]
+    fn a_uri_is_one_of_teams() {
+        for (input, allowed) in [
+            (json!({}), true),
+            (json!({ "query": "mail:" }), true),
+            (json!({ "uri": "teams:///chats/19:ab@thread.v2" }), true),
+            (json!({ "uri": "mail:///messages/1" }), false),
+            (json!({ "uri": "file:///drives/1/items/teams:" }), false),
+            (json!({ "uri": " teams:///chats/1" }), false),
+            (json!({ "uri": "teams" }), false),
+            (json!({ "uri": "" }), false),
+            (json!({ "uri": null }), false),
+            (json!({ "uri": ["teams:///chats/1"] }), false),
+        ] {
+            assert_eq!(uri_allowed(&input), allowed, "{input}");
         }
     }
 

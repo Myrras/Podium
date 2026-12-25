@@ -64,8 +64,11 @@ nothing else, no code fence: {\"project\": string, \"candidates\": string[], \"k
 \"title\": string, \"rules\": number[]}. `project`: the exact `name` from `projects` whose code or \
 content the request is about; \"office\" when it belongs to no software project (a general \
 question, something to look up, a message to write); \"unsure\" when it is about a software \
-project but you cannot tell which, or it is about one that is not listed. Never guess, and never \
-pick a project just because it is the only one. `candidates`: only when unsure, at most 4 names \
+project but two or more fit about equally well, or none of them fits. When what the request names \
+is what one project is for, by its name or folder, that project fits best: choose it, also when \
+another one could have such a thing too. When it only names what any project has, nothing fits \
+best. Never pick a project just because it is the only one, and never the nearest one for a \
+product that is not listed. `candidates`: only when unsure, at most 4 names \
 from `projects` that could be meant, most likely first. `kind`: \"lookup\" when it only asks for \
 information, else \"full\". `title`: what has to be done, at most 60 characters, in the language of \
 the request. `rules`: the numbers of the `memory` lines that apply to this request.";
@@ -175,7 +178,7 @@ fn command_line(config: &RouterConfig) -> CoreResult<String> {
         "claudeMdExcludes": crate::agent::LEAN_CLAUDE_MD_EXCLUDES,
     });
     Ok(format!(
-        "exec {} -p --output-format stream-json --verbose --model {ROUTER_MODEL} \
+        "{} -p --output-format stream-json --verbose --model {ROUTER_MODEL} \
          --setting-sources user --settings {} --strict-mcp-config --disable-slash-commands \
          --no-session-persistence --tools {} --system-prompt {}",
         quote(&config.command)?,
@@ -185,23 +188,17 @@ fn command_line(config: &RouterConfig) -> CoreResult<String> {
     ))
 }
 
-/// Run `line`, a one-shot `claude`, in the login shell. `cwd` is created when
-/// missing.
+/// Run `line`, a one-shot `claude` ([`crate::platform::cli_command`]). `cwd` is
+/// created when missing.
 pub(crate) fn spawn(cwd: Option<&Path>, line: &str) -> CoreResult<tokio::process::Child> {
-    let (shell, prefix) = match cwd {
-        Some(cwd) => {
-            std::fs::create_dir_all(cwd)?;
-            crate::platform::login_shell_in(crate::platform::wsl(), cwd)?
-        }
-        None => crate::platform::login_shell(),
-    };
-    let mut cmd = Command::new(shell);
+    if let Some(cwd) = cwd {
+        std::fs::create_dir_all(cwd)?;
+    }
+    let mut cmd = Command::from(crate::platform::cli_command(cwd, line)?);
     for key in PARENT_SESSION_ENV {
         cmd.env_remove(key);
     }
-    cmd.args(prefix)
-        .arg(line)
-        .stdin(Stdio::piped())
+    cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         // Child output is never logged.
         .stderr(Stdio::null())
@@ -209,7 +206,6 @@ pub(crate) fn spawn(cwd: Option<&Path>, line: &str) -> CoreResult<tokio::process
     if let Some(cwd) = cwd {
         cmd.current_dir(cwd);
     }
-    crate::platform::hide_console_window(cmd.as_std_mut());
     Ok(crate::platform::spawn_gated(|| cmd.spawn())?)
 }
 
@@ -398,12 +394,62 @@ mod tests {
         assert_eq!(read["memory"][0], "1: See @~/notes");
     }
 
+    #[tokio::test]
+    async fn arguments_reach_the_cli_as_they_are() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("args.rs");
+        let main = r#"fn main() {
+            for arg in std::env::args().skip(1) { println!("{arg:?}") }
+        }"#;
+        std::fs::write(&source, main).unwrap();
+        let exe = dir.path().join("a folder").join("fake.exe");
+        std::fs::create_dir(exe.parent().unwrap()).unwrap();
+        let built = std::process::Command::new("rustc")
+            .args([&source, Path::new("-o"), &exe])
+            .status();
+        assert!(built.unwrap().success());
+        let mut clis = vec![exe];
+        if cfg!(windows) {
+            // As npm writes it, and one that nobody can see through.
+            for (name, line) in [
+                ("npm.cmd", "\"%dp0%\\a folder\\fake.exe\"   %*"),
+                ("own.cmd", "\"%HERE%a folder\\fake.exe\" %*"),
+            ] {
+                let shim = dir.path().join(name);
+                let lines = ["@ECHO off", "SET dp0=%~dp0", "SET \"HERE=%~dp0\"", line];
+                std::fs::write(&shim, lines.join("\r\n")).unwrap();
+                clis.push(shim);
+            }
+        }
+        let args = [
+            r#"{"permissions":{"deny":["Read(//c/a b/**)"]},"x":"\\"}"#,
+            "",
+            "it's 100% & <more> %PATH% $HOME",
+            r"C:\a b\",
+            "--last",
+        ];
+        for cli in clis {
+            let words = [cli.to_str().unwrap()].into_iter().chain(args);
+            let line: Vec<String> = words
+                .map(|word| crate::platform::quote_arg(word).unwrap())
+                .collect();
+            let cwd = dir.path().join("new");
+            let child = spawn(Some(&cwd), &line.join(" ")).unwrap();
+            let output = child.wait_with_output().await.unwrap();
+            let output = String::from_utf8(output.stdout).unwrap();
+            let expected = args.map(|arg| format!("{arg:?}"));
+            // After whatever a shell profile prints.
+            let last = output.lines().rev().take(args.len());
+            assert!(last.eq(expected.iter().rev()), "{cli:?}: {output}");
+        }
+    }
+
     #[test]
     fn the_router_has_nothing_to_act_with() {
         let config = RouterConfig::new("claude".into(), Some(PathBuf::from("/data/podium")));
         let line = command_line(&config).unwrap();
         for part in [
-            "exec claude -p ".to_string(),
+            "claude -p ".to_string(),
             "--model haiku ".to_string(),
             "--strict-mcp-config ".to_string(),
             "--disable-slash-commands ".to_string(),
@@ -474,7 +520,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"Webshop?"}
             "Sam likes short messages without greetings.",
         ]
         .map(String::from);
-        let cases: [(&str, &[&str]); 8] = [
+        let cases: [(&str, &[&str]); 12] = [
             (
                 "De knop 'Afrekenen' in de webshop doet niets op een iPhone, kijk je even?",
                 &["Webshop"],
@@ -507,11 +553,26 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"Webshop?"}
                  shows last year, can you update it?",
                 &["Webshop", "unsure"],
             ),
+            // Could be any of them.
+            ("Werk de dependencies bij en draai de tests", &["unsure"]),
+            (
+                "The Excel export takes minutes since last week, can you make it faster?",
+                &["unsure"],
+            ),
+            // None of them.
+            (
+                "The barcode scanner app for the warehouse crashes when the battery is low",
+                &["unsure"],
+            ),
+            (
+                "Zoek een leuke plek voor een lunch met twaalf collega's in Utrecht",
+                &["office"],
+            ),
         ];
         let dir = tempfile::tempdir().unwrap();
         let config = RouterConfig::new("claude".to_string(), Some(dir.path().to_path_buf()));
         let mut times = Vec::new();
-        let mut wrong = 0;
+        let (mut wrong, mut needless) = (0, 0);
         for (text, expected) in cases {
             let request = request(text, &memory);
             let started = std::time::Instant::now();
@@ -523,7 +584,12 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"Webshop?"}
                 Choice::Unsure(_) => "unsure",
             };
             let right = expected.contains(&got);
-            wrong += usize::from(!right);
+            // Asking for nothing costs a click, a wrong place an agent.
+            match got {
+                _ if right => {}
+                "unsure" => needless += 1,
+                _ => wrong += 1,
+            }
             println!(
                 "{} {:.1}s {got} (expected {expected:?}) {routed:?}\n    {text}",
                 if right { "ok   " } else { "WRONG" },
@@ -531,7 +597,11 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"Webshop?"}
             );
         }
         times.sort();
-        println!("median {:.1}s", times[times.len() / 2].as_secs_f32());
+        println!(
+            "median {:.1}s, {wrong} wrong, {needless} needless unsure",
+            times[times.len() / 2].as_secs_f32()
+        );
         assert_eq!(wrong, 0);
+        assert!(needless <= 1, "{needless} needless unsure");
     }
 }

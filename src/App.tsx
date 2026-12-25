@@ -15,6 +15,7 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import {
   onAssistantEvent,
   onBoardChanged,
+  onEventsMissed,
   onMenuOpenSettings,
   onProcessAdded,
   onProcessRemoved,
@@ -71,6 +72,12 @@ import { WelcomeScreen } from "./components/WelcomeScreen";
 import { WindowControls } from "./components/WindowControls";
 import { AssistantIcon, PowerIcon, SettingsIcon } from "./components/icons";
 import styles from "./App.module.css";
+
+/** Pull again what the panel and the floor show from events. */
+function resync() {
+  void useAssistantStore.getState().loadSubagents();
+  useJobStore.getState().resync();
+}
 
 export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -163,6 +170,7 @@ export default function App() {
       onAssistantEvent((e) => useAssistantStore.getState().apply(e)),
       onJobsChanged((e) => useJobStore.getState().applyJobs(e.jobs)),
       onJobEntry((e) => useJobStore.getState().applyEntry(e.jobId, e.entry)),
+      onEventsMissed(resync),
       // The backend blocked a quit because agents/terminals are still
       // running — surface the warning so the user can confirm or cancel.
       onWindowCloseRequested(() => setCloseWarnOpen(true)),
@@ -174,20 +182,18 @@ export default function App() {
     };
   }, []);
 
-  // Re-pull the helpers whenever the window comes back into view: a
-  // webview held back while hidden may have missed snapshots, and the panel
-  // should be right the moment the user looks.
+  // Also whenever the window comes back into view: a webview held back while
+  // hidden may have missed events, and the panel should be right the moment
+  // the user looks.
   useEffect(() => {
-    const resync = () => {
-      if (document.visibilityState === "visible") {
-        void useAssistantStore.getState().loadSubagents();
-      }
+    const look = () => {
+      if (document.visibilityState === "visible") resync();
     };
-    window.addEventListener("focus", resync);
-    document.addEventListener("visibilitychange", resync);
+    window.addEventListener("focus", look);
+    document.addEventListener("visibilitychange", look);
     return () => {
-      window.removeEventListener("focus", resync);
-      document.removeEventListener("visibilitychange", resync);
+      window.removeEventListener("focus", look);
+      document.removeEventListener("visibilitychange", look);
     };
   }, []);
 

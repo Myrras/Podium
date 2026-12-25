@@ -5,7 +5,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 
 import { useFloorStore } from "../../state/floorStore";
-import { asking, colleague, job } from "../jobs/testJobs";
+import { asking, colleague, job, outgoing } from "../jobs/testJobs";
 import { JobDesk } from "./JobDesk";
 
 beforeEach(() => useFloorStore.getState().reset());
@@ -45,6 +45,16 @@ describe("JobDesk", () => {
     a.unmount();
     render(<JobDesk job={job({ state: "ready" })} />);
     expect(screen.getByRole("button")).toHaveTextContent("✓");
+  });
+
+  it("says that a message for a colleague waits to be sent", () => {
+    render(<JobDesk job={job({ state: "ready", outgoing: [outgoing()] })} />);
+    const desk = screen.getByRole("button", {
+      name: "Fix the sample export, an answer to send",
+    });
+    expect(desk).toHaveAttribute("data-state", "needs");
+    expect(desk).toHaveTextContent("\u2709");
+    expect(desk).not.toHaveTextContent("✓");
   });
 
   it("opens the thread, also from its menu", () => {

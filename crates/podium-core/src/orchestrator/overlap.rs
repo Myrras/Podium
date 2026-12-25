@@ -248,12 +248,8 @@ impl Orchestrator {
                 };
                 watch = back;
                 for (process, text) in messages {
-                    if let Err(e) = orchestrator
-                        .deliver(process, ThreadFrom::Podium, &text)
-                        .await
-                    {
-                        tracing::debug!("an agent was not told of an overlap: {e}");
-                    }
+                    // One that stopped meanwhile stays away.
+                    orchestrator.deliver_if_running(process, ThreadFrom::Podium, &text);
                 }
             }
         });
@@ -314,7 +310,7 @@ impl Orchestrator {
 
     /// Give the agent on `to` a note from the one on `from`: labelled as such,
     /// and in the thread of `to` for the user.
-    pub(crate) async fn job_handover(&self, from: JobId, to: JobId, note: &str) -> CoreResult<()> {
+    pub(crate) fn job_handover(&self, from: JobId, to: JobId, note: &str) -> CoreResult<()> {
         let refused = |why: &str| Err(CoreError::InvalidInput(why.to_string()));
         if note.trim().is_empty() || note.chars().count() > MAX_NOTE_CHARS {
             return refused("the note must have 1 to 2000 characters");
@@ -325,12 +321,13 @@ impl Orchestrator {
             // As for an id that does not exist.
             return Err(CoreError::JobNotFound);
         }
-        // Not to one that has ended: a note would start it again.
+        const NOBODY: &str = "no agent is at work on that job now";
+        // Not to one that has ended: a note starts none.
         let process = other.agent.as_ref().and_then(|agent| agent.process_id);
         let Some(process) = process.filter(|p| {
             at_work(&other) && self.seats().iter().any(|seat| seat.process == Some(*p))
         }) else {
-            return refused("no agent is at work on that job now");
+            return refused(NOBODY);
         };
         {
             let mut neighbours = self.neighbours.lock().expect(LOCK_POISONED);
@@ -341,6 +338,9 @@ impl Orchestrator {
             }
             given.push(Instant::now());
         }
+        if !self.deliver_if_running(process, ThreadFrom::Podium, &note_text(&own, &other, note)) {
+            return refused(NOBODY);
+        }
         self.jobs.add_entry(
             to,
             ThreadFrom::Podium,
@@ -349,9 +349,7 @@ impl Orchestrator {
                 note,
             ),
         )?;
-        self.deliver(process, ThreadFrom::Podium, &note_text(&own, &other, note))
-            .await
-            .map(|_| ())
+        Ok(())
     }
 
     /// The agents, each with the folder it works in as far as Podium can tell.

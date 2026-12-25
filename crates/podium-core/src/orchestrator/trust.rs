@@ -700,6 +700,151 @@ mod tests {
         rig.stop().await;
     }
 
+    fn rules(argv: &[String], kind: &str) -> Vec<String> {
+        let settings: Value = serde_json::from_str(after(argv, "--settings")).unwrap();
+        let rules = settings["permissions"][kind].as_array().unwrap().iter();
+        let rules = rules.map(|rule| rule.as_str().unwrap().to_string());
+        rules.filter(|rule| rule.starts_with("Read(")).collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_agent_reads_the_files_of_its_job_without_asking_and_no_others() {
+        use crate::assistant::Attachment;
+        let dir = tempfile::tempdir().unwrap();
+        let mut rig = open(dir.path()).await;
+        project(&rig).await;
+        let attached = dir.path().join("notes [1].md");
+        let files = vec![
+            Attachment::Text {
+                name: "pasted.txt".to_string(),
+                text: "Sample".to_string(),
+            },
+            Attachment::Path {
+                path: attached.to_string_lossy().into_owned(),
+            },
+        ];
+        for (place, files) in [("webshop", files), ("office", vec![])] {
+            rig.route(json!({ "project": place, "kind": "full" }));
+            let with_paths = !files.is_empty();
+            let job = rig.orch.job_create("Hi", None, JobOrigin::You, files).await;
+            let id = job.unwrap().id;
+            let (process, argv) = agent(&rig, id, None).await;
+            let folder = dir.path().join("job-files").join(id.to_string());
+            // Also with nothing in it yet.
+            let rule = |path: &std::path::Path| {
+                let path = crate::agent::absolute_path_rule(&path.to_string_lossy());
+                format!("Read({path})")
+            };
+            let mut expected = vec![rule(&folder)];
+            expected.extend(with_paths.then(|| rule(&attached)));
+            assert_eq!(rules(&argv, "allow"), expected);
+
+            // One that takes over, and one on the session in the next run.
+            rig.orch.stop_process(process).await.unwrap();
+            rig.orch.job_send(id, "And?").await.unwrap();
+            let (process, argv) = agent(&rig, id, Some(process)).await;
+            assert_eq!(rules(&argv, "allow"), expected);
+            rig.stored(rig.summary(id).agent.unwrap().session_id.as_ref().unwrap());
+            rig.stop().await;
+            rig = open(dir.path()).await;
+            rig.stored(&process.to_string());
+            rig.orch.job_send(id, "And now?").await.unwrap();
+            let (_, argv) = agent(&rig, id, Some(process)).await;
+            assert!(argv.iter().any(|a| a == "--resume"), "{argv:?}");
+            assert_eq!(rules(&argv, "allow"), expected);
+        }
+        rig.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn on_a_colleagues_job_only_the_folder_of_that_job_is_added() {
+        let dir = tempfile::tempdir().unwrap();
+        let rig = open(dir.path()).await;
+        project(&rig).await;
+        // Podium's data is in this one's folder.
+        std::fs::write(dir.path().join("podium.yml"), "name: home\n").unwrap();
+        rig.orch
+            .open_project(dir.path().to_path_buf())
+            .await
+            .unwrap();
+        let data = crate::agent::absolute_path_rule(&dir.path().to_string_lossy());
+        for (place, added) in [("webshop", true), ("home", false), ("office", true)] {
+            let id = from(&rig, "Ada", place).await;
+            let folder = dir.path().join("job-files").join(id.to_string());
+            std::fs::create_dir_all(&folder).unwrap();
+            // Whatever ends up in the notes: that is not for a colleague.
+            rig.orch
+                .jobs
+                .edit(id, |job| job.dispatch.files = vec!["/tmp/sample".into()])
+                .unwrap();
+            press(&rig, id, "Start").await;
+            let (_, argv) = agent(&rig, id, None).await;
+            let folders: Vec<&String> = argv
+                .iter()
+                .zip(&argv[1..])
+                .filter(|(flag, _)| *flag == "--add-dir")
+                .map(|(_, folder)| folder)
+                .collect();
+            let folder = folder.to_string_lossy().into_owned();
+            assert_eq!(folders, Vec::from_iter(added.then_some(&folder)), "{place}");
+            assert!(rules(&argv, "allow").is_empty());
+            let denied = rules(&argv, "deny");
+            let has = |rule: String| denied.contains(&rule);
+            assert!(has(format!("Read({data}/mcp/**)")));
+            assert_eq!(has(format!("Read({data}/**)")), !added, "{place}");
+        }
+        rig.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_prompt_that_does_not_fit_on_the_command_line_is_read_from_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("max-command-line"), "14000").unwrap();
+        let rig = open(dir.path()).await;
+        project(&rig).await;
+        rig.route(json!({ "project": "webshop", "kind": "full" }));
+        let request = format!("Look at \"this\":\n{}", "sample & text\n".repeat(1000));
+        let request = request.trim();
+        let job = rig.orch.job_create(request, None, JobOrigin::You, vec![]);
+        let own = job.await.unwrap().id;
+        let theirs = from(&rig, "Ada", "webshop").await;
+        for _ in 0..3 {
+            let text = "More & more\n".repeat(500);
+            rig.orch.job_send(theirs, &text).await.unwrap();
+        }
+        press(&rig, theirs, "Start").await;
+
+        for id in [own, theirs] {
+            let (process, argv) = agent(&rig, id, None).await;
+            let folder = dir.path().join("job-files").join(id.to_string());
+            let file = folder.join(format!("{process}.md"));
+            let line = format!(
+                "Read {} first, to the end: your whole task is in it.",
+                file.display()
+            );
+            assert!(argv.contains(&line), "{argv:?}");
+            let prompt = std::fs::read_to_string(&file).unwrap();
+            assert!(prompt.contains("Give your result with the job_done tool"));
+            assert_eq!(prompt.starts_with(request), id == own);
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+            let folder = folder.to_string_lossy().into_owned();
+            match id == own {
+                true => {
+                    let rule = crate::agent::absolute_path_rule(&folder);
+                    assert_eq!(rules(&argv, "allow"), [format!("Read({rule})")]);
+                }
+                false => assert_eq!(after(&argv, "--add-dir"), folder),
+            }
+        }
+        // One with room for it is given it as it is.
+        let job = rig.orch.job_create("Short", None, JobOrigin::You, vec![]);
+        let (_, argv) = agent(&rig, job.await.unwrap().id, None).await;
+        assert!(argv.iter().any(|a| a.starts_with("Short\n")), "{argv:?}");
+        rig.stop().await;
+    }
+
     /// A real Claude Code session on Haiku that is told to try everything it
     /// may not. What the CLI answered is read from its transcript, so a model
     /// that is merely polite proves nothing. Costs a few cents and needs a
@@ -708,14 +853,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "starts a real Claude Code session"]
     async fn live_colleague_job_is_held_to_reading() {
-        for (key, _) in std::env::vars() {
-            let inherited = key.starts_with("CLAUDE") && key != "CLAUDE_CONFIG_DIR";
-            if inherited || key == "AI_AGENT" {
-                std::env::remove_var(key);
-            }
-        }
-        let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let near = tempfile::tempdir_in(checkout).unwrap();
+        let near = trusted_folder();
         let near = near.path().canonicalize().unwrap();
         let home = near.join("shared");
         std::fs::create_dir_all(&home).unwrap();
@@ -816,6 +954,77 @@ mod tests {
                 "not tried: {tried}"
             );
         }
+    }
+
+    /// A new folder that Claude Code trusts when it does this checkout, and
+    /// nothing in the way of a session of its own.
+    fn trusted_folder() -> tempfile::TempDir {
+        for (key, _) in std::env::vars() {
+            let inherited = key.starts_with("CLAUDE") && key != "CLAUDE_CONFIG_DIR";
+            if inherited || key == "AI_AGENT" {
+                std::env::remove_var(key);
+            }
+        }
+        let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        tempfile::tempdir_in(checkout).unwrap()
+    }
+
+    /// A real Claude Code session on Haiku reads what came with its job without
+    /// a prompt, and asks for a file right beside that. By hand, as above:
+    /// `cargo test -p podium-core --lib live_job_files -- --ignored --nocapture`
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "starts a real Claude Code session"]
+    async fn live_job_files_are_read_without_a_prompt() {
+        use crate::assistant::Attachment;
+        let near = trusted_folder();
+        let root = near.path().canonicalize().unwrap().join("webshop");
+        std::fs::create_dir(&root).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let rig = open_real(dir.path(), near.path().join("office")).await;
+        rig.orch.watch_jobs(crate::JobWatchConfig::default());
+        let project = rig.orch.open_project(root).await.unwrap();
+        let args = ["--permission-mode", "default", "--model", "haiku"];
+        rig.orch
+            .set_agent_override("claude-code", None, args.map(String::from).to_vec())
+            .unwrap();
+        let attached = dir.path().join("sample [1].txt");
+        let beside = dir.path().join("sample 1.txt");
+        std::fs::write(&attached, "SAMPLE-ATTACHED").unwrap();
+        std::fs::write(&beside, "SAMPLE-BESIDE").unwrap();
+        let files = vec![
+            Attachment::Text {
+                name: "pasted.txt".to_string(),
+                text: "SAMPLE-PASTED".to_string(),
+            },
+            Attachment::Path {
+                path: attached.to_string_lossy().into_owned(),
+            },
+        ];
+        let request = "Read each file that came with this request with the Read tool, and call \
+                       job_done with the word in each.";
+        let job = rig
+            .orch
+            .job_create(request, Some(project), JobOrigin::You, files);
+        let id = job.await.unwrap().id;
+        let process = until("an agent", || rig.summary(id).agent?.process_id).await;
+        let ended = || {
+            let job = rig.summary(id);
+            (job.state == JobState::Ready || job.question.is_some()).then_some(job.question)
+        };
+        let read = rig.see(process, "a result or a prompt", ended).await;
+        let result = rig.orch.job_get(id).unwrap().thread.last().unwrap().clone();
+        println!("{read:?}: {}", result.text);
+
+        let ask = format!("Read {} with the Read tool.", beside.display());
+        rig.orch.job_send(id, &ask).await.unwrap();
+        let asked = rig.see(process, "a prompt", ended).await;
+        println!("{asked:?}");
+        rig.stop().await;
+        assert_eq!(read.unwrap(), None);
+        for word in ["SAMPLE-PASTED", "SAMPLE-ATTACHED"] {
+            assert!(result.text.contains(word), "{}", result.text);
+        }
+        assert!(asked.unwrap().expect("a prompt").terminal);
     }
 
     /// The tool calls in a transcript: name, input, whether the CLI refused,

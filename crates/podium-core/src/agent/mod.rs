@@ -73,6 +73,10 @@ pub struct AgentLaunchCtx<'a> {
     /// ([`crate::subagent::only_read_args`]); this adds the settings, the MCP
     /// route and the identity.
     pub only_reads: bool,
+    /// What the agent may read without asking, besides its own folder: the
+    /// folder with this job's files, and the files and folders the user
+    /// attached to it.
+    pub job_files: &'a [String],
     /// A secret only this session's MCP config carries (an `X-Podium-Caller`
     /// header), by which Podium's MCP server tells which agent or sub-agent is
     /// calling.
@@ -364,7 +368,7 @@ impl AgentAdapter for CliAdapter {
                     let settings = match ctx.subagent {
                         _ if ctx.only_reads => only_read_settings(ctx, mcp, hooks)?,
                         Some(kind) => subagent_session_settings(kind, ctx, mcp)?,
-                        None => agent_session_settings(ctx.on_job, hooks),
+                        None => agent_session_settings(ctx.on_job, job_file_rules(ctx), hooks),
                     };
                     args.push(quote(&settings)?);
                 }
@@ -848,9 +852,19 @@ fn only_read_settings(
     // works in there, and cannot leave its own folder.
     let data = mcp.config_dir.parent();
     let data = data.filter(|data| !ctx.project_root.starts_with(data));
-    for dir in [Some(mcp.config_dir.as_path()), data].into_iter().flatten() {
-        let dir = crate::platform::backend_path_in(ctx.wsl, dir)?;
-        deny.push(format!("Read({}/**)", absolute_path_rule(&dir)));
+    // A deny rule knows no exceptions. With this job's files in there it can
+    // only name what is beside them; `--restricted` keeps the agent out of the
+    // rest, since its folder does not hold the data (see `readable_files`).
+    let all = match ctx.job_files {
+        [] => "**",
+        _ => "*.json*",
+    };
+    let mcp = Some(mcp.config_dir.as_path());
+    for (dir, what) in [(mcp, "**"), (data, all)] {
+        if let Some(dir) = dir {
+            let dir = crate::platform::backend_path_in(ctx.wsl, dir)?;
+            deny.push(format!("Read({}/{what})", absolute_path_rule(&dir)));
+        }
     }
     let allow = crate::mcp::JOB_TOOLS.map(|tool| format!("mcp__podium__{tool}"));
     let mut settings = serde_json::json!({
@@ -865,12 +879,31 @@ fn only_read_settings(
     Ok(settings.to_string())
 }
 
+/// Rules that let the agent read [`AgentLaunchCtx::job_files`]. One without a
+/// wildcard covers that file, or everything in that folder.
+fn job_file_rules(ctx: &AgentLaunchCtx) -> Vec<String> {
+    // One that the backend cannot reach is not readable there anyway.
+    let paths = ctx
+        .job_files
+        .iter()
+        .filter_map(|path| crate::platform::backend_path_in(ctx.wsl, Path::new(path)).ok());
+    paths
+        .map(|path| format!("Read({})", absolute_path_rule(&path)))
+        .collect()
+}
+
 /// What a spawned Claude Code agent's `--settings` carries: the rules above
 /// and, when given, the activity hooks ([`crate::activity::hooks::settings`]).
-fn agent_session_settings(on_job: bool, hooks: Option<serde_json::Value>) -> String {
+fn agent_session_settings(
+    on_job: bool,
+    job_files: Vec<String>,
+    hooks: Option<serde_json::Value>,
+) -> String {
+    let allow = JOB_ALLOW_RULES.iter().map(|rule| rule.to_string());
+    let allow: Vec<String> = allow.chain(job_files).collect();
     let mut settings = serde_json::json!({
         "permissions": {
-            "allow": JOB_ALLOW_RULES,
+            "allow": allow,
             "deny": PUSH_DENY_RULES,
         },
     });
@@ -911,10 +944,11 @@ fn subagent_session_settings(
     ctx: &AgentLaunchCtx,
     mcp: &McpConnectInfo,
 ) -> CoreResult<String> {
-    let allow: Vec<String> = crate::subagent::unprompted_podium_tools()
+    let mut allow: Vec<String> = crate::subagent::unprompted_podium_tools()
         .into_iter()
         .map(|tool| format!("mcp__podium__{tool}"))
         .collect();
+    allow.extend(job_file_rules(ctx));
     let mut settings = serde_json::json!({
         "permissions": { "allow": allow },
         "disableAllHooks": true,
@@ -940,9 +974,13 @@ fn subagent_session_settings(
 
 /// An absolute path in the CLI's permission-rule spelling: `//` then the
 /// path from the filesystem root (`/Users/a/x` → `//Users/a/x`), Windows
-/// paths in their POSIX form (`C:\Users\a` → `//c/Users/a`).
+/// paths in their POSIX form (`C:\Users\a` → `//c/Users/a`). A character that
+/// is a wildcard in a rule stands for itself.
 pub(crate) fn absolute_path_rule(path: &str) -> String {
-    let posix = path.replace('\\', "/");
+    let mut posix = path.replace('\\', "/");
+    for wildcard in ['*', '?', '[', ']'] {
+        posix = posix.replace(wildcard, &format!("\\{wildcard}"));
+    }
     let bytes = posix.as_bytes();
     if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
         let drive = (bytes[0] as char).to_ascii_lowercase();
@@ -1130,9 +1168,12 @@ fn write_identity_rules(
 
 /// Write `contents` to `path` with owner-only permissions (0600), also when
 /// the file is already there with others — used for every file that carries the
-/// MCP bearer token, and for the jobs.
+/// MCP bearer token, and for what the user and colleagues wrote.
 #[cfg(unix)]
-pub(crate) fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
+pub(crate) fn write_private(
+    path: &Path,
+    contents: &(impl AsRef<[u8]> + ?Sized),
+) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
@@ -1143,12 +1184,22 @@ pub(crate) fn write_private(path: &Path, contents: &str) -> std::io::Result<()> 
         .mode(0o600)
         .open(path)?;
     file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    file.write_all(contents.as_bytes())
+    file.write_all(contents.as_ref())
 }
 
 #[cfg(not(unix))]
-pub(crate) fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
+pub(crate) fn write_private(
+    path: &Path,
+    contents: &(impl AsRef<[u8]> + ?Sized),
+) -> std::io::Result<()> {
     std::fs::write(path, contents)
+}
+
+/// Make a file that is there already owner-only: an earlier version wrote it
+/// for everyone to read.
+pub(crate) fn make_private(_path: &Path) {
+    #[cfg(unix)]
+    let _ = std::fs::set_permissions(_path, std::os::unix::fs::PermissionsExt::from_mode(0o600));
 }
 
 /// Write one MCP client config for `endpoint`. `caller_key`, when given,
@@ -1437,6 +1488,7 @@ mod tests {
             subagent: None,
             on_job: false,
             only_reads: false,
+            job_files: &[],
             caller_key: None,
         };
         let plan = CLAUDE_CODE.build_launch(&ctx).expect("build_launch");
@@ -1471,6 +1523,7 @@ mod tests {
                 subagent: None,
                 on_job: true,
                 only_reads: false,
+                job_files: &[],
                 caller_key: None,
             };
             let restart = CLAUDE_CODE.build_launch(&ctx).unwrap().restart.unwrap();
@@ -1565,6 +1618,7 @@ mod tests {
             subagent: None,
             on_job: false,
             only_reads: false,
+            job_files: &[],
             caller_key: None,
         };
         let plan = AUGGIE.build_launch(&ctx).expect("build_launch");
@@ -1861,6 +1915,7 @@ mod tests {
             subagent: None,
             on_job: false,
             only_reads: false,
+            job_files: &[],
             caller_key: None,
         };
         assert_eq!(
@@ -1902,6 +1957,7 @@ mod tests {
             subagent: None,
             on_job: false,
             only_reads: false,
+            job_files: &[],
             caller_key: None,
         };
         let plan = CLAUDE_CODE.build_launch(&ctx).expect("build_launch");
@@ -1931,6 +1987,7 @@ mod tests {
             subagent: None,
             on_job: false,
             only_reads: false,
+            job_files: &[],
             caller_key: None,
         };
         let plan = CLAUDE_CODE.build_launch(&ctx).expect("build_launch");
@@ -1960,6 +2017,7 @@ mod tests {
             subagent: None,
             on_job: false,
             only_reads: false,
+            job_files: &[],
             caller_key: None,
         };
         let plan = CLAUDE_CODE.build_launch(&ctx).expect("build_launch");
@@ -1991,6 +2049,7 @@ mod tests {
             subagent: None,
             on_job: false,
             only_reads: false,
+            job_files: &[],
             caller_key: None,
         };
         let plan = CLAUDE_CODE.build_launch(&ctx).expect("build_launch");
@@ -2042,6 +2101,7 @@ mod tests {
             subagent: Some(kind),
             on_job: true,
             only_reads: false,
+            job_files: &[],
             caller_key,
         };
         let plan = CLAUDE_CODE.build_launch(&ctx).expect("build_launch");
@@ -2212,6 +2272,7 @@ mod tests {
             absolute_path_rule(r"C:\Users\a\AppData\Roaming\com.podium.app\mcp"),
             "//c/Users/a/AppData/Roaming/com.podium.app/mcp"
         );
+        assert_eq!(absolute_path_rule("/a/[id]*?"), r"//a/\[id\]\*\?");
     }
 
     #[test]
@@ -2234,6 +2295,7 @@ mod tests {
             subagent: None,
             on_job: false,
             only_reads: false,
+            job_files: &[],
             caller_key: None,
         };
         let plan = AUGGIE.build_launch(&ctx).expect("build_launch");
@@ -2333,7 +2395,7 @@ mod tests {
     #[test]
     fn push_rules_deny_risky_pushes_and_no_plain_one() {
         let settings: serde_json::Value =
-            serde_json::from_str(&agent_session_settings(false, None)).expect("valid json");
+            serde_json::from_str(&agent_session_settings(false, vec![], None)).expect("valid json");
         let rules = |kind: &str| -> Vec<String> {
             settings["permissions"][kind]
                 .as_array()
@@ -2479,7 +2541,7 @@ mod tests {
     #[test]
     fn a_merge_or_a_tag_on_a_job_is_put_to_the_user() {
         let settings: serde_json::Value =
-            serde_json::from_str(&agent_session_settings(true, None)).expect("valid json");
+            serde_json::from_str(&agent_session_settings(true, vec![], None)).expect("valid json");
         let rules = |kind: &str| -> Vec<String> {
             let rules = settings["permissions"][kind].as_array().expect("rules");
             let rules = rules
@@ -2647,6 +2709,7 @@ mod tests {
             subagent: None,
             on_job: false,
             only_reads: false,
+            job_files: &[],
             caller_key: None,
         };
         let plan = AUGGIE.build_launch(&ctx).expect("build_launch");

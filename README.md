@@ -117,7 +117,8 @@ Settings > General > Appearance > View.
 - **Front desk.** The assistant sits in the bottom-right corner of the map, and
   it is where [jobs](#the-personal-assistant) start and come back: type one and
   press Enter. The figures are the jobs that need you (**?** a question, **✓** a
-  result; a colleague's job carries their name); hover one to answer it, or
+  result, **✉** a message for a colleague that you still have to send; a
+  colleague's job carries their name); hover one to answer it, or
   click it to open the job. When a new job gets its project, a paper flies to
   that room. The tray holds the finished jobs, with **Reopen**. Past six,
   **+N** opens the full list. The desk's power button turns the assistant on or
@@ -393,7 +394,7 @@ place.
   such as sending, mail, calendars and your other servers. Each check looks for messages from the last 2 days that ask you
   something and have no reply or emoji reaction from you (where your tools show
   reactions); each thread becomes a job. You are told when the check keeps failing.
-  Under **Settings → Assistant → External polling** you list what is checked,
+  Under **Settings → Assistant → Slack and Teams** you list what is checked,
   by name or id (`#release`, `Jane Doe`), each row with its own switch. Nothing
   listed means nothing is checked; there is no switch for all of Slack or Teams.
   The list is an instruction to the checking session, not access control: it can
@@ -478,7 +479,7 @@ you added by hand alone.
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | **General**   | View (**Project mode** or **Floor mode**), theme (**dark**, **light**, **retro**, **glass dark**, **glass light**), reduce motion, terminal font size and shell command, notification sound (including your own file); on Windows, the WSL backend distro and whether Windows-drive projects run natively |
 | **Agents**    | Default adapter, per-adapter command override and default args, how global and `podium.yml` args merge, "suggest worktree", "remember agent sessions" — when you quit Podium, each Claude Code agent in the list, running or not, is resumed on its conversation (after a `/clear`, the one from after it, with the same limits as a restart) the next time its project opens, with its to-dos and model; off by default, not for agents whose own args pick the session, kept for 14 days, forgotten when turned off; "remove exited agents after" — minutes after its last exit that a finished, crashed or stopped agent is removed from the list, with its terminal and to-do links (default 5, `0` = never, at most 1440; terminals and services stay) |
-| **Assistant** | New jobs: start at once or ask first. Rules (each with a switch, for everywhere or one project). Desktop notifications on/off. External polling interval (off, or 5 to 60 minutes) + the Slack channels, direct messages and Teams chats to check. Colleagues: whose requests start without asking you (their agents only read), whether answers go to them by themselves in a direct message, and what they read when an agent starts. |
+| **Assistant** | New jobs: start at once or ask first. Rules (each with a switch, for everywhere or one project). Desktop notifications on/off. Slack and Teams: check interval (off, or 5 to 60 minutes) + the Slack channels, direct messages and Teams chats to check. Colleagues: whose requests start without asking you (their agents only read), whether answers go to them by themselves in a direct message, and what they read when an agent starts. |
 | **Issues**    | GitHub/GitLab setups for the Git board: name, URL (`http://` kept), `gh` account or GitLab token (stored in the OS keychain)          |
 | **MCP**       | One-click registration of the stdio bridge with Claude Code, Auggie and the Claude desktop app, with an installed indicator and a copyable command |
 

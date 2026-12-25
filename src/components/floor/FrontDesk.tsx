@@ -12,7 +12,7 @@ import type { ProcessId } from "../../ipc/types";
 import { formatRelativeTime } from "../../lib/dateFormat";
 import { roomOf, useRooms } from "../../lib/floor/rooms";
 import { personSheet } from "../../lib/floor/sprites";
-import { askerOf, groupJobs } from "../../lib/jobs";
+import { askerOf, groupJobs, SEND_MARK, toSend, unsent } from "../../lib/jobs";
 import { useKeepFocus } from "../../lib/useKeepFocus";
 import { useAssistantStore } from "../../state/assistantStore";
 import { useFloorStore } from "../../state/floorStore";
@@ -135,7 +135,7 @@ function useRing(pid: ProcessId | null | undefined) {
   };
 }
 
-/** A job's question to the user, or its result: the figure's card and the +N list. */
+/** A job's question to the user, its message to send, or its result: the figure's card and the +N list. */
 export function JobBrief({
   job,
   inList = false,
@@ -146,6 +146,8 @@ export function JobBrief({
 }) {
   const openJob = useFloorStore((s) => s.openJob);
   const asks = job.question?.to === "you";
+  const message = toSend(job) && unsent(job);
+  const text = message ? `Waits to be sent: ${message.text}` : job.statusLine;
   const asker = askerOf(job);
   const meta = [asker && `For ${asker}`, job.project?.name, job.agent?.name]
     .filter(Boolean)
@@ -169,7 +171,7 @@ export function JobBrief({
           />
         </div>
       ) : (
-        job.statusLine && <p className={styles.text}>{job.statusLine}</p>
+        text && <p className={styles.text}>{text}</p>
       )}
       {(!asks || inList) && (
         <div className={styles.acts}>
@@ -193,13 +195,15 @@ function JobFigure({ job }: { job: JobSummary }) {
   const pid = job.agent?.processId;
   const ring = useRing(pid);
   const asks = job.question?.to === "you";
+  const message = toSend(job);
   const sender = askerOf(job);
+  const kind = asks ? "question" : message ? "message" : "result";
   return (
-    <li className={styles.q} data-kind={asks ? "question" : "result"} {...ring}>
+    <li className={styles.q} data-kind={kind} {...ring}>
       <button
         type="button"
         className={styles.fig}
-        aria-label={`${job.title}: ${asks ? "asks you" : "has a result"}${sender ? `, for ${sender}` : ""}`}
+        aria-label={`${job.title}: ${asks ? "asks you" : `has ${message ?? "a result"}`}${sender ? `, for ${sender}` : ""}`}
         onClick={() => openJob(job.id)}
       >
         <span className={styles.pad}>
@@ -212,14 +216,14 @@ function JobFigure({ job }: { job: JobSummary }) {
           ) : (
             <Bot
               color={job.agent?.color ?? null}
-              state={asks ? "needs" : "working"}
+              state={kind === "result" ? "working" : "needs"}
               seed={pid ?? job.id}
               size={32}
               variant={pid ? (roomOf(pid, rooms)?.variants[pid] ?? 0) : 0}
             />
           )}
           <span className={styles.mark} aria-hidden="true">
-            {asks ? "?" : "✓"}
+            {asks ? "?" : message ? SEND_MARK : "✓"}
           </span>
         </span>
         {sender && <span className={styles.sender}>{sender}</span>}

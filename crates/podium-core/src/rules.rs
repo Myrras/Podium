@@ -15,6 +15,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::agent::make_private;
 use crate::assistant::write_atomically;
 use crate::error::{CoreError, CoreResult};
 use crate::jobs::JobProject;
@@ -84,6 +85,9 @@ impl RuleStore {
         let mut inner = self.inner.lock().expect(LOCK_POISONED);
         let path = dir.join(RULES_FILE);
         *inner = Inner::default();
+        for file in [RULES_FILE, "rules.json.bad", MEMORY_FILE] {
+            make_private(&dir.join(file));
+        }
         match read(&path) {
             Ok(stored) => {
                 inner.stored = stored.unwrap_or_default();
@@ -454,6 +458,37 @@ mod tests {
         assert_eq!(std::fs::read_to_string(kept).unwrap(), "{");
         store.load(dir.path());
         assert!(texts(&store).is_empty(), "nor at the next start");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_rules_are_for_the_user_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let everyone = |name: &str, text: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            std::fs::set_permissions(&path, PermissionsExt::from_mode(0o644)).unwrap();
+        };
+        let mode = |name: &str| {
+            let meta = std::fs::metadata(dir.path().join(name)).unwrap();
+            meta.permissions().mode() & 0o777
+        };
+        everyone(MEMORY_FILE, "- Old note");
+        everyone("rules.json.bad", "{");
+        let store = RuleStore::default();
+        store.load(dir.path());
+        assert_eq!(texts(&store), ["Old note"]);
+        for file in [RULES_FILE, "rules.json.bad", MEMORY_FILE] {
+            assert_eq!(mode(file), 0o600, "{file}");
+        }
+        // Written by an earlier version, and not changed since.
+        everyone(RULES_FILE, "{");
+        store.load(dir.path());
+        assert_eq!(mode("rules.json.bad"), 0o600);
+        assert_eq!(mode(RULES_FILE), 0o600);
+        store.add("Mine", None).unwrap();
+        assert_eq!(mode(RULES_FILE), 0o600);
     }
 
     #[test]

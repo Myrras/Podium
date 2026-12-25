@@ -102,6 +102,29 @@ describe("jobStore", () => {
     expect(store().threads["a"]).toEqual([entry("1"), entry("2")]);
   });
 
+  it("keeps the latest answer when two loads cross", async () => {
+    const answers: ((jobs: JobSummary[]) => void)[] = [];
+    mocked.jobsList.mockImplementation(
+      () => new Promise((r) => answers.push(r)),
+    );
+    const threads: ((job: Job) => void)[] = [];
+    mocked.jobGet.mockImplementation(() => new Promise((r) => threads.push(r)));
+    const loading = [
+      store().load(),
+      store().load(),
+      store().loadThread("a"),
+      store().loadThread("a"),
+    ];
+    answers[1]!([job("a", { state: "ready" })]);
+    threads[1]!({ ...job("a"), thread: [entry("1"), entry("2")] });
+    await Promise.all([loading[1], loading[3]]);
+    answers[0]!([job("a")]);
+    threads[0]!({ ...job("a"), thread: [entry("1")] });
+    await Promise.all(loading);
+    expect(store().jobs["a"]?.state).toBe("ready");
+    expect(store().threads["a"]).toEqual([entry("1"), entry("2")]);
+  });
+
   it("creates a job without overwriting a newer snapshot of it", async () => {
     mocked.jobCreate.mockImplementation(() => {
       store().applyJobs([job("a", { state: "working" })]);
@@ -184,7 +207,15 @@ describe("jobStore", () => {
         job("a", { outgoing: [{ ...out, state: "failed" }] }),
         job("b"),
       ]);
-      expect(pings()).toEqual([["Needs you", "Job a: Which page?"]]);
+      const answer = { ...out, id: "p", kind: "answer" as const, text: "Yes" };
+      store().applyJobs([
+        job("a"),
+        job("b", { state: "ready", outgoing: [answer] }),
+      ]);
+      expect(pings()).toEqual([
+        ["Needs you", "Job a: Which page?"],
+        ["Needs you", "Job b: Yes"],
+      ]);
     });
 
     it("is quiet in front of the window, with the setting off, and at startup", () => {

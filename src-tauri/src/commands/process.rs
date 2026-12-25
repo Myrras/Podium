@@ -155,7 +155,7 @@ pub async fn process_remove(
 ) -> Result<(), IpcError> {
     state
         .orchestrator
-        .remove_process(process_id)
+        .user_remove_process(process_id)
         .await
         .map_err(Into::into)
 }

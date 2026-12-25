@@ -53,7 +53,8 @@ line: a list marker is left off, everything else is literal, and the headings
 and less indented lines above it go in front ("Work › Deploys: …"). A heading
 with nothing under it is a rule itself. If the file cannot be read it is tried
 again at the next start, and Settings says so. A `rules.json` that cannot be
-read is moved to `rules.json.bad` and nothing is converted again.
+read is moved to `rules.json.bad` and nothing is converted again. All three
+files are for the user only (0600), like `jobs.json`.
 
 ## Notifications
 
@@ -83,7 +84,7 @@ orchestrator. It runs the **external sweep**, every
 says less than `MIN_POLL_INTERVAL_MINUTES`, 5, whatever the file holds), checking the enabled
 sources for anything needing the user. It runs **on Haiku in a session of
 its own** (`sweep.rs`, `SweepManager`), one
-headless child per check, `exec claude -p --input-format stream-json
+headless child per check, `claude -p --input-format stream-json
 --output-format stream-json --verbose --model haiku` (`SWEEP_MODEL`)
 `--setting-sources user --settings … --mcp-config … --permission-prompt-tool
 mcp__podium_gate__may_call --permission-mode default --tools ToolSearch
@@ -91,8 +92,9 @@ mcp__podium_gate__may_call --permission-mode default --tools ToolSearch
 mcp__podium__<tool>…`
 plus its own short read-only identity (`--append-system-prompt`; the whole
 answer goes in the final message, since only the turn's closing `result` text is
-read), spawned through the login shell ( `--cd` in WSL mode,
-`spawn_gated`, `hide_console_window`, stderr dropped). It runs in an empty directory of its own,
+read), started like the router and the outbox by `router::spawn`
+(`platform::cli_command`: the login shell with `exec`, `--cd` in WSL mode; on
+native Windows the CLI itself, without `cmd.exe`). It runs in an empty directory of its own,
 `{app_data_dir}/sweep-workspace` (created when missing; `set_launch` derives
 it from the assistant's cwd, the app data dir).
 The sweep runs in its own cwd (`sweep-workspace` under the app data dir), so
@@ -123,7 +125,8 @@ in a 0600 file. The user's hooks are off. `gate::reads` lets a call through when
 the server's name says Slack, Teams or 365, a source of this check, and the
 tool's name has a word that reads (`search`, `read`, `list`, `get`, …) and none
 that acts (`send`, `post`, `mark`, …) or that means Outlook, a calendar or
-SharePoint, which the server of Teams has too. A tool that does not say it only reads is
+SharePoint, which the server of Teams has too. A `uri` in its input must start
+with `teams:` (`read_resource` opens mail and files as well). A tool that does not say it only reads is
 refused. A refused call does not end the check. When none was let through the
 check failed, with that as the reason; when a source was not read, it is partial.
 Its only built-in tool is `ToolSearch`. The `podium` server and the built-in

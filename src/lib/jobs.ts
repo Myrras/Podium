@@ -1,4 +1,4 @@
-import type { JobId, JobSummary, Outgoing } from "../ipc/jobs";
+import type { JobId, JobSummary, Outgoing, ThreadEntry } from "../ipc/jobs";
 import type { ProcessId } from "../ipc/types";
 
 type Jobs = Record<JobId, JobSummary>;
@@ -26,6 +26,23 @@ export function askerOf(job: JobSummary | null): string | null {
   const { name } = job.origin;
   const taken = ["You", "Agent", "Dispatcher", "Podium", job.agent?.name ?? ""];
   return taken.map(looks).includes(looks(name)) ? `${name} (colleague)` : name;
+}
+
+/**
+ * Podium's question about a colleague's words (`ask_about_held` in the core),
+ * without those words when `above` is exactly them. Any other text as it is.
+ */
+export function withoutQuote(
+  { origin }: JobSummary,
+  text: string,
+  above?: ThreadEntry,
+): string {
+  if (origin.type !== "colleague" || above?.from !== "colleague") return text;
+  const asker = `\nAsked by: ${origin.name} (${origin.source})`;
+  const end = text.indexOf(asker) + asker.length;
+  return text.includes(asker) && text.slice(end) === `\n${above.text}`
+    ? text.slice(0, end)
+    : text;
 }
 
 /** What a conversation is, by its id; `null` when that does not say. */
@@ -75,6 +92,17 @@ export function unsent(job: JobSummary): Outgoing | undefined {
       (o.state === "draft" || o.state === "failed" || o.state === "unknown"),
   );
 }
+
+/** That message in a few words; `null` when none waits, or a question does first. */
+export function toSend(job: JobSummary | null): string | null {
+  const out = job && job.question?.to !== "you" && unsent(job);
+  return out
+    ? `${out.kind === "question" ? "a question" : "an answer"} to send`
+    : null;
+}
+
+/** Marks a job with such a message, as a letter and never as an emoji. */
+export const SEND_MARK = "\u2709\ufe0e";
 
 /** Jobs by what they ask of the user. `order` is newest update first. */
 export function groupJobs(jobs: Jobs, order: JobId[]) {
