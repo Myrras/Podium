@@ -420,7 +420,7 @@ pub(super) mod tests {
 
     /// An agent that runs but never gets ready: it has no terminal, so what
     /// it is told stays in its queue.
-    fn agent(orch: &Orchestrator) -> ProcessId {
+    pub(in crate::orchestrator) fn agent(orch: &Orchestrator) -> ProcessId {
         let id = ProcessId::new();
         let spec = ProcessSpec {
             name: "checkout-fix".to_string(),

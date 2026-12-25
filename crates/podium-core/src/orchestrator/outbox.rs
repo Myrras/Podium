@@ -1454,6 +1454,14 @@ mod session_tests {
         let dir = tempfile::tempdir().unwrap();
         let rig = open(dir.path()).await;
         let id = rig.job(TS);
+        // Only an agent asks, one the user started. Without it, the job would
+        // go to the dispatcher once its question is gone, and that asks one of
+        // its own.
+        let agent = crate::orchestrator::jobs::tests::agent(&rig.orch);
+        let agent = rig.orch.job_agent(agent).unwrap();
+        rig.orch.job_set_agent(id, agent).unwrap();
+        let started = |job: &mut Job| job.dispatch.held.clear();
+        rig.orch.jobs.edit(id, started).unwrap();
         let ask = |text: &str| -> QuestionId {
             let options = ["Blue".to_string(), "Red".to_string()];
             let to = QuestionTo::Colleague;
