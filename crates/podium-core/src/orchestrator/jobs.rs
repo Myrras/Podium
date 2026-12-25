@@ -759,12 +759,12 @@ pub(super) mod tests {
         orch.jobs
             .edit(id, |job| {
                 job.dispatch.files = vec!["/tmp/job-files/1.png".to_string()];
-                job.dispatch.rules = Some(vec!["Ask before a deploy".to_string()]);
+                job.dispatch.passed_over = Some(vec![1]);
             })
             .unwrap();
         let sent = serde_json::to_value(orch.job_get(id).unwrap()).unwrap();
         assert!(sent.get("dispatch").is_none(), "{sent}");
         // Still there for the dispatcher.
-        assert!(orch.jobs.get(id).unwrap().dispatch.rules.is_some());
+        assert!(orch.jobs.get(id).unwrap().dispatch.passed_over.is_some());
     }
 }

@@ -784,6 +784,33 @@ async fn a_job_still_runs_with_the_assistant_off() {
     s.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "the fake CLIs are POSIX shell")]
+async fn a_rule_changed_or_added_after_the_router_looked_goes_along() {
+    let s = setup(4).await;
+    s.orch
+        .set_assistant_autonomy(AutonomyMode::ProposeAll)
+        .unwrap();
+    s.router_answers(r#"{"project":"webshop","rules":[1]}"#);
+    let id = s.create("Fix the header", None).await;
+    s.question(id).await;
+    // The router passed over the second one as it was then.
+    let mut changed = s.orch.rules().list().rules[1].clone();
+    changed.text = "Sam wants long messages".to_string();
+    s.orch.rules().put(changed, 1).unwrap();
+    s.orch.rules().add("Test in both themes", None).unwrap();
+    s.answer(id, "Start").await;
+    s.started(id).await;
+    let prompt = &s.launches()[0].0;
+    assert!(
+        prompt.contains(
+            "\n- Work: Never  push on Fridays\n- Sam wants long messages\n- Test in both themes\n"
+        ),
+        "{prompt}"
+    );
+    s.stop().await;
+}
+
 /// Rules of 1000 bytes each, on everywhere: nine or more do not all fit.
 fn big_rules(s: &Setup, count: usize) {
     for i in 0..count {

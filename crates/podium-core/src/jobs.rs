@@ -442,8 +442,8 @@ pub struct Job {
 pub(crate) struct DispatchNotes {
     /// Absolute paths of the attachments.
     pub files: Vec<String>,
-    /// The memory lines the router picked, verbatim; `None` until it ran.
-    pub rules: Option<Vec<String>>,
+    /// A hash of each rule the router saw and did not pick; `None` until it ran.
+    pub passed_over: Option<Vec<u64>>,
     /// Entries of colleagues who are not trusted that wait for the user's yes.
     pub held: Vec<Uuid>,
     /// Those the user said no to.

@@ -334,7 +334,7 @@ impl Orchestrator {
             if let (Some(title), JobOrigin::You) = (&routed.title, &job.summary.origin) {
                 job.summary.title = title.clone();
             }
-            job.dispatch.rules = Some(routed.rules.iter().map(|at| memory[*at].clone()).collect());
+            job.dispatch.passed_over = Some(passed_over(&memory, &routed.rules));
         })?;
         Ok(Some(routed))
     }
@@ -416,15 +416,14 @@ impl Orchestrator {
         }
         let size: usize = self.rules().on(root).iter().map(|r| r.text.len()).sum();
         let memory = self.rules_to_pick_from();
-        if job.dispatch.rules.is_some() || size <= MAX_RULE_BYTES || memory.is_empty() {
+        if job.dispatch.passed_over.is_some() || size <= MAX_RULE_BYTES || memory.is_empty() {
             return Ok(true);
         }
         self.job_set_status_line(id, "Choosing the rules…")?;
         match self.ask_router(&job, open, &memory).await {
             None => return Ok(false),
             Some(Ok(routed)) => self.jobs.edit(id, |job| {
-                let picked = routed.rules.iter().map(|at| memory[*at].clone());
-                job.dispatch.rules = Some(picked.collect());
+                job.dispatch.passed_over = Some(passed_over(&memory, &routed.rules));
             })?,
             // The agent starts with what fits.
             Some(Err(_)) => {}
@@ -438,10 +437,13 @@ impl Orchestrator {
 
     /// The rules for an agent at `root`, its project's own first, and how many
     /// did not fit.
-    fn job_rules(&self, root: Option<&str>, picked: Option<&[String]>) -> (Vec<String>, usize) {
+    fn job_rules(&self, root: Option<&str>, passed_over: Option<&[u64]>) -> (Vec<String>, usize) {
         let mut rules = self.rules().on(root);
-        rules
-            .retain(|rule| rule.project.is_some() || picked.is_none_or(|p| p.contains(&rule.text)));
+        // One that is new or was changed since the router looked goes along.
+        rules.retain(|rule| {
+            rule.project.is_some()
+                || passed_over.is_none_or(|p| !p.contains(&rule_hash(&rule.text)))
+        });
         // Stable: each half keeps its order.
         rules.sort_by_key(|rule| rule.project.is_none());
         let wanted = rules.len();
@@ -908,7 +910,9 @@ impl Orchestrator {
         wsl: Option<&crate::platform::WslBackend>,
         root: Option<&str>,
     ) -> (String, (usize, Vec<Uuid>)) {
-        let DispatchNotes { files, rules, .. } = &job.dispatch;
+        let DispatchNotes {
+            files, passed_over, ..
+        } = &job.dispatch;
         let files: Vec<String> = files
             .iter()
             .map(|file| {
@@ -930,13 +934,28 @@ impl Orchestrator {
             return (prompt, (0, unread));
         }
         // As they are now: one switched off since routing no longer counts.
-        let (rules, left_out) = self.job_rules(root, rules.as_deref());
+        let (rules, left_out) = self.job_rules(root, passed_over.as_deref());
         let (mut prompt, unread) = agent_prompt(job, &files, &rules, is_button);
         if let Some(path) = made_worktree(job) {
             prompt.push_str(&worktree_note(wsl, path));
         }
         (prompt, (left_out, unread))
     }
+}
+
+/// Of `memory`, what the router did not pick, as it is kept on the job.
+fn passed_over(memory: &[String], picked: &[usize]) -> Vec<u64> {
+    let picked: Vec<&String> = picked.iter().map(|at| &memory[*at]).collect();
+    let others = memory.iter().filter(|text| !picked.contains(text));
+    others.map(|text| rule_hash(text)).collect()
+}
+
+/// Short, and the same after a restart, which std's hasher does not promise:
+/// FNV-1a.
+fn rule_hash(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 /// The worktree an earlier agent on `job` made, if it is still there. Not for
@@ -1130,6 +1149,17 @@ mod tests {
             note.contains(" at /home/ada/webshop/.podium/worktrees/footer. "),
             "{note}"
         );
+    }
+
+    /// The hashes are on disk: a later Podium has to make the same ones.
+    #[test]
+    fn a_rule_is_hashed_the_same_in_every_run() {
+        assert_eq!(rule_hash("a"), 0xaf63_dc4c_8601_ec8c);
+        let memory = ["One".to_string(), "Two".to_string(), "One".to_string()];
+        assert_eq!(passed_over(&memory, &[2]), [rule_hash("Two")]);
+        // What an earlier build stored reads as nothing picked yet.
+        let notes: DispatchNotes = serde_json::from_str(r#"{"rules":["One"]}"#).unwrap();
+        assert_eq!(notes.passed_over, None);
     }
 
     fn colleague(trusted: bool) -> JobOrigin {
