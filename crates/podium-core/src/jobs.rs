@@ -982,6 +982,9 @@ impl JobStore {
             job.summary
                 .question
                 .take_if(|q| q.to == QuestionTo::Colleague);
+            if let Some(Asked::Colleague { before, .. }) = &mut job.dispatch.asked {
+                before.take_if(|before| before.0.to == QuestionTo::Colleague);
+            }
             Ok([Some(entry), None].into_iter().flatten())
         })?;
         Ok((!hold).then_some(updated))
@@ -1235,7 +1238,8 @@ impl JobStore {
     }
 
     /// The agent's question, replacing the one that was open. It adds its
-    /// text to the thread. Only one for the user makes the job wait.
+    /// text to the thread. Only one for the user makes the job wait. One about a
+    /// colleague's held text stays open: this one comes after it.
     pub fn ask(
         &self,
         id: JobId,
@@ -1265,20 +1269,39 @@ impl JobStore {
         let question_id = question.id;
         let mut lines = vec![question.text.clone()];
         lines.extend(question.options.iter().map(|o| format!("- {o}")));
+        let about = self.about_asker(id);
         let updated = self.update(id, |job| {
-            let state = match to {
-                QuestionTo::You => JobState::NeedsYou,
-                QuestionTo::Colleague => JobState::Working,
-            };
-            transition(&mut job.summary, state)?;
-            job.summary.question = Some(question);
+            let held_first = asks_about_held(job);
+            // The dispatcher asks its own again once that is decided.
+            if asked.is_some() && job.summary.agent.is_none() && !job.dispatch.held.is_empty() {
+                return match held_first {
+                    true => Ok(None),
+                    false => ask_about_held(job, about).map(Some),
+                };
+            }
             if asked.is_some() {
                 job.summary.status_line.clear();
             } else {
                 job.dispatch.owes = Owes::Nothing;
                 job.dispatch.go_on = false;
             }
-            job.dispatch.asked = asked;
+            match &mut job.dispatch.asked {
+                Some(Asked::Colleague {
+                    finished, before, ..
+                }) if held_first => {
+                    *finished = false;
+                    *before = Some(Box::new((question, asked)));
+                }
+                _ => {
+                    let state = match to {
+                        QuestionTo::You => JobState::NeedsYou,
+                        QuestionTo::Colleague => JobState::Working,
+                    };
+                    transition(&mut job.summary, state)?;
+                    job.summary.question = Some(question);
+                    job.dispatch.asked = asked;
+                }
+            }
             if let (QuestionTo::Colleague, JobOrigin::Colleague { source, .. }) =
                 (to, &job.summary.origin)
             {
@@ -2830,6 +2853,79 @@ mod tests {
             store.answer(id, question.id, GO_ON, false).unwrap();
             // The user brought it back: it is theirs to talk to again.
             assert!(reply(true).unwrap().is_some());
+        }
+    }
+
+    #[test]
+    fn a_question_of_the_agents_waits_behind_one_about_held_text() {
+        for (to, answer) in [
+            (QuestionTo::You, GO_ON),
+            (QuestionTo::You, IGNORE),
+            (QuestionTo::Colleague, IGNORE),
+        ] {
+            let store = store();
+            let id = store
+                .create("the request", None, colleague("Alice"), vec![])
+                .unwrap();
+            store.edit(id, |job| job.dispatch.held.clear()).unwrap();
+            store.set_agent(id, agent(Some(ProcessId::new()))).unwrap();
+            store
+                .colleague_reply(id, "And APPLES", vec![], false, false, false)
+                .unwrap();
+            let about = store.get(id).unwrap().summary.question.unwrap();
+
+            let asked = store.ask(id, "Which?", &[], None, to).unwrap().0;
+            assert_eq!(store.get(id).unwrap().summary.question, Some(about.clone()));
+            store.answer(id, about.id, answer, false).unwrap();
+            let job = store.get(id).unwrap();
+            assert_eq!(job.summary.question.as_ref().map(|q| q.id), Some(asked));
+            let state = match to {
+                QuestionTo::You => JobState::NeedsYou,
+                QuestionTo::Colleague => JobState::Working,
+            };
+            assert_eq!(job.summary.state, state);
+            assert!(job.dispatch.held.is_empty());
+            assert_eq!(job.dispatch.unheard.len(), usize::from(answer == GO_ON));
+        }
+    }
+
+    #[test]
+    fn an_answer_closes_a_question_that_waits_behind_held_text() {
+        let store = store();
+        let id = store
+            .create("the request", None, colleague("Alice"), vec![])
+            .unwrap();
+        store.edit(id, |job| job.dispatch.held.clear()).unwrap();
+        store.set_agent(id, agent(Some(ProcessId::new()))).unwrap();
+        let to = QuestionTo::Colleague;
+        store.ask(id, "Which?", &[], None, to).unwrap();
+        let reply = |text: &str, trusted, runs| {
+            store
+                .colleague_reply(id, text, vec![], trusted, runs, false)
+                .unwrap()
+        };
+        assert!(reply("Me too", false, false).is_none());
+        assert!(reply("The left one", true, true).is_some());
+        let about = store.get(id).unwrap().summary.question.unwrap();
+        store.answer(id, about.id, IGNORE, false).unwrap();
+        assert_eq!(store.get(id).unwrap().summary.question, None);
+    }
+
+    #[test]
+    fn the_dispatcher_asks_about_held_text_first() {
+        let store = store();
+        let id = store
+            .create("the request", None, colleague("Alice"), vec![])
+            .unwrap();
+        for _ in 0..2 {
+            let failed = Some(Asked::Failed(None));
+            let to = QuestionTo::You;
+            store
+                .ask_about(id, "Try again?", &[], None, to, failed)
+                .unwrap();
+            let job = store.get(id).unwrap();
+            assert_eq!(job.summary.question.unwrap().options[0], START);
+            assert_eq!(job.thread.len(), 2);
         }
     }
 

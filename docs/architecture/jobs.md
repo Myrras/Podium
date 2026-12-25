@@ -31,7 +31,8 @@ in `src/ipc/jobs.ts`.
   `sync_job_projects` matches jobs to the open projects by `root` on every
   open, close and `set_jobs_path`; this does not touch `updatedAt` or the order.
 - `agent`: no `processId` = not running; `sessionId` is what resumes it.
-- `question`: at most one is open; a new one replaces it. Asking also adds its
+- `question`: at most one is open; a new one replaces it, except the one about a
+  colleague's [held text](#intake). Asking also adds its
   text to the thread as an `agent` entry. Its `id` is minted by the store, and an
   answer names it, so a late click cannot answer a newer question. `to` is `you`
   or `colleague`; `options` with the index `recommended`; `terminal` means that
@@ -544,7 +545,9 @@ that is running on an unfinished job. From anyone it waits once the user
 - What the user refused moves to `DispatchNotes.refused`. **Anything that builds
   a prompt from a thread must skip entries for which `DispatchNotes::withheld`
   is true.**
-- A question of the agent's own that was open is put back afterwards.
+- A question of the agent's own that was open, or that it asks meanwhile, comes
+  after it (`Asked::Colleague.before`). One of the dispatcher's own does not open
+  while a text is held: it asks that again.
 - An agent that finishes meanwhile leaves the question open.
 
 **After a broken `jobs.json` or `agents.json`** the check finds the messages of
