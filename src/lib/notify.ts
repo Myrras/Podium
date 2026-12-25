@@ -82,11 +82,17 @@ export function playNotifySound(): void {
 /**
  * Alert the user that a process has stalled awaiting permission or input —
  * an agent on a permission prompt, or a terminal on e.g. a `sudo` password.
+ * With `desktop` off (the "Desktop notifications" setting) only the toast.
  */
-export function notifyAgentWaiting(name: string, isAgent = true): void {
+export function notifyAgentWaiting(
+  name: string,
+  isAgent: boolean,
+  desktop: boolean,
+): void {
   const title = `${isAgent ? "Agent" : "Terminal"} needs your input`;
   const body = `${name} is waiting for permission or input.`;
   toastInfo(title, body);
+  if (!desktop) return;
   playNotifySound();
   void ensureNotificationPermission().then((granted) => {
     if (!granted) return;

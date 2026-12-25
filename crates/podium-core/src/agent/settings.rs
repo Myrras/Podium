@@ -306,9 +306,9 @@ impl AgentSettingsStore {
 
     /// Turn desktop notifications on or off; returns the updated
     /// settings.
-    pub fn set_assistant_proactive(&self, enabled: bool) -> CoreResult<AgentSettings> {
+    pub fn set_desktop_notifications(&self, enabled: bool) -> CoreResult<AgentSettings> {
         let mut inner = self.inner.lock().expect(LOCK_POISONED);
-        inner.settings.assistant.proactive = enabled;
+        inner.settings.assistant.desktop_notifications = enabled;
         save(&inner)?;
         Ok(inner.settings.clone())
     }
@@ -827,7 +827,7 @@ mod tests {
             store.set_path(dir.path().join("whole.json"));
             store.set_assistant_enabled(on).unwrap();
             let whole = std::fs::read_to_string(dir.path().join("whole.json")).unwrap();
-            let half = &whole[..whole.find("proactive").unwrap()];
+            let half = &whole[..whole.find("desktopNotifications").unwrap()];
             let odd = whole.replace("\"mergeMode\": \"", "\"mergeMode\": \"no ");
             assert_ne!(whole, odd);
             for broken in [half, &odd] {

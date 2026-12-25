@@ -24,6 +24,7 @@ async function freshNotify() {
   ]);
   return {
     notifyAssistant: notify.notifyAssistant,
+    notifyAgentWaiting: notify.notifyAgentWaiting,
     toastStore: toast.useToastStore,
   };
 }
@@ -92,5 +93,30 @@ describe("notifyAssistant", () => {
     expect(toastStore.getState().toasts).toHaveLength(1);
     await vi.waitFor(() => expect(isPermissionGranted).toHaveBeenCalled());
     expect(sendNotification).not.toHaveBeenCalled();
+  });
+});
+
+describe("notifyAgentWaiting", () => {
+  beforeEach(() => {
+    sendNotification.mockClear();
+    isPermissionGranted.mockClear();
+    isPermissionGranted.mockResolvedValue(true);
+  });
+
+  it("only toasts while desktop notifications are off", async () => {
+    const { notifyAgentWaiting, toastStore } = await freshNotify();
+    const audio = vi.fn();
+    vi.stubGlobal("AudioContext", audio);
+
+    notifyAgentWaiting("shell", false, false);
+
+    expect(toastStore.getState().toasts).toMatchObject([
+      { message: "Terminal needs your input" },
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(isPermissionGranted).not.toHaveBeenCalled();
+    expect(sendNotification).not.toHaveBeenCalled();
+    expect(audio).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 });

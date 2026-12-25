@@ -737,8 +737,8 @@ async fn the_external_sweep_runs_with_desktop_notifications_off() {
         dir.path(),
         &sweep_fake(&sweep_says(NOTHING_WAITING)),
     ));
-    // `proactive` only gates desktop notifications now.
-    orch.set_assistant_proactivity(false).expect("switch off");
+    // `desktop_notifications` only gates desktop notifications.
+    orch.set_desktop_notifications(false).expect("switch off");
     slack_every_tick(&orch);
     podium_core::proactivity::spawn(&orch, fast_polling());
     recorded_lines(dir.path(), "sweep-stdin.jsonl", 1).await;

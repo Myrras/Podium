@@ -30,7 +30,7 @@ when it merges.
 - Floor mode: finished jobs clear their desk once you have closed the thread, and jobs without a project get their own room, the Front office.
 - Floor mode: worktrees have their own nameplate button, with terminal, command and remove icons on each worktree.
 - Floor mode: keep agents in view; edge beacons show focused agents that are off screen.
-- Settings > Assistant > Desktop notifications: notify when a job needs you or has its result, and when an agent without a job asks a question, crashed or finished.
+- Settings > Assistant > Desktop notifications, on by default: notify when a job needs you or has its result, and when an agent without a job asks a question, crashed or finished. Switched off, a terminal or agent that waits for input still shows a message in Podium.
 - Settings > MCP adds Podium to the Claude desktop app with one click.
 
 ### Changed

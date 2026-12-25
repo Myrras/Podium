@@ -267,7 +267,7 @@ export function noteCrash(id: ProcessId, status: ProcessStatus): void {
     .processes.find((p) => p.id === id && p.kind.kind === "agent");
   if (!agent || agent.status.state === "exited") return;
   if (isViewingAgent(id) || jobTells(id)) return;
-  if (useAssistantStore.getState().proactive)
+  if (useAssistantStore.getState().desktopNotifications)
     notifyAssistant("An agent crashed", `${agent.name} stopped by itself.`);
 }
 
@@ -360,9 +360,15 @@ export const useAgentActivityStore = create<AgentActivityState>((set, get) => ({
         // (also covers the working↔waiting flicker of a live prompt).
         notified[p.id] = true;
       } else if (activity === "waiting") {
-        // Only the "Desktop notifications" flag gates this, not `enabled`.
-        if (useAssistantStore.getState().proactive && !jobTells(p.id))
-          notifyAgentWaiting(p.name, p.kind.kind === "agent");
+        // Off, it is still said in the window, also for an agent on a job:
+        // the job says nothing then.
+        const { desktopNotifications } = useAssistantStore.getState();
+        if (!desktopNotifications || !jobTells(p.id))
+          notifyAgentWaiting(
+            p.name,
+            p.kind.kind === "agent",
+            desktopNotifications,
+          );
         // Tell the backend at once, once per episode: the agent's job shows it.
         if (p.kind.kind === "agent") void processReportWaiting(p.id);
         notified[p.id] = true;

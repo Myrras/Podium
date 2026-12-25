@@ -166,9 +166,9 @@ const invoke = vi.fn((cmd: string, args?: unknown) => {
       return Promise.resolve("confirm-destructive");
     case "assistant_autonomy_set":
       return Promise.resolve((args as { mode: string }).mode);
-    case "assistant_proactivity_get":
+    case "assistant_notifications_get":
       return Promise.resolve(true);
-    case "assistant_proactivity_set":
+    case "assistant_notifications_set":
       return Promise.resolve((args as { enabled: boolean }).enabled);
     case "assistant_polling_get":
       return Promise.resolve({
@@ -455,7 +455,7 @@ describe("SettingsModal — Assistant tab", () => {
     expect(toggle).toHaveAttribute("aria-checked", "true"); // default on
     fireEvent.click(toggle);
     await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("assistant_proactivity_set", {
+      expect(invoke).toHaveBeenCalledWith("assistant_notifications_set", {
         enabled: false,
       }),
     );

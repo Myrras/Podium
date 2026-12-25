@@ -180,7 +180,7 @@ describe("jobStore", () => {
 
     beforeEach(() => {
       focus(false);
-      useAssistantStore.setState({ proactive: true });
+      useAssistantStore.setState({ desktopNotifications: true });
       store().applyJobs([job("a"), job("b")]);
     });
 
@@ -262,9 +262,9 @@ describe("jobStore", () => {
       focus(true);
       store().applyJobs([job("a", asks), job("b")]);
       focus(false);
-      useAssistantStore.setState({ proactive: false });
+      useAssistantStore.setState({ desktopNotifications: false });
       store().applyJobs([job("a", asks), job("b", asks)]);
-      useAssistantStore.setState({ proactive: true });
+      useAssistantStore.setState({ desktopNotifications: true });
       useJobStore.setState({ jobs: {}, order: [], loaded: false });
       store().applyJobs([job("a", asks), job("b", { state: "ready" })]);
       expect(pings()).toEqual([]);

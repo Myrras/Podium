@@ -568,17 +568,17 @@ impl Orchestrator {
     }
 
     /// Whether Podium sends desktop notifications (Settings → Assistant).
-    pub fn assistant_proactivity(&self) -> bool {
-        self.agent_settings.get().assistant.proactive
+    pub fn desktop_notifications(&self) -> bool {
+        self.agent_settings.get().assistant.desktop_notifications
     }
 
     /// Turn them on or off; returns what was stored.
-    pub fn set_assistant_proactivity(&self, enabled: bool) -> CoreResult<bool> {
+    pub fn set_desktop_notifications(&self, enabled: bool) -> CoreResult<bool> {
         Ok(self
             .agent_settings
-            .set_assistant_proactive(enabled)?
+            .set_desktop_notifications(enabled)?
             .assistant
-            .proactive)
+            .desktop_notifications)
     }
 
     /// Tell the user something the external sweep ran into.

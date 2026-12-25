@@ -204,7 +204,7 @@ export default function App() {
 
   useEffect(() => {
     void useAssistantStore.getState().loadEnabled();
-    void useAssistantStore.getState().loadProactivity();
+    void useAssistantStore.getState().loadDesktopNotifications();
     noticesTake()
       .then((notices) => {
         for (const notice of notices)

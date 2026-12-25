@@ -411,6 +411,7 @@ place.
   Podium is not in front. So do, for an agent without a job, a question, a crash
   and work that is finished (toast, system notification and sound). The agent you
   are looking at stays quiet: the window is in front and its terminal is showing.
+  Switched off, a terminal or agent that waits for input still shows a toast.
 - **Power switch** — the power button in the title bar (next to the assistant
   button; on the front desk in Floor mode) turns the assistant off: Slack and
   Teams are not checked and nothing starts by itself. Agents at work go on. The

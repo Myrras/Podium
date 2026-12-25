@@ -141,8 +141,9 @@ function notifyJobs(
   jobs: JobSummary[],
 ) {
   if (!loaded) return;
-  // `proactive` is the "Desktop notifications" setting.
-  if (document.hasFocus() || !useAssistantStore.getState().proactive) return;
+  // The "Desktop notifications" setting.
+  if (document.hasFocus() || !useAssistantStore.getState().desktopNotifications)
+    return;
   for (const job of jobs) {
     const was = before[job.id];
     if (!was && job.seen) continue;

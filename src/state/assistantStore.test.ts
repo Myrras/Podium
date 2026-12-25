@@ -8,8 +8,8 @@ const SCOPE = vi.hoisted(() => ({
 
 // Mock the IPC command layer so the store talks to a fixture, not Tauri.
 vi.mock("../ipc/commands", () => ({
-  assistantProactivityGet: vi.fn(() => Promise.resolve(true)),
-  assistantProactivitySet: vi.fn((enabled: boolean) =>
+  assistantNotificationsGet: vi.fn(() => Promise.resolve(true)),
+  assistantNotificationsSet: vi.fn((enabled: boolean) =>
     Promise.resolve(enabled),
   ),
   assistantPollingGet: vi.fn(() =>
@@ -35,8 +35,8 @@ import {
   assistantEnabledSet,
   assistantPollingGet,
   assistantPollingSet,
-  assistantProactivityGet,
-  assistantProactivitySet,
+  assistantNotificationsGet,
+  assistantNotificationsSet,
   assistantSubagentsList,
 } from "../ipc/commands";
 import type { ProcessInfo, SubagentInfo } from "../ipc/types";
@@ -61,7 +61,7 @@ beforeEach(() => {
   useToastStore.setState({ toasts: [] });
   useAssistantStore.setState({
     enabled: true,
-    proactive: true,
+    desktopNotifications: true,
     polling: { intervalMinutes: 10, scope: SCOPE },
   });
 });
@@ -85,7 +85,7 @@ describe("assistantStore", () => {
     expect(toasts()).toEqual([]);
 
     // With desktop notifications off it is still said, in the window.
-    useAssistantStore.setState({ proactive: false });
+    useAssistantStore.setState({ desktopNotifications: false });
     useAssistantStore.getState().apply(failed as never);
     expect(notifyAssistant).toHaveBeenCalledOnce();
     expect(toasts()).toEqual(["Slack is not connected."]);
@@ -118,27 +118,27 @@ describe("assistantStore", () => {
     });
 
     it("is not told while desktop notifications are off", () => {
-      useAssistantStore.setState({ proactive: false });
+      useAssistantStore.setState({ desktopNotifications: false });
       finished();
       expect(notifyAssistant).not.toHaveBeenCalled();
     });
   });
 
-  it("mirrors the proactivity setting and rolls back a failed save", async () => {
-    await useAssistantStore.getState().loadProactivity();
-    expect(assistantProactivityGet).toHaveBeenCalled();
-    expect(useAssistantStore.getState().proactive).toBe(true);
+  it("mirrors the notification setting and rolls back a failed save", async () => {
+    await useAssistantStore.getState().loadDesktopNotifications();
+    expect(assistantNotificationsGet).toHaveBeenCalled();
+    expect(useAssistantStore.getState().desktopNotifications).toBe(true);
 
-    await useAssistantStore.getState().setProactivity(false);
-    expect(assistantProactivitySet).toHaveBeenCalledWith(false);
-    expect(useAssistantStore.getState().proactive).toBe(false);
+    await useAssistantStore.getState().setDesktopNotifications(false);
+    expect(assistantNotificationsSet).toHaveBeenCalledWith(false);
+    expect(useAssistantStore.getState().desktopNotifications).toBe(false);
 
-    vi.mocked(assistantProactivitySet).mockRejectedValueOnce({
+    vi.mocked(assistantNotificationsSet).mockRejectedValueOnce({
       kind: "io",
       message: "disk is full",
     });
-    await useAssistantStore.getState().setProactivity(true);
-    expect(useAssistantStore.getState().proactive).toBe(false);
+    await useAssistantStore.getState().setDesktopNotifications(true);
+    expect(useAssistantStore.getState().desktopNotifications).toBe(false);
     expect(toasts()).toEqual(["disk is full"]);
   });
 

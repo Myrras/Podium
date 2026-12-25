@@ -431,9 +431,13 @@ function AssistantTab() {
   const autonomy = useAssistantStore((s) => s.autonomy);
   const setAutonomy = useAssistantStore((s) => s.setAutonomy);
   const loadAutonomy = useAssistantStore((s) => s.loadAutonomy);
-  const proactive = useAssistantStore((s) => s.proactive);
-  const setProactivity = useAssistantStore((s) => s.setProactivity);
-  const loadProactivity = useAssistantStore((s) => s.loadProactivity);
+  const desktopNotifications = useAssistantStore((s) => s.desktopNotifications);
+  const setDesktopNotifications = useAssistantStore(
+    (s) => s.setDesktopNotifications,
+  );
+  const loadDesktopNotifications = useAssistantStore(
+    (s) => s.loadDesktopNotifications,
+  );
   const polling = useAssistantStore((s) => s.polling);
   const setPolling = useAssistantStore((s) => s.setPolling);
   const loadPolling = useAssistantStore((s) => s.loadPolling);
@@ -443,9 +447,9 @@ function AssistantTab() {
   ].sort((a, b) => a - b);
   useEffect(() => {
     void loadAutonomy();
-    void loadProactivity();
+    void loadDesktopNotifications();
     void loadPolling();
-  }, [loadAutonomy, loadProactivity, loadPolling]);
+  }, [loadAutonomy, loadDesktopNotifications, loadPolling]);
 
   return (
     <>
@@ -476,9 +480,9 @@ function AssistantTab() {
         <h3 className={styles.sectionLabel}>Notifications</h3>
         <SettingToggle
           label="Desktop notifications"
-          help="When a job or an agent asks you something, has a result or crashes. Does not affect the Slack/Teams check."
-          value={proactive}
-          onChange={(enabled) => void setProactivity(enabled)}
+          help="When a job or an agent asks you something, has a result or crashes. Off, a process that waits for input is still shown in Podium. Does not affect the Slack/Teams check."
+          value={desktopNotifications}
+          onChange={(enabled) => void setDesktopNotifications(enabled)}
         />
       </section>
 

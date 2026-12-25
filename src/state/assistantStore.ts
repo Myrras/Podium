@@ -13,8 +13,8 @@ import {
   assistantPollingSet,
   assistantEnabledGet,
   assistantEnabledSet,
-  assistantProactivityGet,
-  assistantProactivitySet,
+  assistantNotificationsGet,
+  assistantNotificationsSet,
   assistantSubagentsList,
   toIpcError,
 } from "../ipc/commands";
@@ -70,8 +70,8 @@ export function resetAnnounced(): void {
 
 /** An agent on no job has finished; the backend keeps quiet about the one in view. */
 function agentFinished(id: ProcessId, text: string): void {
-  // `proactive` is the "Desktop notifications" setting.
-  if (!useAssistantStore.getState().proactive) return;
+  // The "Desktop notifications" setting.
+  if (!useAssistantStore.getState().desktopNotifications) return;
   const now = Date.now();
   if (now - (announced.get(id) ?? -Infinity) < SAME_NEWS_MS) return;
   announced.set(id, now);
@@ -85,7 +85,7 @@ interface AssistantState {
   /** What a new job may start without asking; mirrors the persisted setting. */
   autonomy: AutonomyMode;
   /** Whether desktop notifications are on (Settings → Notifications). */
-  proactive: boolean;
+  desktopNotifications: boolean;
   /**
    * The routine check of external sources (Slack/Teams); mirrors the
    * persisted setting. Seeded with the backend's own defaults so the tab
@@ -120,9 +120,9 @@ interface AssistantState {
   /** Turn the assistant on or off. */
   setEnabled: (enabled: boolean) => Promise<void>;
   /** Load the stored notification setting. */
-  loadProactivity: () => Promise<void>;
+  loadDesktopNotifications: () => Promise<void>;
   /** Turn desktop notifications on or off. */
-  setProactivity: (enabled: boolean) => Promise<void>;
+  setDesktopNotifications: (enabled: boolean) => Promise<void>;
   /** Load the stored polling settings (Settings → Assistant). */
   loadPolling: () => Promise<void>;
   /** Replace the polling settings (interval + per-source toggles) as one. */
@@ -139,7 +139,7 @@ interface AssistantState {
 
 export const useAssistantStore = create<AssistantState>((set, get) => ({
   autonomy: "confirm-destructive",
-  proactive: true,
+  desktopNotifications: true,
   enabled: true,
   polling: {
     intervalMinutes: 5,
@@ -218,20 +218,20 @@ export const useAssistantStore = create<AssistantState>((set, get) => ({
       toastError(NOT_SAVED, toIpcError(e).message);
     }
   },
-  loadProactivity: async () => {
+  loadDesktopNotifications: async () => {
     try {
-      set({ proactive: await assistantProactivityGet() });
+      set({ desktopNotifications: await assistantNotificationsGet() });
     } catch {
       // The tab still works on the default; the backend stays the truth.
     }
   },
-  setProactivity: async (enabled) => {
-    const previous = get().proactive;
-    set({ proactive: enabled });
+  setDesktopNotifications: async (enabled) => {
+    const previous = get().desktopNotifications;
+    set({ desktopNotifications: enabled });
     try {
-      set({ proactive: await assistantProactivitySet(enabled) });
+      set({ desktopNotifications: await assistantNotificationsSet(enabled) });
     } catch (e) {
-      set({ proactive: previous });
+      set({ desktopNotifications: previous });
       toastError(NOT_SAVED, toIpcError(e).message);
     }
   },
@@ -275,7 +275,7 @@ export const useAssistantStore = create<AssistantState>((set, get) => ({
         return set({ sweeping: event.active });
       case "sweepFailed": {
         const title = "Messages are not being checked";
-        if (get().proactive) notifyAssistant(title, event.text);
+        if (get().desktopNotifications) notifyAssistant(title, event.text);
         else toastInfo(title, event.text);
         return;
       }
