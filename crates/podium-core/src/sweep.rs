@@ -28,7 +28,7 @@
 //! ([`SweepOutcome::NotWorking`]), then stay quiet until a sweep has
 //! worked again.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -36,6 +36,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
+use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::Notify;
@@ -44,7 +45,7 @@ use crate::agent::McpConnectInfo;
 use crate::assistant::{poll_sources, truncate, AssistantEvent, AssistantPolling};
 use crate::error::CoreResult;
 use crate::events::{EventBus, PodiumEvent};
-use crate::gate;
+use crate::gate::{self, Answer};
 use crate::jobs::{clean, one_line, visible};
 
 /// The model the sweep runs on: reading a few channels and judging whether
@@ -99,6 +100,7 @@ const FAIL_ERRORED: &str = "the CLI answered with an error";
 const FAIL_SERVER: &str = "Podium's own server is not running";
 const FAIL_NOT_READING: &str = "Podium does not know the tools of that MCP server as ones that \
      only read, so it refused them";
+const FAIL_NOTHING_READ: &str = "it could not read anything there";
 const FAIL_UNREADABLE: &str = "it could not read a source, or its answer was not readable";
 
 /// How long one sweep turn may take before its child is killed.
@@ -173,6 +175,43 @@ pub struct Waiting {
     /// Nothing was left out. If not, a message that is not in here may still
     /// be waiting.
     pub complete: bool,
+    /// What the session got to see: without it an answer proves nothing.
+    pub(crate) read: Vec<Read>,
+    /// A listed source it read nothing of, when that makes it time to tell the
+    /// user ([`FAILURES_BEFORE_NOTICE`], [`unread_text`]).
+    pub(crate) not_checked: Option<&'static str>,
+}
+
+/// One call that Podium let through and that succeeded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Read {
+    pub source: &'static str,
+    /// What was asked, as JSON.
+    pub input: String,
+    /// What came back.
+    pub text: String,
+}
+
+impl Waiting {
+    /// Whether this message of this conversation was in front of the model.
+    /// Only then does it say something that the model does not list it.
+    pub(crate) fn saw(&self, source: &str, conversation: &str, message: &str) -> bool {
+        self.read.iter().any(|read| {
+            read.source == source
+                && (names(&read.input, conversation) || names(&read.text, conversation))
+                && names(&read.text, message)
+        })
+    }
+}
+
+/// Whether `text` has this whole id in it, also inside a link. A small letter
+/// right before it can be the end of an escape in JSON.
+fn names(text: &str, id: &str) -> bool {
+    let text = text.replace("%3A", ":").replace("%3a", ":");
+    let text = text.replace("%40", "@");
+    let more = |c: char| c.is_ascii_digit() || c.is_ascii_uppercase();
+    let mut found = text.match_indices(id);
+    found.any(|(at, _)| !text[..at].ends_with(more) && !text[at + id.len()..].starts_with(more))
 }
 
 /// The messages that wait in one thread.
@@ -263,6 +302,8 @@ pub(crate) fn parse_waiting(reply: &str, now: DateTime<Utc>) -> Option<Waiting> 
         // The prompt asks for no more than the limit, so at it there may be
         // more.
         complete: malformed == 0 && count < MAX_MESSAGES,
+        read: Vec::new(),
+        not_checked: None,
     })
 }
 
@@ -319,11 +360,19 @@ fn id(raw: &str) -> Option<String> {
 /// What the user is told when the check has been failing. Podium's own text
 /// only: `reason` is one of the `FAIL_*` strings, never CLI output.
 pub fn not_working_text(polling: &AssistantPolling, reason: &str) -> String {
+    not_checked_text(poll_sources(polling), reason)
+}
+
+/// The same when only this source is not read.
+pub(crate) fn unread_text(source: &str) -> String {
+    not_checked_text(source, FAIL_NOTHING_READ)
+}
+
+fn not_checked_text(sources: &str, reason: &str) -> String {
     format!(
-        "{} is not being checked: {FAILURES_BEFORE_NOTICE} checks in a row failed ({reason}). \
+        "{sources} is not being checked: {FAILURES_BEFORE_NOTICE} checks in a row failed ({reason}). \
          Check that the claude CLI is installed and logged in, and that its Slack or Teams MCP \
-         server works.",
-        poll_sources(polling),
+         server works."
     )
 }
 
@@ -376,7 +425,8 @@ impl FailureStreak {
 
 /// How one attempt at a sweep ended, before the streak is consulted.
 enum Attempt {
-    Done(Option<String>),
+    /// The closing text, and the answers to its calls.
+    Done(Option<String>, Vec<Value>),
     Failed(&'static str),
     /// Shutdown: neither a finding nor a failure.
     Cut,
@@ -384,7 +434,7 @@ enum Attempt {
 
 /// How one turn ended, when the session survived it.
 enum Turn {
-    Done(Option<String>),
+    Done(Option<String>, Vec<Value>),
     /// The CLI ended the turn with an error (logged out, usage limit, a
     /// broken MCP server).
     Errored,
@@ -479,7 +529,8 @@ struct Reading {
     /// Only its session knows this.
     key: String,
     sources: Vec<&'static str>,
-    read: HashSet<&'static str>,
+    /// The calls that were let through, by id: the source, and what was asked.
+    calls: HashMap<String, (&'static str, String)>,
     /// A call was refused.
     refused: bool,
 }
@@ -555,7 +606,9 @@ impl SweepManager {
             .filter(|_| gate::uri_allowed(&call["input"]));
         Some(match source.filter(|s| reading.sources.contains(s)) {
             Some(source) => {
-                reading.read.insert(source);
+                let id = call["tool_use_id"].as_str().unwrap_or_default();
+                let asked = (source, call["input"].to_string());
+                reading.calls.insert(id.to_string(), asked);
                 Ok(())
             }
             None => {
@@ -594,23 +647,22 @@ impl SweepManager {
         let attempt = self.attempt(prompt, sources).await;
         // From here on its session is refused.
         let reading = self.reading.lock().expect("sweep gate lock").take();
-        let (refused, read) = reading.map(|r| (r.refused, r.read)).unwrap_or_default();
+        let (refused, calls) = reading.map(|r| (r.refused, r.calls)).unwrap_or_default();
         let failure = match attempt {
-            // Its answer would say that nothing waits.
-            Attempt::Done(_) if refused && read.is_empty() => FAIL_NOT_READING,
-            Attempt::Done(text) => match text.and_then(|t| parse_waiting(&t, Utc::now())) {
-                Some(mut messages) => {
-                    // The refused call may have been the one to a source that
-                    // it now knows nothing about.
-                    messages.complete &= !refused || sources.iter().all(|s| read.contains(s));
-                    self.streak.lock().expect("sweep streak lock").record(None);
-                    return SweepOutcome::Messages(messages);
+            // Without its tools, or with a server that is down, a model says
+            // that nothing waits.
+            Attempt::Done(_, _) if refused && calls.is_empty() => FAIL_NOT_READING,
+            Attempt::Done(text, results) => {
+                let read = read_by(&calls, &results);
+                match text.and_then(|t| parse_waiting(&t, Utc::now())) {
+                    _ if read.is_empty() => FAIL_NOTHING_READ,
+                    Some(found) => return SweepOutcome::Messages(self.read(found, read, sources)),
+                    None => {
+                        tracing::debug!("the routine check's answer could not be read");
+                        FAIL_UNREADABLE
+                    }
                 }
-                None => {
-                    tracing::debug!("the routine check's answer could not be read");
-                    FAIL_UNREADABLE
-                }
-            },
+            }
             Attempt::Cut => return SweepOutcome::Quiet,
             Attempt::Failed(reason) => reason,
         };
@@ -623,6 +675,19 @@ impl SweepManager {
             Some(reason) => SweepOutcome::NotWorking(reason),
             None => SweepOutcome::Quiet,
         }
+    }
+
+    /// An answer with what it rests on: `read`, of at least one source. One
+    /// that was not read counts as a failed check, whatever the answer says.
+    fn read(&self, mut found: Waiting, read: Vec<Read>, sources: &[&'static str]) -> Waiting {
+        let was_read = |source: &str| read.iter().any(|r| r.source == source);
+        found.threads.retain(|thread| was_read(thread.source));
+        let unread = sources.iter().copied().find(|source| !was_read(source));
+        let mut streak = self.streak.lock().expect("sweep streak lock");
+        let told = streak.record(unread.map(|_| FAIL_NOTHING_READ));
+        found.not_checked = told.and(unread);
+        found.read = read;
+        found
     }
 
     async fn attempt(&self, prompt: &str, sources: &[&'static str]) -> Attempt {
@@ -642,7 +707,7 @@ impl SweepManager {
         *self.reading.lock().expect("sweep gate lock") = Some(Reading {
             key: key.clone(),
             sources: sources.to_vec(),
-            read: HashSet::new(),
+            calls: HashMap::new(),
             refused: false,
         });
         // A fresh session per sweep: nothing carries over between sweeps.
@@ -665,7 +730,7 @@ impl SweepManager {
         let SweepSession {
             mut child, stdin, ..
         } = session;
-        if matches!(outcome, Ok(Ok(Turn::Done(_)))) {
+        if matches!(outcome, Ok(Ok(Turn::Done(..)))) {
             // Done: closing stdin lets the CLI exit and stop its MCP servers.
             drop(stdin);
             if tokio::time::timeout(SESSION_EXIT_GRACE, child.wait())
@@ -679,7 +744,7 @@ impl SweepManager {
         }
         let _ = std::fs::remove_file(gate);
         match outcome {
-            Ok(Ok(Turn::Done(text))) => Attempt::Done(text),
+            Ok(Ok(Turn::Done(text, results))) => Attempt::Done(text, results),
             Ok(Ok(Turn::Errored)) => Attempt::Failed(FAIL_ERRORED),
             Ok(Err(())) if self.closed.load(Ordering::Relaxed) => Attempt::Cut,
             Ok(Err(())) => Attempt::Failed(FAIL_ENDED),
@@ -689,6 +754,22 @@ impl SweepManager {
             }
         }
     }
+}
+
+/// The calls that were let through and succeeded.
+fn read_by(calls: &HashMap<String, (&'static str, String)>, results: &[Value]) -> Vec<Read> {
+    let read = |result: &Value| {
+        let (source, input) = calls.get(result["tool_use_id"].as_str()?)?;
+        match gate::answered(result) {
+            Answer::Yes(text) => Some(Read {
+                source,
+                input: input.clone(),
+                text,
+            }),
+            _ => None,
+        }
+    };
+    results.iter().filter_map(read).collect()
 }
 
 /// One turn: write `prompt`, read until the turn's result. `Err` when the
@@ -713,9 +794,13 @@ async fn turn(session: &mut SweepSession, prompt: &str) -> Result<Turn, ()> {
     // not the last prose block seen: a turn that ends on a tool call or at the
     // turn limit has narration ("Let me check Slack") as its last block.
     let mut last_text = None;
+    let mut results = Vec::new();
     while let Ok(Some(line)) = session.lines.next_line().await {
         if let Some(text) = prose(&line) {
             last_text = Some(text);
+        }
+        if let Ok(event) = serde_json::from_str::<Value>(&line) {
+            results.extend(gate::results(&event).cloned());
         }
         let Some(result) = result_event(&line) else {
             continue;
@@ -724,7 +809,7 @@ async fn turn(session: &mut SweepSession, prompt: &str) -> Result<Turn, ()> {
             tracing::debug!("the routine check's turn ended in an error");
             return Ok(Turn::Errored);
         }
-        return Ok(Turn::Done(closing_text(result, last_text)));
+        return Ok(Turn::Done(closing_text(result, last_text), results));
     }
     tracing::debug!("the routine-check session ended mid-turn");
     Err(())
@@ -796,6 +881,63 @@ fn spawn(config: &SweepConfig, gate: &Path) -> CoreResult<SweepSession> {
         stdin,
         lines: BufReader::new(stdout).lines(),
     })
+}
+
+/// A fake `claude` for a check: the test makes its calls and answers in its place.
+#[cfg(all(test, unix))]
+pub(crate) mod fake {
+    use serde_json::json;
+
+    use super::*;
+
+    pub const SCRIPT: &str = "#!/bin/sh\nread -r _line\ntouch \"$0.asked\"\n\
+         while [ ! -e \"$0.go\" ]; do sleep 0.02; done\nrm \"$0.go\"\ncat \"$0.reply\"\n";
+
+    /// One check that ends in `answer`, after `calls`: the tool, its input, and
+    /// the `tool_result` when it is let through. Also gives the key it had and
+    /// which calls were.
+    pub async fn check(
+        run: &SweepRun,
+        calls: &[(&str, Value, Value)],
+        answer: &str,
+    ) -> (SweepOutcome, String, Vec<bool>) {
+        let config = run.manager.config.lock().unwrap().clone();
+        let beside = |end: &str| format!("{}.{end}", config.command);
+        let session = async {
+            while std::fs::remove_file(beside("asked")).is_err() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let gate = config.mcp.as_ref().unwrap().config_dir.join("sweep.json");
+            let gate: Value = serde_json::from_slice(&std::fs::read(gate).unwrap()).unwrap();
+            let server = &gate["mcpServers"][gate::SERVER];
+            let key = server["headers"]["Authorization"].as_str().unwrap();
+            let key = key.strip_prefix("Bearer ").unwrap().to_string();
+            let mut lines = Vec::new();
+            let mut allowed = Vec::new();
+            for (at, (tool, input, result)) in calls.iter().enumerate() {
+                let id = format!("call-{at}");
+                let call = json!({ "tool_name": tool, "input": input, "tool_use_id": id });
+                let may = run.manager.may_read(&key, &call).expect("its key").is_ok();
+                let mut result = match may {
+                    true => result.clone(),
+                    false => json!({ "content": "Not allowed", "is_error": true }),
+                };
+                result["type"] = "tool_result".into();
+                result["tool_use_id"] = id.into();
+                lines.push(json!({ "type": "user", "message": { "content": [result] } }));
+                allowed.push(may);
+            }
+            lines.push(json!({
+                "type": "result", "subtype": "success", "is_error": false, "result": answer,
+            }));
+            let lines: Vec<String> = lines.iter().map(Value::to_string).collect();
+            std::fs::write(beside("reply"), lines.join("\n") + "\n").unwrap();
+            std::fs::write(beside("go"), "").unwrap();
+            (key, allowed)
+        };
+        let (outcome, (key, allowed)) = tokio::join!(run.run("check"), session);
+        (outcome, key, allowed)
+    }
 }
 
 #[cfg(test)]
@@ -1046,34 +1188,6 @@ mod tests {
         assert!(result("not json").is_none());
     }
 
-    /// One sweep, one fresh session: narration, then the JSON answer, parsed.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_sweep_answer_comes_back_as_messages() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let sent = Utc::now() - chrono::Duration::hours(1);
-        let answer = serde_json::json!({ "messages": [entry(sent)] }).to_string();
-        let result = serde_json::json!({
-            "type": "result", "subtype": "success", "is_error": false, "result": answer,
-        });
-        let manager = manager_running(
-            dir.path(),
-            &format!(
-                r#"echo '{{"type":"system","subtype":"init","session_id":"s"}}'
-read -r _line
-echo '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"Let me check Slack"}}]}}}}'
-echo '{result}'"#
-            ),
-            Duration::from_secs(5),
-        );
-        let run = manager.begin().expect("free slot");
-        let SweepOutcome::Messages(found) = run.run("check").await else {
-            panic!("no messages");
-        };
-        assert_eq!(found.threads[0].messages[0].sender, "Grace");
-        manager.shutdown().await;
-    }
-
     fn message(sent: DateTime<Utc>) -> serde_json::Value {
         serde_json::json!({
             "id": "1700000000002",
@@ -1118,6 +1232,8 @@ echo '{result}'"#
                 }],
             }],
             complete: true,
+            read: vec![],
+            not_checked: None,
         };
         assert_eq!(parse(&[entry(sent)], now), expected);
         // An empty list is a real answer: nothing is waiting.
@@ -1274,78 +1390,132 @@ echo '{result}'"#
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_check_only_reads_and_says_so_when_it_could_not() {
+    async fn a_source_is_checked_only_when_something_of_it_was_read() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let result = serde_json::json!({
-            "type": "result", "subtype": "success", "is_error": false,
-            "result": "{\"messages\":[]}",
-        });
-        let body = format!(
-            "read -r _line\ntouch '{0}/asked'\nwhile [ ! -e '{0}/go' ]; do sleep 0.02; done\n\
-             rm '{0}/go'\necho '{result}'",
-            dir.path().display()
-        );
-        let manager = manager_running(dir.path(), &body, Duration::from_secs(30));
-        let read = "mcp__claude_ai_Slack__slack_read_channel";
+        let body = fake::SCRIPT.strip_prefix("#!/bin/sh\n").unwrap();
+        let manager = manager_running(dir.path(), body, Duration::from_secs(30));
+        let slack = "mcp__claude_ai_Slack__slack_read_channel";
         let send = "mcp__claude_ai_Slack__slack_send_message";
         let teams = "mcp__ms-teams__list_chat_messages";
         // The same tool reads a chat and a mail.
         let mail = "mcp__claude_ai_Microsoft_365__read_resource";
+        let said = serde_json::json!({ "content": [{ "type": "text", "text": "Ada: hi" }] });
+        let broke = serde_json::json!({ "content": "Not connected", "is_error": true });
+        let no = serde_json::json!({ "content": "{\"ok\":false,\"error\":\"not_authed\"}" });
         let both: &[&str] = &["Slack", "Teams"];
-        for (sources, calls, complete) in [
+        let one: &[&str] = &["Slack"];
+        // The message is of Teams.
+        let answer = serde_json::json!({ "messages": [entry(Utc::now())] }).to_string();
+        for (sources, calls, may, unread) in [
             (
                 both,
-                vec![(read, true), (teams, true), (send, false)],
-                Some(true),
+                vec![(slack, &said), (teams, &said), (send, &said)],
+                "yyn",
+                Some(None),
             ),
-            // It knows nothing about Teams.
-            (both, vec![(read, true), (mail, false)], Some(false)),
-            (both, vec![(read, true), (send, false)], Some(false)),
-            (both, vec![(read, true)], Some(true)),
-            (&["Slack"], vec![(teams, false), (read, true)], Some(true)),
-            (&["Slack"], vec![(teams, false)], None),
-            (both, vec![(send, false)], None),
-            // Nobody asked for a call: as it always was.
-            (both, vec![], Some(true)),
+            (
+                both,
+                vec![(slack, &said), (mail, &said)],
+                "yn",
+                Some(Some("Teams")),
+            ),
+            (both, vec![(slack, &said)], "y", Some(Some("Teams"))),
+            (
+                both,
+                vec![(slack, &said), (teams, &broke)],
+                "yy",
+                Some(Some("Teams")),
+            ),
+            (
+                both,
+                vec![(slack, &no), (teams, &said)],
+                "yy",
+                Some(Some("Slack")),
+            ),
+            // The one that is not checked counts for nothing.
+            (one, vec![(teams, &said), (slack, &said)], "ny", Some(None)),
+            (one, vec![(teams, &said)], "n", None),
+            (one, vec![(slack, &broke)], "y", None),
+            (one, vec![(slack, &no)], "y", None),
+            (both, vec![(send, &said)], "n", None),
+            // The server is down, so there is nothing to call.
+            (both, vec![], "", None),
         ] {
-            let run = manager.begin().expect("free slot");
-            let run = run.reading(|source| sources.contains(&source));
-            let asks = async {
-                while std::fs::remove_file(dir.path().join("asked")).is_err() {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-                let config = std::fs::read_to_string(dir.path().join("sweep.json")).unwrap();
-                let config: serde_json::Value = serde_json::from_str(&config).unwrap();
-                let server = &config["mcpServers"][gate::SERVER];
-                let key = server["headers"]["Authorization"].as_str().unwrap();
-                let key = key.strip_prefix("Bearer ").unwrap();
-                assert!(manager.may_read("guess", &serde_json::json!({})).is_none());
-                for (tool, allowed) in &calls {
-                    let input = match *tool == mail {
+            let what = format!("{sources:?} {calls:?}");
+            let calls: Vec<_> = calls
+                .into_iter()
+                .map(|(tool, result)| {
+                    let input = match tool == mail {
                         true => serde_json::json!({ "uri": "mail:///messages/1" }),
                         false => serde_json::json!({}),
                     };
-                    let call = serde_json::json!({ "tool_name": tool, "input": input });
-                    let answer = manager.may_read(key, &call).expect("its key");
-                    assert_eq!(answer.is_ok(), *allowed, "{tool}");
+                    (tool, input, result.clone())
+                })
+                .collect();
+            // Three in a row, of which the user hears once.
+            for round in 1..=3 {
+                let run = manager.begin().expect("free slot");
+                let run = run.reading(|source| sources.contains(&source));
+                assert!(manager.may_read("guess", &serde_json::json!({})).is_none());
+                let (outcome, key, allowed) = fake::check(&run, &calls, &answer).await;
+                let allowed: String = allowed.iter().map(|a| if *a { 'y' } else { 'n' }).collect();
+                assert_eq!(allowed, may, "{what}");
+                match (outcome, unread) {
+                    (SweepOutcome::Messages(found), Some(unread)) => {
+                        assert_eq!(found.not_checked, unread.filter(|_| round == 3), "{what}");
+                        let of_teams = sources == both && unread != Some("Teams");
+                        assert_eq!(found.threads.len(), usize::from(of_teams), "{what}");
+                    }
+                    (SweepOutcome::Quiet, None) => assert!(round < 3, "{what}"),
+                    (SweepOutcome::NotWorking(_), None) => assert_eq!(round, 3, "{what}"),
+                    (outcome, _) => panic!("{what}: {outcome:?}"),
                 }
-                std::fs::write(dir.path().join("go"), "").unwrap();
-                key.to_string()
-            };
-            let (outcome, key) = tokio::join!(run.run("check"), asks);
-            match (outcome, complete) {
-                (SweepOutcome::Messages(found), Some(complete)) => {
-                    assert_eq!(found.complete, complete, "{calls:?}");
-                }
-                (SweepOutcome::Quiet, None) => {
-                    assert_eq!(manager.streak.lock().unwrap().failures, 1);
-                    manager.streak.lock().unwrap().record(None);
-                }
-                (outcome, _) => panic!("{calls:?}: {outcome:?}"),
+                // Over: the key is worth nothing, and its file is gone.
+                assert!(manager.may_read(&key, &serde_json::json!({})).is_none());
+                assert!(!dir.path().join("sweep.json").exists());
             }
-            // Over: the key is worth nothing, and its file is gone.
-            assert!(manager.may_read(&key, &serde_json::json!({})).is_none());
-            assert!(!dir.path().join("sweep.json").exists());
+            manager.streak.lock().unwrap().record(None);
         }
+    }
+
+    #[test]
+    fn a_message_was_seen_only_where_it_belongs() {
+        let seen = |source: &'static str, input: &str, text: &str| Waiting {
+            threads: vec![],
+            complete: true,
+            read: vec![Read {
+                source,
+                input: input.to_string(),
+                text: text.to_string(),
+            }],
+            not_checked: None,
+        };
+        let (channel, ts) = ("C012ABCDEF", "1700000000.000100");
+        let asked = format!("{{\"channel_id\":\"{channel}\"}}");
+        let said = format!("Ada:\\n{ts}\\nCan you?");
+        assert!(seen("Slack", &asked, &said).saw("Slack", channel, ts));
+        // A search names the channel in its answer.
+        let search = format!("Channel: #shop ({channel})\nMessage TS: {ts}");
+        assert!(seen("Slack", "{}", &search).saw("Slack", channel, ts));
+        for (source, input, text) in [
+            ("Teams", asked.as_str(), said.as_str()),
+            ("Slack", "{}", &said),
+            ("Slack", "{\"channel_id\":\"C012ABCDEF9\"}", &said),
+            ("Slack", &asked, "No messages"),
+            ("Slack", &asked, "1700000000.0001007"),
+            ("Slack", &asked, "21700000000.000100"),
+        ] {
+            assert!(
+                !seen(source, input, text).saw("Slack", channel, ts),
+                "{input} {text}"
+            );
+        }
+        let chat = "19:ab_cd@unq.gbl.spaces";
+        let link = "{\"uri\":\"teams:///chats/19%3Aab_cd%40unq.gbl.spaces/messages\"}";
+        assert!(seen("Teams", link, "{\"id\":\"1700000000002\"}").saw(
+            "Teams",
+            chat,
+            "1700000000002"
+        ));
     }
 }

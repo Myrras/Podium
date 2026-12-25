@@ -21,7 +21,7 @@ use tokio::sync::watch;
 
 use super::{Orchestrator, LOCK_POISONED};
 use crate::error::{CoreError, CoreResult};
-use crate::gate;
+use crate::gate::{self, Answer};
 use crate::ids::{JobId, OutgoingId};
 use crate::jobs::{outgoing_text, Job, JobOrigin, Outgoing, OutgoingKind, OutgoingState};
 use crate::mcp::{constant_time_eq, generate_token};
@@ -556,11 +556,7 @@ impl Orchestrator {
                         .as_ref()
                         .is_some_and(|a| tools.any(|tool| a.to.sender(tool).is_some()));
                 }
-                Some("user") => {
-                    let blocks = event["message"]["content"].as_array();
-                    let blocks = blocks.into_iter().flatten().cloned();
-                    results.extend(blocks.filter(|b| b["type"] == "tool_result"));
-                }
+                Some("user") => results.extend(gate::results(&event).cloned()),
                 Some("result") => {
                     last = event;
                     break;
@@ -670,43 +666,16 @@ fn judge(result: &Value, text: &str) -> End {
         "Unauthorized",
         "NotFound",
     ];
-    let said = match &result["content"] {
-        Value::Array(blocks) => blocks
-            .iter()
-            .filter_map(|block| block["text"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        content => content.as_str().unwrap_or_default().to_string(),
-    };
-    let answer = serde_json::from_str::<Value>(&said).unwrap_or_default();
-    let given = |error: &Value| !matches!(error, Value::Null | Value::Bool(false));
-    let failed = result["is_error"] == true;
-    let error = &answer["error"];
-    if failed || answer["ok"] == false || given(error) {
-        // Without an answer to read it in, the whole text is the error.
-        let why = match given(error) {
-            true => error.to_string(),
-            false => said,
-        };
-        let not_taken = |code: &&str| why.contains(*code) && !text.contains(*code);
-        return match NOT_TAKEN.iter().any(not_taken) {
-            true => End::Refused("It was refused there. Check that you can still write in it."),
-            false => End::Broken(NOT_POSTED),
-        };
-    }
-    // Deeper down, or in words: not a no, and not a yes either. A quote inside
-    // a text is escaped here.
-    let inside = answer.to_string();
-    let doubt = match answer.is_object() {
-        true => answer["ok"] != true && inside.contains("\"ok\":false"),
-        false => {
-            let words = said.trim().to_lowercase();
-            words.is_empty() || words.starts_with("error") || words.starts_with("fail")
+    match gate::answered(result) {
+        Answer::Yes(_) => End::Sent,
+        Answer::Doubt => End::Broken(NOT_POSTED),
+        Answer::No(why) => {
+            let not_taken = |code: &&str| why.contains(*code) && !text.contains(*code);
+            match NOT_TAKEN.iter().any(not_taken) {
+                true => End::Refused("It was refused there. Check that you can still write in it."),
+                false => End::Broken(NOT_POSTED),
+            }
         }
-    };
-    match doubt {
-        true => End::Broken(NOT_POSTED),
-        false => End::Sent,
     }
 }
 
@@ -1682,7 +1651,10 @@ mod session_tests {
             let crate::sweep::SweepOutcome::Messages(found) = outcome else {
                 panic!("a refused call ended the check: {outcome:?}");
             };
-            assert!(found.complete);
+            // What came back over the real CLI is taken for what it is.
+            assert_eq!(found.read.len(), 1, "{found:?}");
+            assert!(found.read[0].input.contains("D012ABCDEF"));
+            assert!(found.read[0].text.contains("BLUE-42"));
             drop(sweep);
             rig.stop().await;
         }

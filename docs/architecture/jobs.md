@@ -526,7 +526,10 @@ nothing goes out by itself on a job that has one. The user is told once
 it was.
 
 **Answered by the user.** A message that no longer waits closes its job as
-`done` with "You answered this yourself.", if no agent is on it. Not when the
+`done` with "You answered this yourself.", if no agent is on it. That takes
+proof: what a tool answered in this check has the id of the job's last message,
+and that answer or its call names the conversation (`Waiting::saw`). So the model
+had it in front of it and still did not list it. Not when the
 check failed or was partial (an entry was malformed, or it held 30 messages),
 when what was listed then is not listed now, or when the message is near the end
 of the 2 day window. If a later check does find it again, the job reopens; if the

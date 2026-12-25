@@ -144,7 +144,11 @@ impl Watcher {
         let weak = self.weak.clone();
         tokio::spawn(async move {
             let outcome = sweep.run(&poll_prompt(&polling, Utc::now())).await;
-            let not_working = matches!(outcome, SweepOutcome::NotWorking(_));
+            let not_working = match &outcome {
+                SweepOutcome::NotWorking(_) => true,
+                SweepOutcome::Messages(found) => found.not_checked.is_some(),
+                SweepOutcome::Quiet => false,
+            };
             let mut delivered = false;
             if let Some(orchestrator) = weak.upgrade() {
                 // The settings may have changed while the sweep ran: what is
@@ -162,6 +166,11 @@ impl Watcher {
                             // now, so what is missing says nothing.
                             found.complete &= polling.scope == polling_now.scope;
                             orchestrator.take_in_messages(&found, &polling_now).await;
+                            let listed = |s: &&str| !polling_now.listed_in(s).is_empty();
+                            if let Some(source) = found.not_checked.filter(listed) {
+                                orchestrator.sweep_failed(crate::sweep::unread_text(source));
+                                delivered = true;
+                            }
                         }
                         // A check that keeps failing looks exactly like a
                         // quiet one, so it is raised once.

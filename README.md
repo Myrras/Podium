@@ -393,7 +393,8 @@ place.
   Slack and Teams: Podium decides about every tool it uses and refuses the rest,
   such as sending, mail, calendars and your other servers. Each check looks for messages from the last 2 days that ask you
   something and have no reply or emoji reaction from you (where your tools show
-  reactions); each thread becomes a job. You are told when the check keeps failing.
+  reactions); each thread becomes a job. You are told when the check keeps failing,
+  or keeps finding one of the two unreadable.
   Under **Settings → Assistant → Slack and Teams** you list what is checked,
   by name or id (`#release`, `Jane Doe`), each row with its own switch. Nothing
   listed means nothing is checked; there is no switch for all of Slack or Teams.

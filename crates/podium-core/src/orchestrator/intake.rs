@@ -137,13 +137,14 @@ impl Orchestrator {
     }
 
     /// Finish the jobs without an agent whose messages wait no more. Only for
-    /// a check that was complete.
+    /// a check that was complete, and only when it had the last message of the
+    /// job in front of it: one that it does not list it may never have seen.
     fn close_answered(&self, found: &Waiting, polling: &AssistantPolling) {
         // A message also leaves the check by its age. An hour of slack: the
         // model decides where the window ends.
         let recent = Utc::now() - Duration::days(MESSAGE_WINDOW_DAYS) + Duration::hours(1);
         for (job, intake) in self.jobs.intake_jobs() {
-            let JobOrigin::Colleague { source, .. } = &job.origin else {
+            let Some((source, conversation, _)) = job.origin.address() else {
                 continue;
             };
             let waits = found
@@ -155,10 +156,12 @@ impl Orchestrator {
             // Taken off the list, or switched off: not looked at.
             let listed = polling.listed_in(source);
             let looked = intake.listed.iter().all(|entry| listed.contains(entry));
-            let newest = intake.heard.iter().map(|heard| heard.at).max();
+            let newest = intake.heard.iter().max_by_key(|heard| heard.at);
+            let seen = newest
+                .is_some_and(|last| last.at >= recent && found.saw(source, conversation, &last.id));
             if waits
                 || !looked
-                || newest.is_none_or(|at| at < recent)
+                || !seen
                 || job.agent.is_some()
                 || matches!(job.state, JobState::Ready | JobState::Done)
                 // Closed before: the user wanted it done after all.
@@ -242,7 +245,7 @@ mod tests {
         Job, JobAgent, Outgoing, OutgoingKind, OutgoingState, QuestionTo, ThreadFrom,
     };
     use crate::process::{ProcessKind, ProcessSpec, RestartPolicy};
-    use crate::sweep::{SweepConfig, SweepOutcome};
+    use crate::sweep::{fake, SweepConfig, SweepOutcome};
     use crate::trust::Way;
 
     struct Rig {
@@ -283,23 +286,22 @@ mod tests {
     fn rig() -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("fake-claude");
-        let body = format!(
-            "#!/bin/sh\nread -r _line\ncat '{}'\n",
-            dir.path().join("reply").display()
-        );
-        std::fs::write(&script, body).unwrap();
+        std::fs::write(&script, fake::SCRIPT).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        Rig {
-            orch: start(dir.path()),
-            dir,
-            polling: AssistantPolling {
-                interval_minutes: 5,
-                scope: SweepScope {
-                    slack_channels: list(&["#shop"]),
-                    slack_people: list(&["Ada"]),
-                    teams: list(&["Grace"]),
-                },
+        let polling = AssistantPolling {
+            interval_minutes: 5,
+            scope: SweepScope {
+                slack_channels: list(&["#shop"]),
+                slack_people: list(&["Ada"]),
+                teams: list(&["Grace"]),
             },
+        };
+        let orch = start(dir.path());
+        orch.set_assistant_polling(polling.clone()).unwrap();
+        Rig {
+            orch,
+            dir,
+            polling,
             now: Utc::now(),
         }
     }
@@ -330,14 +332,35 @@ mod tests {
     }
 
     impl Rig {
-        /// One routine check that ends in `reply`.
+        /// One routine check that saw every message there is and ends in
+        /// `reply`.
         async fn check(&self, reply: &str) {
-            let line = json!({
-                "type": "result", "subtype": "success", "is_error": false, "result": reply,
-            });
-            std::fs::write(self.dir.path().join("reply"), format!("{line}\n")).unwrap();
+            let mut seen = String::new();
+            for (job, intake) in self.orch.jobs.intake_jobs() {
+                seen += &format!("{:?}", (job.origin, intake.heard));
+            }
+            self.check_seeing(
+                reply,
+                &json!({}),
+                &json!({ "content": format!("Read {seen}") }),
+            )
+            .await;
+        }
+
+        /// One that asked Slack for `input` and got `result`.
+        async fn check_seeing(&self, reply: &str, input: &Value, result: &Value) {
             let sweep = self.orch.begin_external_sweep().unwrap();
-            if let SweepOutcome::Messages(found) = sweep.run("check").await {
+            let nothing = json!({ "content": "No messages" });
+            let calls = [
+                (
+                    "mcp__slack__slack_read_channel",
+                    input.clone(),
+                    result.clone(),
+                ),
+                ("mcp__teams__list_messages", json!({}), nothing),
+            ];
+            let (outcome, ..) = fake::check(&sweep, &calls, reply).await;
+            if let SweepOutcome::Messages(found) = outcome {
                 self.orch.take_in_messages(&found, &self.polling).await;
             }
             drop(sweep);
@@ -965,11 +988,33 @@ mod tests {
         assert_eq!(rig.job(), waits);
         let mut elsewhere = rig.polling.clone();
         elsewhere.scope.slack_channels[0].enabled = false;
-        let none = crate::sweep::parse_waiting(&nothing, rig.now).unwrap();
+        let mut none = crate::sweep::parse_waiting(&nothing, rig.now).unwrap();
+        none.read.push(crate::sweep::Read {
+            source: "Slack",
+            input: "C1".to_string(),
+            text: "1.1 Can you approve it?".to_string(),
+        });
         rig.orch.take_in_messages(&none, &elsewhere).await;
         assert_eq!(rig.job(), waits);
 
-        rig.check(&nothing).await;
+        // Nor does one that never had it in front of it.
+        let channel = json!({ "channel_id": "C1" });
+        let said = |text: &str| json!({ "content": text });
+        let mut broke = said("1.1 Can you approve it?");
+        broke["is_error"] = true.into();
+        for (input, result) in [
+            (&channel, said("No messages")),
+            (&channel, said("0.9 An older one")),
+            (&channel, said("")),
+            (&channel, broke),
+            (&json!({ "channel_id": "C2" }), said("1.1 Another one")),
+        ] {
+            rig.check_seeing(&nothing, input, &result).await;
+            assert_eq!(rig.job(), waits, "{input} {result}");
+        }
+
+        rig.check_seeing(&nothing, &channel, &said("1.1 Can you approve it? 1.2 Yes"))
+            .await;
         let job = rig.job();
         assert_eq!(job.summary.state, JobState::Done);
         assert!(job.summary.seen);

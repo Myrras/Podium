@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use podium_core::assistant::{AssistantEvent, AssistantPolling, SweepScope, SweepScopeEntry};
 use podium_core::{
-    AssistantConfig, JobOrigin, JobState, McpConnectInfo, Orchestrator, PodiumEvent,
-    ProactivityConfig, ProcessKind, ProcessSpec, RestartPolicy, SweepConfig,
+    mcp::McpServer, AssistantConfig, JobOrigin, JobState, McpConnectInfo, Orchestrator,
+    PodiumEvent, ProactivityConfig, ProcessKind, ProcessSpec, RestartPolicy, SweepConfig,
 };
 use tokio::sync::broadcast::Receiver;
 use tokio::time::timeout;
@@ -41,7 +41,8 @@ sleep 5
 
 /// A fake CLI for the external sweep. It records its argv (`sweep-argv.txt`),
 /// its `--resume` id per spawn (`sweep-spawns.txt`, `-` when none) and every
-/// turn (`sweep-stdin.jsonl`), then runs `sweep_turn` — shell code that sees
+/// turn (`sweep-stdin.jsonl`), reads Slack and Teams once each, which gives what
+/// is in `slack.txt`, then runs `sweep_turn` — shell code that sees
 /// the turn number in `$n` — to answer. Files are replaced through a temp file
 /// so a reader never sees half a line.
 fn sweep_fake(sweep_turn: &str) -> String {
@@ -54,6 +55,14 @@ fn sweep_fake_with(sweep_start: &str, sweep_turn: &str) -> String {
     format!(
         r#"#!/bin/sh
 dir="$(dirname "$0")"
+gate() {{ sed -n 's/.*"'$1'":"\([^"]*\)".*/\1/p' "$dir/mcp/sweep.json"; }}
+read_source() {{
+  call='{{"tool_name":"mcp__'$1'__read_messages","tool_use_id":"'$1'","input":{{}}}}'
+  curl -s -o /dev/null -H "Authorization: $(gate Authorization)" -H 'Content-Type: application/json' \
+    -d '{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"may_call","arguments":'"$call"'}}}}' "$(gate url)"
+  text="Messages: $(cat "$dir/$1.txt" 2>/dev/null)"
+  echo '{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"'$1'","content":"'"$text"'"}}]}}}}'
+}}
 record() {{ {{ cat "$dir/$1" 2>/dev/null; printf '%s\n' "$2"; }} > "$dir/$1.tmp"; mv "$dir/$1.tmp" "$dir/$1"; }}
 printf '%s\n' "$@" > "$dir/sweep-argv.txt.tmp"; mv "$dir/sweep-argv.txt.tmp" "$dir/sweep-argv.txt"
 resume=-; prev=
@@ -68,6 +77,8 @@ n=0
 while IFS= read -r line; do
   n=$((n + 1))
   record sweep-stdin.jsonl "$line"
+  read_source slack
+  read_source teams
   {sweep_turn}
 done
 "#
@@ -148,6 +159,13 @@ fn setup_in(dir: &Path, script: &str) -> Orchestrator {
     });
     orch.set_mcp_connect_info(no_server(dir));
     orch
+}
+
+/// As [`setup_in`], with Podium's own server, so its gate lets the sweep read.
+async fn gated(dir: &Path, script: &str) -> (Arc<Orchestrator>, McpServer) {
+    let orch = Arc::new(setup_in(dir, script));
+    let server = podium_core::mcp::start(Arc::clone(&orch), dir.join("mcp"));
+    (orch, server.await.expect("server"))
 }
 
 /// The value that follows `flag` in `args`, if the flag was passed.
@@ -270,10 +288,7 @@ async fn the_external_sweep_asks_about_the_enabled_sources() {
 #[tokio::test]
 async fn the_sweep_runs_on_haiku_in_a_fresh_session_and_a_quiet_one_reaches_nobody() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let orch = Arc::new(setup_in(
-        dir.path(),
-        &sweep_fake(&sweep_says(NOTHING_WAITING)),
-    ));
+    let (orch, _server) = gated(dir.path(), &sweep_fake(&sweep_says(NOTHING_WAITING))).await;
     let mut rx = orch.subscribe_events();
     slack_every_tick(&orch);
     podium_core::proactivity::spawn(&orch, fast_polling());
@@ -404,13 +419,15 @@ fn waiting_dms(entries: &[(&str, &str, chrono::DateTime<chrono::Utc>)]) -> Strin
 #[tokio::test]
 async fn waiting_messages_become_jobs_that_follow_the_sweep() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let orch = Arc::new(setup_in(dir.path(), &sweep_fake(SWEEP_ANSWERS_FROM_FILES)));
+    let (orch, _server) = gated(dir.path(), &sweep_fake(SWEEP_ANSWERS_FROM_FILES)).await;
     slack_every_tick(&orch);
     podium_core::proactivity::spawn(&orch, fast_polling());
     let now = chrono::Utc::now();
     let asked = now - chrono::Duration::hours(1);
     let stale = now - chrono::Duration::days(3);
     let ada = [("Ada", "D0FAKE1", asked), ("Linus", "D0FAKE2", stale)];
+    let slack = dir.path().join("slack.txt");
+    let read = format!("D0FAKE1 {}", asked.timestamp());
 
     // A new message: one job. The stale one is cut off.
     sweep_answers(dir.path(), 1, &waiting_dms(&ada)).await;
@@ -428,8 +445,16 @@ async fn waiting_messages_become_jobs_that_follow_the_sweep() {
     sweep_answers(dir.path(), 3, "Slack is unreachable (not signed in).").await;
     assert_eq!(orch.jobs_list(), jobs);
 
-    // Replied to: done.
+    // Not listed, and not seen either.
+    std::fs::write(&slack, "D0FAKE2 1700000000").expect("slack");
     sweep_answers(dir.path(), 4, r#"{"messages":[]}"#).await;
+    assert_eq!(orch.jobs_list(), jobs);
+
+    // Replied to: done.
+    std::fs::write(&slack, read).expect("slack");
+    // This one may have looked just before that.
+    sweep_answers(dir.path(), 5, r#"{"messages":[]}"#).await;
+    sweep_answers(dir.path(), 6, r#"{"messages":[]}"#).await;
     assert_eq!(orch.jobs_list()[0].state, JobState::Done);
 
     orch.shutdown().await;
@@ -438,11 +463,13 @@ async fn waiting_messages_become_jobs_that_follow_the_sweep() {
 #[tokio::test]
 async fn a_narrowed_scope_reaches_the_sweep_and_answers_nothing() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let orch = Arc::new(setup_in(dir.path(), &sweep_fake(SWEEP_ANSWERS_FROM_FILES)));
+    let (orch, _server) = gated(dir.path(), &sweep_fake(SWEEP_ANSWERS_FROM_FILES)).await;
     slack_every_tick(&orch);
     podium_core::proactivity::spawn(&orch, fast_polling());
     let asked = chrono::Utc::now() - chrono::Duration::hours(1);
     let ada = waiting_dms(&[("Ada", "D0FAKE1", asked)]);
+    let read = format!("D0FAKE1 {}", asked.timestamp());
+    std::fs::write(dir.path().join("slack.txt"), read).expect("slack");
     sweep_answers(dir.path(), 1, &ada).await;
     let jobs = orch.jobs_list();
     assert_eq!(jobs.len(), 1);
@@ -467,7 +494,7 @@ async fn a_narrowed_scope_reaches_the_sweep_and_answers_nothing() {
 #[tokio::test]
 async fn a_source_switched_off_during_the_sweep_brings_no_jobs() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let orch = Arc::new(setup_in(dir.path(), &sweep_fake(SWEEP_ANSWERS_FROM_FILES)));
+    let (orch, _server) = gated(dir.path(), &sweep_fake(SWEEP_ANSWERS_FROM_FILES)).await;
     slack_every_tick(&orch);
     podium_core::proactivity::spawn(&orch, fast_polling());
     recorded_lines(dir.path(), "sweep-stdin.jsonl", 1).await;
@@ -491,16 +518,6 @@ fn no_server(dir: &Path) -> McpConnectInfo {
     }
 }
 
-/// Sweep settings for a fake CLI in `dir`, with `turn_timeout`.
-fn sweep_config(dir: &Path, turn_timeout: Duration) -> SweepConfig {
-    SweepConfig {
-        command: dir.join("fake-claude").to_string_lossy().into_owned(),
-        cwd: Some(dir.join("sweep-workspace")),
-        mcp: Some(no_server(dir)),
-        turn_timeout,
-    }
-}
-
 #[tokio::test]
 async fn a_hung_sweep_is_killed_and_the_next_one_runs() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -513,14 +530,29 @@ async fn a_hung_sweep_is_killed_and_the_next_one_runs() {
     );
     // The first spawn hangs: told by the spawn count, so a timeout that beats
     // a slow login shell cannot make the second spawn hang too.
-    let orch = Arc::new(setup_in(
+    let (orch, server) = gated(
         dir.path(),
         &sweep_fake(&format!(
             "spawns=$(wc -l < \"$dir/sweep-spawns.txt\" | tr -d ' ')\n      \
              if [ \"$spawns\" = 1 ]; then\n      sleep 30\n      else\n      {found}\n      fi"
         )),
-    ));
-    orch.configure_sweep(sweep_config(dir.path(), Duration::from_secs(2)));
+    )
+    .await;
+    let mcp = McpConnectInfo {
+        url: server.url().to_string(),
+        token: server.token().to_string(),
+        config_dir: dir.path().join("mcp"),
+    };
+    orch.configure_sweep(SweepConfig {
+        command: dir
+            .path()
+            .join("fake-claude")
+            .to_string_lossy()
+            .into_owned(),
+        cwd: Some(dir.path().join("sweep-workspace")),
+        mcp: Some(mcp),
+        turn_timeout: Duration::from_secs(2),
+    });
     orch.set_assistant_polling(AssistantPolling {
         interval_minutes: 1,
         scope: SweepScope {
@@ -644,6 +676,39 @@ async fn a_sweep_that_keeps_failing_tells_the_user_once() {
         assert!(!again, "{event:?}");
     }
     orch.shutdown().await;
+}
+
+/// A server that is down, or a model that does not look: it says that nothing
+/// waits, and that is no answer.
+#[tokio::test]
+async fn a_sweep_that_reads_nothing_is_a_failed_one() {
+    for (unread, teams, says) in [
+        ("slack", vec![], "Slack is not being checked"),
+        ("teams", listed("Grace"), "Teams is not being checked"),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = sweep_fake(&sweep_says(NOTHING_WAITING));
+        let script = script.replace(&format!("read_source {unread}\n"), "\n");
+        let (orch, _server) = gated(dir.path(), &script).await;
+        let mut rx = orch.subscribe_events();
+        orch.set_assistant_polling(AssistantPolling {
+            interval_minutes: 1,
+            scope: SweepScope {
+                slack_people: listed("Ada"),
+                teams,
+                ..Default::default()
+            },
+        })
+        .expect("set polling");
+        podium_core::proactivity::spawn(&orch, fast_polling());
+        let failed = |e: &AssistantEvent| matches!(e, AssistantEvent::SweepFailed { .. });
+        let seen = collect_until(&mut rx, failed).await;
+        let Some(AssistantEvent::SweepFailed { text }) = seen.last() else {
+            panic!("{seen:?}");
+        };
+        assert!(text.starts_with(says), "{text}");
+        orch.shutdown().await;
+    }
 }
 
 #[tokio::test]

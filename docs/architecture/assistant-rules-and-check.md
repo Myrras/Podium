@@ -127,8 +127,7 @@ tool's name has a word that reads (`search`, `read`, `list`, `get`, …) and non
 that acts (`send`, `post`, `mark`, …) or that means Outlook, a calendar or
 SharePoint, which the server of Teams has too. A `uri` in its input must start
 with `teams:` (`read_resource` opens mail and files as well). A tool that does not say it only reads is
-refused. A refused call does not end the check. When none was let through the
-check failed, with that as the reason; when a source was not read, it is partial.
+refused. A refused call does not end the check.
 Its only built-in tool is `ToolSearch`. The `podium` server and the built-in
 tools are denied as well, as a second layer.
 `live_the_routine_check_only_reads` proves it on the real CLI with a fake Slack.
@@ -160,11 +159,17 @@ logged at debug/warn without content.
 **A broken check must not look like a quiet one.** A spawn failure, a
 session that ends under the turn, a timeout, a turn the CLI ended with an
 error or an answer that cannot be read counts as a failed sweep
-(`FailureStreak`). After
+(`FailureStreak`). So does an answer of a session that read nothing: with its
+server down a model simply says that nothing waits. A source is checked when the
+gate let a call to it through and that call succeeded (`gate::answered`, by the
+`tool_result` in the stream), any tool that reads it. With only one of the two
+read, what was found there is used, what the answer says about the other is
+dropped, and the check still counts as failed, for that source. After
 `FAILURES_BEFORE_NOTICE` (3) in a row the sweep returns
 `SweepOutcome::NotWorking(reason)` once, and the watcher tells the user
 `sweep::not_working_text` with a `sweepFailed` event (a Podium-owned reason
-string, never CLI output); further failures are quiet until a sweep works again
+string, never CLI output; `Waiting.not_checked` and `unread_text` for one source
+of the two); further failures are quiet until a sweep works again
 and fails three more times.
 
 **The sweep is stateless.** Every sweep asks (`assistant::poll_prompt`, which

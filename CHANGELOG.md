@@ -51,6 +51,7 @@ when it merges.
 - A comment being typed or edited on a to-do is kept when you close the to-do or switch to another.
 - Agents no longer see each other's prompts over MCP.
 - Windows: agents start with a Claude Code that was installed with npm.
+- When Slack or Teams cannot be read, the check tells you so after three times, instead of looking as if nothing waits for you.
 
 ### Removed
 
