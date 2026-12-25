@@ -2531,7 +2531,7 @@ impl Orchestrator {
                 caller_key: Some(&caller_key),
             })
         };
-        let files = job_now.as_ref().map_or(Vec::new(), &job_files);
+        let files = job_now.as_ref().map_or(Vec::new(), job_files);
         let mut plan = launch(final_prompt.as_deref(), &files)?;
         let fits = crate::platform::takes_prompt(wsl, &plan.command, self.max_command_line);
         if let (false, Some(job), Some(prompt)) = (fits, &job_now, &final_prompt) {
