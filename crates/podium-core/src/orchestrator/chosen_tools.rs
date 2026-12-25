@@ -5,23 +5,28 @@ use super::{Orchestrator, LOCK_POISONED};
 use crate::error::CoreResult;
 use crate::ids::{ProcessId, ProjectId};
 use crate::jobs::JobSummary;
+use crate::routines::Run;
 use crate::tool_grant::ToolGrant;
 
 impl Orchestrator {
     /// [`Self::job_create`] with an agent that has the tools in `grant` and no
     /// others, however it is started. Refused when one of them is no name of a
     /// tool or server. No router looks at it: without a project the agent works
-    /// in none.
-    pub async fn job_create_with_tools(
+    /// in none. `run` says of which routine it is a run, on which model.
+    ///
+    /// Not async, for whoever writes the job down elsewhere too: what becomes
+    /// of it waits for that.
+    pub(super) fn job_create_with_tools(
         &self,
         text: &str,
         project_id: Option<ProjectId>,
         grant: ToolGrant,
+        run: Option<Run>,
     ) -> CoreResult<JobSummary> {
         let project = self.job_project(project_id)?;
-        let id = self.jobs.create_with_grant(text, project, grant)?;
+        let id = self.jobs.create_with_grant(text, project, grant, run)?;
         self.sync_job_projects();
-        self.dispatch_job(id, Vec::new()).await?;
+        self.dispatch_in_background(id, Vec::new());
         Ok(self.jobs.get(id)?.summary)
     }
 
@@ -98,8 +103,8 @@ mod tests {
     }
 
     async fn job(rig: &Rig, project: Option<ProjectId>, grant: ToolGrant) -> JobId {
-        let job = rig.orch.job_create_with_tools("Look", project, grant);
-        job.await.unwrap().id
+        let job = rig.orch.job_create_with_tools("Look", project, grant, None);
+        job.unwrap().id
     }
 
     /// The job's agent, once it is another than `before`.
@@ -361,7 +366,7 @@ mod tests {
             mcp: vec!["mcp__notes__.*".to_string()],
             ..ToolGrant::default()
         };
-        let made = rig.orch.job_create_with_tools("Look", None, bad).await;
+        let made = rig.orch.job_create_with_tools("Look", None, bad, None);
         assert!(made.is_err());
         assert!(rig.orch.jobs_list().is_empty());
         rig.stop().await;

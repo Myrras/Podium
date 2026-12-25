@@ -12,7 +12,7 @@ use tokio::sync::broadcast::error::RecvError;
 
 use podium_core::{
     AssistantEvent, JobId, JobSummary, Orchestrator, PodiumEvent, ProcessId, ProcessStatus,
-    ProjectId, ThreadEntry,
+    ProjectId, Routine, ThreadEntry,
 };
 
 #[derive(Clone, Serialize)]
@@ -45,6 +45,12 @@ struct ProjectRefPayload {
 #[derive(Clone, Serialize)]
 struct JobsPayload {
     jobs: Vec<JobSummary>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RoutinesPayload {
+    routines: Vec<Routine>,
 }
 
 #[derive(Clone, Serialize)]
@@ -150,6 +156,9 @@ fn forward(app: &AppHandle, event: PodiumEvent) {
         PodiumEvent::JobsChanged { jobs } => app.emit("jobs:changed", JobsPayload { jobs }),
         PodiumEvent::JobEntryAdded { job_id, entry } => {
             app.emit("jobs:entry", JobEntryPayload { job_id, entry })
+        }
+        PodiumEvent::RoutinesChanged { routines } => {
+            app.emit("routines:changed", RoutinesPayload { routines })
         }
     };
     if let Err(e) = result {

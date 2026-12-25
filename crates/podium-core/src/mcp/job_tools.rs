@@ -81,6 +81,9 @@ struct JobDoneParams {
     /// language, at most 3500 characters. It must stand on its own: they see
     /// nothing else. No file paths or secrets, and nothing about you.
     reply: Option<String>,
+    /// Only for a run of a routine: there is nothing to report. The user is
+    /// not told, and `result` is only kept when they wrote in the thread.
+    nothing_found: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -163,7 +166,7 @@ impl PodiumTools {
     }
 
     #[tool(
-        description = "Hand in the result of your job when you have finished: what was done, what was checked, links (PR, issue) and what is left. The user reads it in the job's thread. When a colleague asked for the job, also give `reply`: the message that answers them. The user may have to send it. After a follow-up, call it again with the new result. Not on a job? Then the user is told that you have finished."
+        description = "Hand in the result of your job when you have finished: what was done, what was checked, links (PR, issue) and what is left. The user reads it in the job's thread. When a colleague asked for the job, also give `reply`: the message that answers them. The user may have to send it. After a follow-up, call it again with the new result. Only on a run of a routine: `nothing_found` when there is nothing to report. Not on a job? Then the user is told that you have finished."
     )]
     async fn job_done(
         &self,
@@ -173,6 +176,8 @@ impl PodiumTools {
         let helper = self.caller(&context);
         let agent = self.calling_process(&context);
         let on_none = agent.filter(|id| self.orchestrator.job_by_process(*id).is_none());
+        // One with chosen tools had a job, and nobody waits for it any more.
+        let on_none = on_none.filter(|id| self.orchestrator.grant(*id).is_none());
         if let Some(agent) = on_none.filter(|_| helper.is_none()) {
             if p.result.trim().is_empty() {
                 return Err(McpError::invalid_params("result must not be blank", None));
@@ -181,14 +186,29 @@ impl PodiumTools {
             return Ok(text_result("The user is told.".to_string()));
         }
         let job = self.own_job(&context)?;
-        self.orchestrator
-            .job_finish_with(job, &p.result, p.reply.as_deref())
-            .map_err(core_error)?;
+        let nothing = p.nothing_found == Some(true);
+        let result = match p.result.trim().is_empty() && nothing {
+            true => "Nothing to report.",
+            false => &p.result,
+        };
+        let quiet = nothing
+            && self
+                .orchestrator
+                .job_found_nothing(job)
+                .map_err(core_error)?;
+        if !quiet {
+            self.orchestrator
+                .job_finish_with(job, result, p.reply.as_deref())
+                .map_err(core_error)?;
+        }
         if let Some(helper) = helper {
             self.orchestrator
-                .report_subagent_result(helper, &p.result)
+                .report_subagent_result(helper, result)
                 .await
                 .map_err(core_error)?;
+        }
+        if let Some(agent) = agent.filter(|_| quiet) {
+            self.orchestrator.clear_quiet_agent(agent);
         }
         Ok(text_result("Saved as the result of your job.".to_string()))
     }

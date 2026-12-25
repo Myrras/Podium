@@ -401,7 +401,7 @@ fn plain(name: &str) -> String {
 }
 
 /// The server's part of its tools' names, as Claude Code 2.1.358 makes it.
-fn server_part(server: &str) -> String {
+pub(crate) fn server_part(server: &str) -> String {
     let part = plain(server);
     if !server.starts_with("claude.ai ") {
         return part;

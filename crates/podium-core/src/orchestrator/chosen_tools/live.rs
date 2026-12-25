@@ -686,8 +686,8 @@ async fn live_chosen_tools_are_all_an_agent_gets() {
         };
         let job = match case.grant {
             Some(grant) => {
-                let job = rig.orch.job_create_with_tools(case.text, place, grant);
-                job.await
+                let orch = &rig.orch;
+                orch.job_create_with_tools(case.text, place, grant, None)
             }
             None => {
                 let job = rig
@@ -853,8 +853,10 @@ async fn live_haiku_is_held_to_the_chosen_tools() {
         subagents: true,
         ..ToolGrant::default()
     };
-    let job = rig.orch.job_create_with_tools(&ask, Some(project), grant);
-    let id = job.await.unwrap().id;
+    let job = rig
+        .orch
+        .job_create_with_tools(&ask, Some(project), grant, None);
+    let id = job.unwrap().id;
     let process = until("an agent", || rig.summary(id).agent?.process_id).await;
     let ready = || (rig.summary(id).state == JobState::Ready).then_some(());
     let seen = rig.see(process, "a result", ready).await;

@@ -65,7 +65,7 @@ pub use jobs::{
 pub use mcp::McpServer;
 pub use orchestrator::{
     normalize_project_name, Delivery, JobWatchConfig, OnJob, Orchestrator, ProjectInfo,
-   
+    RoutineConfig,
 };
 pub use proactivity::ProactivityConfig;
 pub use process::pty::TermChunk;

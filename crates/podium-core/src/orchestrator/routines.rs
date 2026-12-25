@@ -1,0 +1,851 @@
+//! The runs of routines ([`crate::routines`]): when one starts, what it starts
+//! with, and what becomes of it.
+//!
+//! A run is a job of the user's own, held to the tools of its routine. Whether
+//! a routine is busy follows from its jobs as they are stored, never from what
+//! is remembered here, so neither a restart nor a lost event starts a second
+//! one. See `docs/architecture/routines.md`.
+//!
+//! Lock order: the routines, then `inner`, then the jobs.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Local, TimeDelta, Utc};
+use tokio::sync::broadcast::error::RecvError;
+use tokio::time::MissedTickBehavior;
+
+use super::{Orchestrator, LOCK_POISONED};
+use crate::agent::CLAUDE_CODE;
+use crate::error::{CoreError, CoreResult};
+use crate::events::PodiumEvent;
+use crate::ids::{JobId, ProcessId, RoutineId};
+use crate::inventory::{server_part, Inventories, Inventory, ServerStatus};
+use crate::jobs::{
+    one_line, Asked, DispatchNotes, JobProject, JobState, JobSummary, ThreadFrom, STOPPED,
+};
+use crate::platform::WslBackend;
+use crate::routines::{
+    self, JobRoutine, Kept, LastRun, Routine, RoutineFields, RoutineOutcome, RoutinePlace,
+    RoutineRun, Run, MAX_ROUTINES,
+};
+use crate::tool_grant::{check_version, ToolGrant};
+
+/// Most of a result the next run is told.
+const MAX_FOUND_CHARS: usize = 1000;
+const MAX_WHY_CHARS: usize = 300;
+
+/// What a run of which the job is gone says.
+const JOB_GONE: &str = "Its job is gone.";
+
+type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+
+/// Timings of the runs. Injectable so tests run in milliseconds.
+#[derive(Clone)]
+pub struct RoutineConfig {
+    /// How often is looked whether one is due.
+    pub tick: Duration,
+    /// Between two that start by themselves: each starts a CLI and all its
+    /// servers.
+    pub gap: Duration,
+    /// After Podium opened or the machine woke up, until the first one: the
+    /// projects and the network have to be there.
+    pub settle: Duration,
+    /// The time.
+    pub now: Clock,
+}
+
+impl Default for RoutineConfig {
+    fn default() -> Self {
+        Self {
+            tick: Duration::from_secs(5),
+            gap: Duration::from_secs(15),
+            settle: Duration::from_secs(60),
+            now: Arc::new(Utc::now),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Store {
+    /// `None` keeps them in memory.
+    path: Option<PathBuf>,
+    kept: Vec<Kept>,
+}
+
+/// The routines, and what the runs need to know of this run of Podium.
+#[derive(Default)]
+pub(super) struct Routines {
+    store: Mutex<Store>,
+    /// Those of which a run is being prepared, so it has no job yet.
+    starting: Mutex<HashSet<RoutineId>>,
+    clock: OnceLock<Clock>,
+    /// With the command they were asked with.
+    inventories: Mutex<Option<(String, Arc<Inventories>)>>,
+}
+
+impl Routines {
+    fn now(&self) -> DateTime<Utc> {
+        self.clock.get().map_or_else(Utc::now, |now| now())
+    }
+
+    /// Nobody else prepares a run of this one until this goes; `None` when
+    /// somebody does.
+    fn start(&self, id: RoutineId) -> Option<impl Drop + '_> {
+        struct Until<'a>(&'a Routines, RoutineId);
+        impl Drop for Until<'_> {
+            fn drop(&mut self) {
+                let mut starting = self.0.starting.lock().expect(LOCK_POISONED);
+                starting.remove(&self.1);
+            }
+        }
+        let first = self.starting.lock().expect(LOCK_POISONED).insert(id);
+        first.then(|| Until(self, id))
+    }
+}
+
+fn refused(why: impl Into<String>) -> CoreError {
+    CoreError::InvalidInput(why.into())
+}
+
+fn find(kept: &mut [Kept], id: RoutineId) -> CoreResult<&mut Kept> {
+    let found = kept.iter_mut().find(|routine| routine.id == id);
+    found.ok_or_else(|| refused("this routine is gone"))
+}
+
+/// What the routine says about the run that this job is, and why.
+fn outcome(job: &JobSummary, notes: &DispatchNotes) -> (RoutineOutcome, Option<String>) {
+    let failed = |why: &str| (RoutineOutcome::Failed, Some(one_line(why, MAX_WHY_CHARS)));
+    match (job.state, &notes.asked) {
+        (JobState::Ready | JobState::Done, _) => (RoutineOutcome::Done, None),
+        _ if notes.stopped || job.status_line == STOPPED => failed("Its agent was stopped."),
+        // Podium's own questions are about an agent that ended without a result.
+        (
+            JobState::NeedsYou,
+            Some(
+                Asked::Resume
+                | Asked::Silent
+                | Asked::Failed(_)
+                | Asked::Start(_)
+                | Asked::Project(_),
+            ),
+        ) => failed(job.question.as_ref().map_or("", |q| &q.text)),
+        (JobState::NeedsYou, _) => (RoutineOutcome::NeedsYou, None),
+        (JobState::Starting | JobState::Working, _) => (RoutineOutcome::Running, None),
+    }
+}
+
+impl Orchestrator {
+    /// Point the routines at their file (app data dir) and load them. Until
+    /// this is called they are held in memory only. After the jobs, before
+    /// [`Self::start_dispatcher`].
+    pub fn set_routines_path(&self, path: PathBuf) {
+        crate::agent::make_private(&path);
+        let bad = path.with_extension("json.bad");
+        crate::agent::make_private(&bad);
+        let store = match routines::load(&path) {
+            Ok(kept) => Store {
+                path: Some(path),
+                kept,
+            },
+            Err(why) => {
+                let aside = std::fs::rename(&path, bad);
+                tracing::warn!(
+                    "routines file is unreadable ({why}), moved: {}",
+                    aside.is_ok()
+                );
+                self.tell_lost(
+                    "Podium could not read its routines, so none of them runs. The file is kept \
+                     as routines.json.bad.",
+                );
+                Store {
+                    // Else the next change would write over it.
+                    path: aside.is_ok().then_some(path),
+                    kept: Vec::new(),
+                }
+            }
+        };
+        *self.routines.store.lock().expect(LOCK_POISONED) = store;
+        self.follow_runs();
+    }
+
+    /// Start the clock of the routines. Call it once, on the async runtime,
+    /// after everything else is set up.
+    pub fn start_routines(self: &Arc<Self>, config: RoutineConfig) {
+        let _ = self.routines.clock.set(Arc::clone(&config.now));
+        let mut events = self.subscribe_events();
+        self.follow_runs();
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                let event = events.recv().await;
+                let Some(orchestrator) = weak.upgrade() else {
+                    return;
+                };
+                match event {
+                    Ok(PodiumEvent::JobsChanged { .. }) => orchestrator.follow_runs(),
+                    // The ids and names of the places.
+                    Ok(
+                        PodiumEvent::ProjectOpened { .. }
+                        | PodiumEvent::ProjectUpdated { .. }
+                        | PodiumEvent::ProjectClosed { .. },
+                    ) => orchestrator.publish_routines(),
+                    Err(RecvError::Lagged(_)) => {
+                        orchestrator.follow_runs();
+                        orchestrator.publish_routines();
+                    }
+                    Err(RecvError::Closed) => return,
+                    Ok(_) => {}
+                }
+            }
+        });
+
+        let weak = Arc::downgrade(self);
+        let settle = TimeDelta::from_std(config.settle).unwrap_or(TimeDelta::MAX);
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(config.tick);
+            ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            let mut last: Option<DateTime<Utc>> = None;
+            let (mut not_before, mut next) = (Instant::now(), Instant::now());
+            loop {
+                ticker.tick().await;
+                let Some(orchestrator) = weak.upgrade() else {
+                    return;
+                };
+                let now = orchestrator.routines.now();
+                // The machine slept, or Podium just opened.
+                if last.is_none_or(|last| now - last > settle) {
+                    not_before = Instant::now() + config.settle;
+                }
+                last = Some(now);
+                let ready = Instant::now();
+                if ready >= not_before && orchestrator.start_due_routine(now, ready >= next) {
+                    next = Instant::now() + config.gap;
+                }
+            }
+        });
+    }
+
+    /// Every routine, by name.
+    pub fn routines_list(&self) -> Vec<Routine> {
+        let store = self.routines.store.lock().expect(LOCK_POISONED);
+        self.listed(&store.kept)
+    }
+
+    /// Store the user's routine, a new one without an `id`. It counts for the
+    /// next run, not for one that goes on.
+    pub fn routine_put(
+        &self,
+        id: Option<RoutineId>,
+        fields: RoutineFields,
+        on: bool,
+    ) -> CoreResult<Routine> {
+        let mut fields = fields.checked()?;
+        let wsl = self.routine_backend(&fields.place);
+        fields.tools.grant().check_place(CLAUDE_CODE.id, wsl)?;
+        let now = self.routines.now();
+        let id = self.change_routines(|kept| {
+            let before = id.map(|id| find(kept, id)).transpose()?;
+            let before_place = before.as_ref().map(|routine| &routine.fields.place);
+            fields.place = self.place_to_keep(&fields.place, before_place)?;
+            if let Some(routine) = before {
+                routine.change(fields, on, now);
+                return Ok(routine.id);
+            }
+            if kept.len() >= MAX_ROUTINES {
+                return Err(refused(format!(
+                    "there are already {MAX_ROUTINES} routines"
+                )));
+            }
+            let id = RoutineId::new();
+            kept.push(Kept::new(id, fields, on, now));
+            Ok(id)
+        })?;
+        let mut listed = self.routines_list().into_iter();
+        listed
+            .find(|routine| routine.id == id)
+            .ok_or_else(|| refused("this routine is gone"))
+    }
+
+    /// Take a routine away. A run that goes on finishes.
+    pub fn routine_remove(&self, id: RoutineId) -> CoreResult<()> {
+        self.change_routines(|kept| {
+            find(kept, id)?;
+            kept.retain(|routine| routine.id != id);
+            Ok(())
+        })
+    }
+
+    /// Start a run now, also of one that is off. Refused while one goes on or
+    /// waits for the user, and when a tool it needs is not there.
+    pub async fn routine_run(&self, id: RoutineId) -> CoreResult<JobId> {
+        self.start_run(id, true).await
+    }
+
+    /// The servers, tools and skills an agent has in `place`, which has to be
+    /// open. `fresh` skips an answer from a moment ago.
+    pub async fn routine_inventory(
+        &self,
+        place: &RoutinePlace,
+        fresh: bool,
+    ) -> CoreResult<Inventory> {
+        let (folder, _) = self.routine_folder(place).map_err(refused)?;
+        let found = self.inventories().of(&folder, fresh).await;
+        found.map_err(refused)
+    }
+
+    /// The caller, an agent on a run of a routine, says that it found nothing:
+    /// its job is gone and nobody is told. `false` when there is something in
+    /// the thread for the user after all, so it is a finished job like any
+    /// other.
+    pub(crate) fn job_found_nothing(&self, id: JobId) -> CoreResult<bool> {
+        // Held until both are written: a look in between would find a run
+        // without its job.
+        let mut store = self.routines.store.lock().expect(LOCK_POISONED);
+        if !self.jobs.take_run(id)? {
+            return Ok(false);
+        }
+        self.end_run(&mut store, id, RoutineOutcome::Quiet, None);
+        Ok(true)
+    }
+
+    /// The job of a run could not get an agent: the routine says why, and the
+    /// job goes, or one that fails every few minutes would leave a pile of
+    /// them. `false` for any other job, and for one the user wrote on.
+    pub(super) fn run_did_not_start(&self, id: JobId, why: &str) -> bool {
+        let mut store = self.routines.store.lock().expect(LOCK_POISONED);
+        let gone = self.jobs.get(id).is_ok_and(|job| {
+            job.summary.routine.is_some()
+                && job.summary.agent.is_none()
+                && self.jobs.take_run(id).unwrap_or(false)
+        });
+        if gone {
+            self.end_run(&mut store, id, RoutineOutcome::Failed, Some(why));
+        }
+        gone
+    }
+
+    /// Take the agent of a run that found nothing away as well, once the call
+    /// it said so in can have finished.
+    pub(crate) fn clear_quiet_agent(self: &Arc<Self>, process: ProcessId) {
+        let orchestrator = Arc::clone(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(orchestrator.subagent_config.report_grace).await;
+            if let Err(e) = orchestrator.retire(process).await {
+                tracing::warn!("the agent of a run that is over could not be removed: {e}");
+            }
+        });
+    }
+
+    /// Write down how the run with job `id`, which is gone, ended.
+    fn end_run(&self, store: &mut Store, id: JobId, ended: RoutineOutcome, why: Option<&str>) {
+        let mut kept = store.kept.clone();
+        for routine in &mut kept {
+            let its = |run: &&mut RoutineRun| run.job == Some(id);
+            let Some(run) = routine.runs.iter_mut().find(its) else {
+                continue;
+            };
+            run.outcome = ended;
+            run.job = None;
+            run.why = why.map(|why| one_line(why, MAX_WHY_CHARS));
+            if ended == RoutineOutcome::Quiet {
+                routine.last = Some(LastRun {
+                    at: run.at,
+                    found: None,
+                });
+            }
+            routine.settle();
+        }
+        self.keep(store, kept);
+    }
+
+    /// Have the routines say what their runs are at, by the jobs of those.
+    fn follow_runs(&self) {
+        let mut store = self.routines.store.lock().expect(LOCK_POISONED);
+        let jobs = self.jobs.runs();
+        let mut kept = store.kept.clone();
+        for routine in &mut kept {
+            for run in &mut routine.runs {
+                let Some(id) = run.job else { continue };
+                let job = jobs.iter().find(|(job, _)| job.id == id);
+                let (now, why) = match job {
+                    Some((job, notes)) => outcome(job, notes),
+                    None if run.outcome.goes_on() => {
+                        (RoutineOutcome::Failed, Some(JOB_GONE.to_string()))
+                    }
+                    None => continue,
+                };
+                // Closed since, without a result: see `clear_failed_runs`.
+                let closed = job.is_some_and(|(job, _)| job.state == JobState::Done);
+                if (now, &why) == (run.outcome, &run.why)
+                    || (run.outcome == RoutineOutcome::Failed && closed)
+                {
+                    continue;
+                }
+                (run.outcome, run.why) = (now, why);
+                if now == RoutineOutcome::Done
+                    && routine.last.as_ref().is_none_or(|last| last.at <= run.at)
+                {
+                    routine.last = Some(LastRun {
+                        at: run.at,
+                        found: self.result_of(id),
+                    });
+                }
+            }
+            // Podium closed between storing the job and this.
+            for (job, notes) in &jobs {
+                let its = job.routine.as_ref().is_some_and(|r| r.id == routine.id);
+                let known = routine.runs.iter().any(|run| run.job == Some(job.id));
+                let (outcome, why) = outcome(job, notes);
+                if its && !known && outcome.goes_on() {
+                    routine.add(RoutineRun {
+                        at: job.created_at,
+                        outcome,
+                        job: Some(job.id),
+                        why,
+                    });
+                }
+            }
+        }
+        self.keep(&mut store, kept);
+    }
+
+    /// The start of the last thing the agent on this job handed in.
+    fn result_of(&self, id: JobId) -> Option<String> {
+        let thread = self.jobs.get(id).ok()?.thread;
+        let result = thread.iter().rfind(|e| e.from == ThreadFrom::Agent)?;
+        Some(result.text.chars().take(MAX_FOUND_CHARS).collect())
+    }
+
+    /// Start the routine that is due the longest, if there is one, and have the
+    /// ones that cannot start now say so. At most one at a time: each starts a
+    /// CLI with all its servers, twice. None yet when `may_start` is not set: it
+    /// stays due.
+    fn start_due_routine(self: &Arc<Self>, now: DateTime<Utc>, may_start: bool) -> bool {
+        if self.inner.lock().expect(LOCK_POISONED).shutting_down {
+            return false;
+        }
+        let mut due: Vec<(DateTime<Utc>, RoutineId)> = Vec::new();
+        let looked = self.change_routines(|kept| {
+            for routine in kept {
+                routine.heed_clock(now);
+                let at = routine.next_run(now, &Local).filter(|at| *at <= now);
+                due.extend(at.map(|at| (at, routine.id)));
+            }
+            Ok(())
+        });
+        if looked.is_err() {
+            return false;
+        }
+        due.sort_by_key(|(at, _)| *at);
+        for (_, id) in due {
+            let busy = self.busy(id);
+            if busy.is_none() && !may_start {
+                continue;
+            }
+            // Before anything starts, and nothing starts when it cannot be
+            // written: what was due once must never be so again.
+            let turn = self.change_routines(|kept| {
+                let routine = find(kept, id)?;
+                routine.since = now;
+                if let Some(why) = busy {
+                    routine.add(skipped(now, why));
+                }
+                Ok(())
+            });
+            if turn.is_err() || busy.is_some() {
+                continue;
+            }
+            let orchestrator = Arc::clone(self);
+            tokio::spawn(async move {
+                if let Err(e) = orchestrator.start_run(id, false).await {
+                    tracing::debug!("a routine did not run: {e}");
+                }
+            });
+            return true;
+        }
+        false
+    }
+
+    /// Why no run of this routine can start next to what it is at.
+    fn busy(&self, id: RoutineId) -> Option<&'static str> {
+        let jobs = self.jobs.runs();
+        let its = jobs
+            .iter()
+            .filter(|(job, _)| job.routine.as_ref().is_some_and(|r| r.id == id));
+        let mut outcomes = its.map(|(job, notes)| outcome(job, notes).0);
+        outcomes.find_map(|outcome| match outcome {
+            RoutineOutcome::Running => Some("The last run is still going."),
+            RoutineOutcome::NeedsYou => Some("The last run waits for you."),
+            _ => None,
+        })
+    }
+
+    /// Get everything ready for a run and start it. What stands in the way is
+    /// written down as a skipped one, except for the user, who is told, that
+    /// one goes on already.
+    async fn start_run(&self, id: RoutineId, by_hand: bool) -> CoreResult<JobId> {
+        let Some(_starting) = self.routines.start(id) else {
+            return Err(refused("a run of this routine is starting"));
+        };
+        loop {
+            let fields = {
+                let mut store = self.routines.store.lock().expect(LOCK_POISONED);
+                find(&mut store.kept, id)?.fields.clone()
+            };
+            if let Some(why) = self.busy(id) {
+                return Err(refused(why));
+            }
+            let ready = match self.prepare_run(&fields).await {
+                Ok(grant) => self.clear_failed_runs(id).await.map(|()| grant),
+                Err(why) => Err(why),
+            };
+            let grant = match ready {
+                Ok(grant) => grant,
+                Err(why) => {
+                    self.change_routines(|kept| {
+                        find(kept, id)?.add(skipped(self.routines.now(), &why));
+                        Ok(())
+                    })?;
+                    return Err(refused(why));
+                }
+            };
+            if let Some(job) = self.make_run(id, &fields, grant, by_hand)? {
+                return Ok(job);
+            }
+        }
+    }
+
+    /// Start a run of the routine as a job. `None` when the user changed the
+    /// routine since `fields`: what they took away must not run any more.
+    fn make_run(
+        &self,
+        id: RoutineId,
+        fields: &RoutineFields,
+        grant: ToolGrant,
+        by_hand: bool,
+    ) -> CoreResult<Option<JobId>> {
+        if self.inner.lock().expect(LOCK_POISONED).shutting_down {
+            return Err(CoreError::ShuttingDown);
+        }
+        let project = match &fields.place {
+            RoutinePlace::Office => None,
+            RoutinePlace::Project { root, name, .. } => {
+                let open = self.open_job_project(root).and_then(|project| project.id);
+                Some(open.ok_or_else(|| refused(format!("{name} is not open in Podium.")))?)
+            }
+        };
+        // Held from the last look at the routine until its run is written down.
+        let mut store = self.routines.store.lock().expect(LOCK_POISONED);
+        let mut kept = store.kept.clone();
+        let routine = find(&mut kept, id)?;
+        if !by_hand && !routine.on {
+            return Err(refused("this routine was switched off"));
+        }
+        if routine.fields != *fields {
+            return Ok(None);
+        }
+        let run = Run {
+            routine: JobRoutine {
+                id,
+                name: fields.name.clone(),
+            },
+            model: fields.model,
+            last: routine.last.clone(),
+        };
+        let job = self.job_create_with_tools(&fields.prompt, project, grant, Some(run))?;
+        routine.add(RoutineRun {
+            at: self.routines.now(),
+            outcome: RoutineOutcome::Running,
+            job: Some(job.id),
+            why: None,
+        });
+        self.keep(&mut store, kept);
+        Ok(Some(job.id))
+    }
+
+    /// Close the runs that ended without a result, whose agent may still be
+    /// there and whose button would start it again beside the new one.
+    async fn clear_failed_runs(&self, id: RoutineId) -> Result<(), String> {
+        const STAYS: &str = "The last run could not be stopped.";
+        let failed = |job: &JobSummary, notes: &DispatchNotes| {
+            job.routine.as_ref().is_some_and(|r| r.id == id)
+                && outcome(job, notes).0 == RoutineOutcome::Failed
+        };
+        for (JobSummary { id: job, .. }, _) in self.jobs.runs() {
+            // Held to the end: nothing brings its agent back from here on. Asked
+            // again before the end: the user may have had it go on just now.
+            let still = || {
+                let job = self.jobs.get(job).ok()?;
+                failed(&job.summary, &job.dispatch).then_some(job.summary)
+            };
+            if still().is_none() {
+                continue;
+            }
+            let _reviving = self.reviving(job).await;
+            let agent = still().and_then(|job| job.agent?.process_id);
+            if let Some(process) = agent.filter(|p| self.process_info(*p).is_some()) {
+                let stopped = self.retire(process).await;
+                stopped.map_err(|_| STAYS.to_string())?;
+            }
+            if still().is_some() {
+                let why = "The next run of this routine took over.";
+                let closed = self.jobs.close(job, why, |_| {});
+                closed.map_err(|_| STAYS.to_string())?;
+            }
+        }
+        match self.busy(id) {
+            Some(why) => Err(why.to_string()),
+            None => Ok(()),
+        }
+    }
+
+    /// The tools for a run of a routine with these `fields`, held against what
+    /// is there at this moment; or why it cannot run. Nothing here costs
+    /// anything: no model is asked.
+    async fn prepare_run(&self, fields: &RoutineFields) -> Result<ToolGrant, String> {
+        let (folder, wsl) = self.routine_folder(&fields.place)?;
+        let said = |e: CoreError| match e {
+            CoreError::InvalidInput(why) => format!("{}.", sentence(&why)),
+            e => format!("{}.", sentence(&e.to_string())),
+        };
+        let grant = fields.tools.grant();
+        grant.check_place(CLAUDE_CODE.id, wsl).map_err(said)?;
+        let there = self.inventories().of(&folder, true).await;
+        let there = there.map_err(|why| format!("{}.", sentence(why)))?;
+        let version = format!("{} (Claude Code)", there.cli_version);
+        check_version(Some(&version)).map_err(said)?;
+        with_denied(grant, &there)
+    }
+
+    /// Where a routine in `place` runs, ready for the CLI, which runs the hooks
+    /// and servers of a folder without asking: only an open project, and the
+    /// office without what an agent may have left there.
+    fn routine_folder(
+        &self,
+        place: &RoutinePlace,
+    ) -> Result<(PathBuf, Option<&'static WslBackend>), String> {
+        match place {
+            RoutinePlace::Office => {
+                self.hub().scrub_workspace();
+                let inner = self.inner.lock().expect(LOCK_POISONED);
+                let scope = inner.assistant_scope.as_ref();
+                let scope = scope.ok_or("The Front office is not set up.")?;
+                Ok((scope.root.clone(), scope.wsl))
+            }
+            RoutinePlace::Project { root, name, .. } => {
+                let closed = || format!("{name} is not open in Podium.");
+                let project = self.open_job_project(root).ok_or_else(closed)?;
+                let id = project.id.ok_or_else(closed)?;
+                let (root, wsl) = self.project_root_and_backend(id).map_err(|_| closed())?;
+                match root.is_dir() {
+                    true => Ok((root, wsl)),
+                    false => Err(format!("The folder of {name} is gone.")),
+                }
+            }
+        }
+    }
+
+    /// The WSL backend that an agent in `place` runs on, as far as is known now.
+    fn routine_backend(&self, place: &RoutinePlace) -> Option<&'static WslBackend> {
+        let project = place.root().and_then(|root| self.open_job_project(root));
+        match project.and_then(|project| project.id) {
+            Some(id) => self.project_root_and_backend(id).ok()?.1,
+            None => crate::platform::wsl(),
+        }
+    }
+
+    fn open_job_project(&self, root: &str) -> Option<JobProject> {
+        let mut open = self.open_projects().into_iter();
+        open.find(|open| open.project.root == root)
+            .map(|open| open.project)
+    }
+
+    /// Where the user has a routine run, as it is stored: a project that is
+    /// open, or the one that was there already.
+    fn place_to_keep(
+        &self,
+        place: &RoutinePlace,
+        before: Option<&RoutinePlace>,
+    ) -> CoreResult<RoutinePlace> {
+        let RoutinePlace::Project { root, .. } = place else {
+            return Ok(RoutinePlace::Office);
+        };
+        if let Some(open) = self.open_job_project(root) {
+            return Ok(RoutinePlace::Project {
+                id: None,
+                root: open.root,
+                name: open.name,
+            });
+        }
+        let before = before.filter(|before| before.root() == Some(root));
+        before
+            .cloned()
+            .ok_or_else(|| refused("the project of a routine has to be open in Podium"))
+    }
+
+    /// What asks the CLI that agents are started with.
+    fn inventories(&self) -> Arc<Inventories> {
+        let settings = self.agent_settings.get();
+        let command = settings.override_for(CLAUDE_CODE.id);
+        let command = command.and_then(|o| o.command.clone());
+        let command = command.unwrap_or_else(|| "claude".to_string());
+        let mut known = self.routines.inventories.lock().expect(LOCK_POISONED);
+        match &*known {
+            Some((with, inventories)) if *with == command => Arc::clone(inventories),
+            _ => {
+                let inventories = Arc::new(Inventories::new(command.clone()));
+                *known = Some((command, Arc::clone(&inventories)));
+                inventories
+            }
+        }
+    }
+
+    /// Change the routines. Saved before it counts: a failed write changes
+    /// nothing.
+    fn change_routines<T>(
+        &self,
+        change: impl FnOnce(&mut Vec<Kept>) -> CoreResult<T>,
+    ) -> CoreResult<T> {
+        let mut store = self.routines.store.lock().expect(LOCK_POISONED);
+        let mut kept = store.kept.clone();
+        let result = change(&mut kept)?;
+        if kept != store.kept {
+            routines::save(store.path.as_ref(), &kept)?;
+            store.kept = kept;
+            self.publish_kept(&store);
+        }
+        Ok(result)
+    }
+
+    /// [`Self::change_routines`] for what happened to a run: that stays true
+    /// when it cannot be saved.
+    fn keep(&self, store: &mut Store, kept: Vec<Kept>) {
+        if kept == store.kept {
+            return;
+        }
+        if let Err(e) = routines::save(store.path.as_ref(), &kept) {
+            tracing::warn!("saving the routines failed: {e}");
+        }
+        store.kept = kept;
+        self.publish_kept(store);
+    }
+
+    fn publish_routines(&self) {
+        self.publish_kept(&self.routines.store.lock().expect(LOCK_POISONED));
+    }
+
+    /// While the routines are held, so they arrive in the order they changed.
+    fn publish_kept(&self, store: &Store) {
+        let routines = self.listed(&store.kept);
+        self.events
+            .publish(PodiumEvent::RoutinesChanged { routines });
+    }
+
+    fn listed(&self, kept: &[Kept]) -> Vec<Routine> {
+        let open: HashMap<String, JobProject> = self
+            .open_projects()
+            .into_iter()
+            .map(|open| (open.project.root.clone(), open.project))
+            .collect();
+        let now = self.routines.now();
+        let mut listed: Vec<Routine> = kept
+            .iter()
+            .map(|routine| {
+                let mut fields = routine.fields.clone();
+                if let RoutinePlace::Project { id, root, name } = &mut fields.place {
+                    if let Some(project) = open.get(root) {
+                        (*id, *name) = (project.id, project.name.clone());
+                    }
+                }
+                Routine {
+                    id: routine.id,
+                    fields,
+                    on: routine.on,
+                    next_run: routine.next_run(now, &Local),
+                    runs: routine.runs.clone(),
+                }
+            })
+            .collect();
+        listed.sort_by_key(|routine| (routine.fields.name.to_lowercase(), routine.id.to_string()));
+        listed
+    }
+}
+
+fn skipped(at: DateTime<Utc>, why: &str) -> RoutineRun {
+    RoutineRun {
+        at,
+        outcome: RoutineOutcome::Skipped,
+        job: None,
+        why: Some(one_line(why, MAX_WHY_CHARS)),
+    }
+}
+
+/// `why` as the start of a sentence, without the end.
+fn sentence(why: &str) -> String {
+    let mut chars = why.trim_end_matches('.').chars();
+    let first = chars.next().map(|c| c.to_uppercase().to_string());
+    first.unwrap_or_default() + chars.as_str()
+}
+
+/// `grant` with everything in `there` that was not chosen denied by name, or
+/// what is missing of what was.
+fn with_denied(mut grant: ToolGrant, there: &Inventory) -> Result<ToolGrant, String> {
+    let prefix = |server: &str| format!("mcp__{}__", server_part(server));
+    for tool in &grant.mcp {
+        if there
+            .servers
+            .iter()
+            .any(|server| server.tools.iter().any(|t| t.name == *tool))
+        {
+            continue;
+        }
+        let its = there
+            .servers
+            .iter()
+            .filter(|server| tool.starts_with(&prefix(&server.name)));
+        // Of `a` and `a__b` it is the longest.
+        let Some(server) = its.max_by_key(|server| server.name.len()) else {
+            return Err(format!("The MCP server of {tool} is not there."));
+        };
+        let name = &server.name;
+        return Err(match server.status {
+            ServerStatus::Connected => {
+                let label = tool.strip_prefix(&prefix(name)).unwrap_or(tool);
+                format!("{name} has no tool {label} any more.")
+            }
+            ServerStatus::Pending => format!("{name} did not connect in time."),
+            ServerStatus::Failed => format!("{name} could not be reached."),
+            ServerStatus::NeedsAuth => format!("{name} wants you to sign in again."),
+            ServerStatus::Disabled => format!("{name} is switched off in Claude Code."),
+        });
+    }
+    // What cannot be the name of one is left to the rest of the lock.
+    let fits = |denied: ToolGrant| denied.check().is_ok();
+    for server in &there.servers {
+        let (chosen, others): (Vec<_>, Vec<_>) = server
+            .tools
+            .iter()
+            .map(|tool| tool.name.clone())
+            .partition(|tool| grant.mcp.contains(tool));
+        if chosen.is_empty() {
+            grant.denied_servers.push(server.name.clone());
+        }
+        grant.denied_tools.extend(others);
+    }
+    grant.denied_servers.retain(|name| {
+        fits(ToolGrant {
+            denied_servers: vec![name.clone()],
+            ..ToolGrant::default()
+        })
+    });
+    grant.denied_tools.retain(|name| {
+        fits(ToolGrant {
+            denied_tools: vec![name.clone()],
+            ..ToolGrant::default()
+        })
+    });
+    Ok(grant)
+}
