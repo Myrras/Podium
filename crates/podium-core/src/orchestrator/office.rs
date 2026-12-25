@@ -569,7 +569,11 @@ pub(super) mod tests {
             let argv = argv.clone();
             async move { call(&argv, "job_ask", json!({ "question": "Which notes?" })).await }
         });
-        let question = until("a question", || rig.summary(id).question).await;
+        let question = until("a call that waits", || {
+            let question = rig.summary(id).question?;
+            rig.orch.is_waited_for(question.id).then_some(question)
+        })
+        .await;
         rig.orch.job_answer(id, question.id, "Both").await.unwrap();
         assert_eq!(asking.await.unwrap().unwrap(), "Both");
         call(&argv, "job_done", json!({ "result": "Two notes." }))

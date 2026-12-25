@@ -310,14 +310,15 @@ async fn an_agent_updates_asks_and_hands_in_its_result() {
     };
     let question = timeout(TEST_TIMEOUT, async {
         loop {
-            if let Some(question) = rig.job(agent.job).summary.question {
+            let question = rig.job(agent.job).summary.question;
+            if let Some(question) = question.filter(|q| rig.orch.is_waited_for(q.id)) {
                 return question;
             }
             sleep(Duration::from_millis(5)).await;
         }
     })
     .await
-    .expect("a question");
+    .expect("a call that waits");
     assert_eq!(question.options, ["Cart", "Home"]);
     assert_eq!(question.recommended, Some(0));
     assert_eq!(question.to, QuestionTo::You);

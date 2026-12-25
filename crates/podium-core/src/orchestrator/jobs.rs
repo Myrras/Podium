@@ -245,7 +245,10 @@ impl Orchestrator {
         self.resume_job_agent(id).await
     }
 
-    fn is_waited_for(&self, question: QuestionId) -> bool {
+    /// Whether a call of the agent waits for the answer to this question; if
+    /// not, that reaches it as a message. Public for the MCP tests in
+    /// `tests/`: a question can be seen just before its call waits.
+    pub fn is_waited_for(&self, question: QuestionId) -> bool {
         let waiters = self.answer_waiters.lock().expect(LOCK_POISONED);
         waiters.contains_key(&question)
     }
