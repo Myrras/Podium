@@ -547,7 +547,11 @@ colleague:
   and in Settings (`trust::name_key`). Not a look-alike in another alphabet.
 - Claude Code puts the file of an `@path` in the prompt by itself, without a
   tool or a permission. `defuse` puts U+200B after every `@` that does not follow
-  a letter, digit or `_`. The router's message has `\u0040` for every `@`, also in
+  a letter, digit or `_`. **In a prompt only what the user typed goes without it**,
+  on their own jobs too: `worded` does it for every message that is not theirs,
+  `ThreadEntry::in_prompt` for a thread (also for the words of a button), and the
+  rules, a to-do's or scratchpad's text and what an agent gives `spawn_agent` or
+  `respawn_agent` get it as well. The paths of attached files stay exact. The router's message has `\u0040` for every `@`, also in
   the user's own text.
 - A colleague's answer to `job_ask` is worded like a delivered message, so it
   does not read as the user's.

@@ -17,7 +17,7 @@ use super::{
 use crate::activity::ReportedState;
 use crate::error::{CoreError, CoreResult};
 use crate::ids::{JobId, ProcessId};
-use crate::jobs::{About, JobStore, ThreadFrom};
+use crate::jobs::{defuse, About, JobStore, ThreadFrom};
 use crate::process::pty::PtyProcess;
 use crate::process::{ProcessKind, ProcessStatus};
 
@@ -223,13 +223,14 @@ pub(super) fn quoted(label: &str, text: &str) -> String {
 }
 
 /// How a message reads to the agent. A colleague's text is quoted line by
-/// line, so nothing in it can pass for a line of the user's or Podium's.
+/// line, so nothing in it can pass for a line of the user's or Podium's. Only
+/// the user's own words bring in files ([`defuse`]).
 pub(super) fn worded(from: ThreadFrom, text: &str) -> String {
     match from {
         ThreadFrom::You => text.to_string(),
-        ThreadFrom::Colleague => quoted(COLLEAGUE_LABEL, text),
+        ThreadFrom::Colleague => quoted(COLLEAGUE_LABEL, &defuse(text)),
         ThreadFrom::Agent | ThreadFrom::Dispatcher | ThreadFrom::Podium => {
-            format!("[Podium] {text}")
+            format!("[Podium] {}", defuse(text))
         }
     }
 }
@@ -749,6 +750,17 @@ mod tests {
             ThreadFrom::Podium,
         ] {
             assert_eq!(worded(from, "Go on"), "[Podium] Go on");
+        }
+        // Nor does anyone else's text put a file in the prompt.
+        assert_eq!(worded(ThreadFrom::You, "See @/a"), "See @/a");
+        for from in [
+            ThreadFrom::Agent,
+            ThreadFrom::Colleague,
+            ThreadFrom::Dispatcher,
+            ThreadFrom::Podium,
+        ] {
+            let worded = worded(from, "See @/a");
+            assert!(worded.ends_with("See @\u{200b}/a"), "{worded}");
         }
     }
 }

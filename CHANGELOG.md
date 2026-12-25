@@ -64,6 +64,7 @@ when it merges.
 ### Security
 
 - The routine check of Slack and Teams can now only read them. It reads messages of others and ran with all your MCP tools allowed, so a message could talk it into sending, deleting or using your other servers. Podium now decides about every tool it uses.
+- An `@path` only puts a file into an agent's prompt when you typed it yourself: no longer from another agent's words, a rule, a to-do or a scratchpad title. The agent can still open the file with its own rights.
 
 ## [3.6.1] - 2026-12-23
 

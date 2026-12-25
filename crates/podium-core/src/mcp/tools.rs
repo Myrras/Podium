@@ -24,6 +24,7 @@ use serde::Deserialize;
 use super::job_tools::{ANSWER_WAIT, JOB_TOOLS, PROJECT_JOB_TOOLS};
 use crate::error::CoreError;
 use crate::ids::{ProcessId, ProjectId, ScratchpadId, TodoId};
+use crate::jobs::defuse;
 use crate::orchestrator::Orchestrator;
 
 /// Default number of trailing lines returned by `get_process_output`.
@@ -501,7 +502,8 @@ impl PodiumTools {
                 project_id,
                 p.adapter_id,
                 p.name,
-                p.prompt,
+                // Written by an agent, and nobody else reads it first.
+                p.prompt.as_deref().map(defuse),
                 todo_ids,
                 scratchpad_ids,
                 p.worktree.unwrap_or(false),
@@ -676,7 +678,11 @@ impl PodiumTools {
         let id = parse_process_id(&p.process_id)?;
         let spawned = self
             .orchestrator
-            .respawn_agent(id, &p.answer, p.task.as_deref())
+            .respawn_agent(
+                id,
+                &defuse(&p.answer),
+                p.task.as_deref().map(defuse).as_deref(),
+            )
             .await
             .map_err(core_error)?;
         json_result(&without_prompt(&self.find_process(spawned)?))

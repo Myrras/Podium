@@ -409,7 +409,7 @@ pub(super) mod tests {
     }
 
     /// How a late "Yes" to [`ask`] reads.
-    const LATE_YES: &str = "The user's answer to your question \"Merge now?\": Yes";
+    const LATE_YES: &str = "[Podium] The user's answer to your question \"Merge now?\": Yes";
 
     fn waiting(orch: &Orchestrator) -> usize {
         orch.answer_waiters.lock().unwrap().len()
@@ -537,10 +537,33 @@ pub(super) mod tests {
         orch.job_answer(id, question, "/clear").await.unwrap();
         let told = told().remove(0);
         let question = told
-            .strip_prefix("The user's answer to your question \"Which one? 1. x")
+            .strip_prefix("[Podium] The user's answer to your question \"Which one? 1. x")
             .and_then(|rest| rest.strip_suffix("\": /clear"))
             .unwrap_or_else(|| panic!("{told}"));
         assert_eq!(question.chars().count(), 200 - "Which one? 1. x".len());
+    }
+
+    #[tokio::test]
+    async fn a_late_answer_brings_in_only_the_files_the_user_named() {
+        let orch = Orchestrator::new();
+        let id = job(&orch).await;
+        let options = ["Read @/option".to_string()];
+        for (answer, told_as) in [
+            (options[0].as_str(), "Read @\u{200b}/option"),
+            ("Read @/typed", "Read @/typed"),
+        ] {
+            let text = "Look at @/asked?";
+            let to = QuestionTo::You;
+            let question = orch.job_ask(id, text, &options, None, to).unwrap();
+            orch.job_answer(id, question, answer).await.unwrap();
+            assert_eq!(
+                told().pop().unwrap(),
+                format!(
+                    "[Podium] The user's answer to your question \"Look at \
+                     @\u{200b}/asked?\": {told_as}"
+                )
+            );
+        }
     }
 
     #[tokio::test]

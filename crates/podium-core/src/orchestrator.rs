@@ -24,7 +24,7 @@ use crate::error::{CoreError, CoreResult};
 use crate::events::{EventBus, PodiumEvent};
 use crate::ids::{CommentId, JobId, LinkId, TodoId};
 use crate::ids::{ProcessId, ProjectId, ScratchpadId};
-use crate::jobs::{JobAgent, JobOrigin, JobState, JobStore, OwnWorktree};
+use crate::jobs::{defuse, JobAgent, JobOrigin, JobState, JobStore, OwnWorktree};
 use crate::platform::WslBackend;
 use crate::process::pty::{ExitCallback, PtyProcess, TermChunk};
 use crate::process::scrollback::{OutputActivity, ScrollbackBuffer};
@@ -4372,13 +4372,14 @@ fn name_from_prompt(prompt: &str) -> Option<String> {
 /// Build an agent launch prompt from a to-do: its text/description, the
 /// standing instructions to keep it current over MCP, then any user prompt.
 /// Referencing the ids by name (not value) keeps this Podium-owned text.
+/// Agents write to-dos and scratchpads too, so those bring in no files.
 fn compose_todo_prompt(todo: &TodoInfo, user_prompt: Option<&str>) -> String {
     let mut out = String::new();
     out.push_str("You are working on a Podium to-do.\n\n");
     out.push_str(&format!("To-do id: {}\n", todo.id));
-    out.push_str(&format!("Task: {}\n", todo.text));
+    out.push_str(&format!("Task: {}\n", defuse(&todo.text)));
     if let Some(description) = &todo.description {
-        out.push_str(&format!("Description:\n{description}\n"));
+        out.push_str(&format!("Description:\n{}\n", defuse(description)));
     }
     out.push_str(
         "\nKeep this to-do up to date as you work, using the Podium MCP tools \
@@ -4414,9 +4415,9 @@ fn compose_todos_prompt(todos: &[TodoInfo], user_prompt: Option<&str>) -> String
     for (i, todo) in todos.iter().enumerate() {
         out.push_str(&format!("To-do {} of {}\n", i + 1, todos.len()));
         out.push_str(&format!("To-do id: {}\n", todo.id));
-        out.push_str(&format!("Task: {}\n", todo.text));
+        out.push_str(&format!("Task: {}\n", defuse(&todo.text)));
         if let Some(description) = &todo.description {
-            out.push_str(&format!("Description:\n{description}\n"));
+            out.push_str(&format!("Description:\n{}\n", defuse(description)));
         }
         out.push('\n');
     }
@@ -4444,7 +4445,7 @@ fn compose_scratchpad_prompt(scratchpad: &ScratchpadInfo, user_prompt: Option<&s
     let mut out = String::new();
     out.push_str("You are working on a Podium scratchpad.\n\n");
     out.push_str(&format!("Scratchpad id: {}\n", scratchpad.id));
-    out.push_str(&format!("Title: {}\n", scratchpad.title));
+    out.push_str(&format!("Title: {}\n", defuse(&scratchpad.title)));
     out.push_str(
         "\nThis scratchpad is shared with the user and other agents. Fetch \
          its current content and use the Podium MCP tools to keep it up to \
@@ -4483,7 +4484,7 @@ fn compose_scratchpads_prompt(scratchpads: &[ScratchpadInfo], user_prompt: Optio
     for (i, scratchpad) in scratchpads.iter().enumerate() {
         out.push_str(&format!("Scratchpad {} of {}\n", i + 1, scratchpads.len()));
         out.push_str(&format!("Scratchpad id: {}\n", scratchpad.id));
-        out.push_str(&format!("Title: {}\n", scratchpad.title));
+        out.push_str(&format!("Title: {}\n", defuse(&scratchpad.title)));
         out.push('\n');
     }
     out.push_str(
@@ -5295,6 +5296,23 @@ mod tests {
         let prompt = compose_scratchpad_prompt(&pad, Some("focus on the changelog"));
 
         assert!(prompt.contains("Additional instructions:\nfocus on the changelog"));
+    }
+
+    /// Agents write them too, and an `@path` puts a file in the prompt.
+    #[test]
+    fn a_to_do_or_scratchpad_names_no_file_for_the_prompt() {
+        let todo = todo("See @/text", Some("See @/description"));
+        let pad = scratchpad("See @/title", "");
+        let typed = Some("See @/typed");
+        for prompt in [
+            compose_todos_prompt(std::slice::from_ref(&todo), typed),
+            compose_todos_prompt(&[todo.clone(), todo], typed),
+            compose_scratchpads_prompt(std::slice::from_ref(&pad), typed),
+            compose_scratchpads_prompt(&[pad.clone(), pad], typed),
+        ] {
+            assert_eq!(prompt.matches("@/").count(), 1, "{prompt}");
+            assert!(prompt.contains("See @/typed"), "{prompt}");
+        }
     }
 
     #[test]

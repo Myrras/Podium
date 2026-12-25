@@ -342,6 +342,17 @@ pub struct ThreadEntry {
     pub quotes: bool,
 }
 
+impl ThreadEntry {
+    /// The text for a prompt: only what the user typed themselves brings in
+    /// files. The words of a button are not theirs.
+    pub(crate) fn in_prompt(&self) -> Cow<'_, str> {
+        match self.from == ThreadFrom::You && !self.picked {
+            true => self.text.as_str().into(),
+            false => defuse(&self.text).into(),
+        }
+    }
+}
+
 /// A job without its thread: what the list and `jobs:changed` carry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -515,15 +526,17 @@ impl DispatchNotes {
 
     /// How an entry goes to the agent as a message. A late answer names its
     /// question: by now the agent may have asked another one, and an option
-    /// such as `/clear` must not run as a command.
+    /// such as `/clear` must not run as a command. It stays the user's, so that
+    /// an `@path` they typed in it works; the question was the agent's.
     pub fn as_told<'a>(&self, entry: &'a ThreadEntry) -> (ThreadFrom, Cow<'a, str>) {
         match self.answers.iter().find(|(answer, _)| *answer == entry.id) {
             Some((_, question)) => {
-                let text = &entry.text;
-                let text = format!("The user's answer to your question \"{question}\": {text}");
-                (ThreadFrom::Podium, text.into())
+                let (question, text) = (defuse(question), entry.in_prompt());
+                let text =
+                    format!("[Podium] The user's answer to your question \"{question}\": {text}");
+                (ThreadFrom::You, text.into())
             }
-            None => (entry.from, entry.text.as_str().into()),
+            None => (entry.from, entry.in_prompt()),
         }
     }
 
@@ -2264,11 +2277,12 @@ fn new_question(
     Ok((question, entry))
 }
 
-/// Text of a colleague's that Claude Code reads no file for: it takes `@path`
-/// anywhere in a prompt as "put this file here", without asking anyone. An
+/// Text that Claude Code reads no file for: it takes `@path` anywhere in a
+/// prompt as "put this file here", without asking anyone. For everything in a
+/// prompt that the user did not type. An
 /// invisible space after the `@` stops that. After a letter, digit or `_` it
 /// means nothing, so mail addresses stay as they are.
-fn defuse(text: &str) -> String {
+pub(crate) fn defuse(text: &str) -> String {
     let mut safe = String::with_capacity(text.len());
     let mut before = ' ';
     for c in text.chars() {

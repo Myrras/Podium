@@ -9,7 +9,7 @@ use super::{Hub, Orchestrator, LOCK_POISONED};
 use crate::agent::session_memory;
 use crate::error::{CoreError, CoreResult};
 use crate::ids::{JobId, ProcessId};
-use crate::jobs::{Job, JobAgent};
+use crate::jobs::{defuse, Job, JobAgent};
 use crate::process::ProcessStatus;
 use crate::subagent::SubagentPhase;
 
@@ -92,7 +92,7 @@ impl Orchestrator {
         };
         let name = Some(agent.name.clone());
         let spawned = match self
-            .start_subagent(kind, &job.summary.title, name, on)
+            .start_subagent(kind, &defuse(&job.summary.title), name, on)
             .await
         {
             // Another call was first.
