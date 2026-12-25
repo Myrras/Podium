@@ -319,8 +319,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
           <h3 className={styles.sectionLabel}>External clients</h3>
           <small className={styles.rowHelp}>
             Register Podium's MCP server so agents in these clients can list
-            processes, read output, spawn sibling agents and message the
-            assistant.
+            processes, read output and spawn sibling agents.
           </small>
           {clients === null ? (
             <small className={styles.rowHelp}>Checking clients…</small>

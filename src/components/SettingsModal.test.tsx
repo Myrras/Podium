@@ -928,6 +928,10 @@ describe("SettingsModal — MCP tab", () => {
 
     expect(await screen.findByText("Claude Code")).toBeInTheDocument();
     expect(screen.getByText("Auggie")).toBeInTheDocument();
+    // They cannot message the assistant, so it is not promised.
+    expect(screen.getByRole("dialog")).not.toHaveTextContent(
+      /message the assistant/i,
+    );
     // The hint shows each client's own list command.
     expect(screen.getByText("claude mcp list")).toBeInTheDocument();
     expect(screen.getByText("auggie mcp list")).toBeInTheDocument();
