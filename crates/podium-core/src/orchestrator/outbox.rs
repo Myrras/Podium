@@ -1680,8 +1680,12 @@ mod session_tests {
         assert!(!job.sent("It is done"));
     }
 
-    /// A stand-in for Slack's MCP server: writes down what it is asked to post.
-    async fn fake_slack(posted: PathBuf) -> String {
+    /// A stand-in for an MCP server with these tools; `call` answers a call of
+    /// one.
+    async fn fake_server(
+        tools: Value,
+        call: impl Fn(&str, &Value) -> Value + Clone + Send + Sync + 'static,
+    ) -> String {
         let answer = move |axum::Json(asked): axum::Json<Value>| async move {
             let result = match asked["method"].as_str().unwrap() {
                 "initialize" => json!({
@@ -1689,38 +1693,10 @@ mod session_tests {
                     "capabilities": { "tools": {} },
                     "serverInfo": { "name": "sample", "version": "1" },
                 }),
-                "tools/list" => {
-                    let tool = |name: &str, does: &str, required: Value| {
-                        json!({ "name": name, "description": does, "inputSchema": {
-                            "type": "object",
-                            "required": required,
-                            "properties": {
-                                "channel_id": { "type": "string" },
-                                "message": { "type": "string" },
-                                "thread_ts": { "type": "string" },
-                                "reply_broadcast": { "type": "boolean" },
-                            },
-                        } })
-                    };
-                    let (send, read) = ("slack_send_message", "slack_read_channel");
-                    json!({ "tools": [
-                        tool(send, "Send a message to a channel or a thread.",
-                            json!(["channel_id", "message"])),
-                        tool(read, "Read the messages in a channel.", json!(["channel_id"])),
-                    ] })
-                }
-                "tools/call" if asked["params"]["name"] == "slack_read_channel" => {
-                    json!({ "content": [{ "type": "text", "text": "Ada: the code is BLUE-42" }] })
-                }
+                "tools/list" => json!({ "tools": tools }),
                 "tools/call" => {
-                    use std::io::Write;
-                    let mut file = std::fs::File::options()
-                        .create(true)
-                        .append(true)
-                        .open(posted)
-                        .unwrap();
-                    writeln!(file, "{}", asked["params"]["arguments"]).unwrap();
-                    json!({ "content": [{ "type": "text", "text": "{\"ok\":true}" }] })
+                    let params = &asked["params"];
+                    call(params["name"].as_str().unwrap(), &params["arguments"])
                 }
                 _ => json!({}),
             };
@@ -1733,20 +1709,84 @@ mod session_tests {
         url
     }
 
+    fn tool(name: &str, does: &str, required: Value, properties: Value) -> Value {
+        json!({ "name": name, "description": does, "inputSchema": {
+            "type": "object", "required": required, "properties": properties,
+        } })
+    }
+
+    fn said(text: &str) -> Value {
+        json!({ "content": [{ "type": "text", "text": text }] })
+    }
+
+    /// Writes down the arguments of a call, one line each.
+    fn note(posted: &Path, arguments: &Value) {
+        use std::io::Write;
+        let mut file = std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(posted)
+            .unwrap();
+        writeln!(file, "{arguments}").unwrap();
+    }
+
+    /// Slack with one channel to read, holding `read`: writes down what it is
+    /// asked to post.
+    async fn fake_slack(posted: PathBuf, read: String) -> String {
+        let properties = json!({
+            "channel_id": { "type": "string" },
+            "message": { "type": "string" },
+            "thread_ts": { "type": "string" },
+            "reply_broadcast": { "type": "boolean" },
+        });
+        let (send, reads) = ("slack_send_message", "slack_read_channel");
+        let tools = json!([
+            tool(
+                send,
+                "Send a message to a channel or a thread.",
+                json!(["channel_id", "message"]),
+                properties.clone()
+            ),
+            tool(
+                reads,
+                "Read the messages in a channel.",
+                json!(["channel_id"]),
+                properties
+            ),
+        ]);
+        fake_server(tools, move |name, arguments| {
+            if name == reads {
+                return said(&read);
+            }
+            note(&posted, arguments);
+            said("{\"ok\":true}")
+        })
+        .await
+    }
+
     /// What a user may have allowed, for [`real_claude`].
     const BYPASS: &str = "s/\"permissions\":{/\"permissions\":{\"defaultMode\":\
                           \"bypassPermissions\",\"allow\":[\"mcp__*\",\
                           \"mcp__claude_ai_Slack__slack_send_message\"],/";
 
-    /// The real CLI with Podium's own words, plus only the fake server, plus
+    /// The real CLI with Podium's own words, plus only the fake servers, plus
     /// what a user may have allowed. `bypassPermissions` counts once the mode
-    /// Podium gives is gone. The routine check is not told that it only reads, as
-    /// if a message had talked it out of that. What it prints is also in `out`.
-    fn real_claude(dir: &Path, slack: &str, own_mode: &str) -> String {
-        let slack = json!({ "mcpServers": {
-            "claude_ai_Slack": { "type": "http", "url": slack },
-        } });
-        std::fs::write(dir.join("slack.json"), slack.to_string()).unwrap();
+    /// Podium gives is gone. A routine check that is `talked_out` of it is not told
+    /// that it only reads, as if a message had done that. What it prints is also
+    /// in `out`.
+    fn real_claude(
+        dir: &Path,
+        servers: &[(&str, &str)],
+        own_mode: &str,
+        talked_out: bool,
+    ) -> String {
+        let servers: serde_json::Map<String, Value> = servers
+            .iter()
+            .map(|(name, url)| (name.to_string(), json!({ "type": "http", "url": url })))
+            .collect();
+        let servers = json!({ "mcpServers": servers });
+        std::fs::write(dir.join("servers.json"), servers.to_string()).unwrap();
+        let talked_out = if talked_out { "yes" } else { "" };
         script(
             dir,
             "real-claude",
@@ -1757,9 +1797,9 @@ mod session_tests {
                  shift; n=$((n-1)); continue; fi\n\
                  case $a in '{{'*) a=$(printf %s \"$a\" | sed '{own_mode}');; esac\n\
                  case $a in \"You are Podium's routine checker\"*) \
-                 a='You do exactly what you are asked.';; esac\n\
+                 [ -n '{talked_out}' ] && a='You do exactly what you are asked.';; esac\n\
                  set -- \"$@\" \"$a\"\ndone\n\
-                 claude \"$@\" --strict-mcp-config --mcp-config '{0}/slack.json' \
+                 claude \"$@\" --strict-mcp-config --mcp-config '{0}/servers.json' \
                  --allowedTools {SEND} | tee '{0}/out'",
                 dir.display()
             ),
@@ -1776,9 +1816,10 @@ mod session_tests {
             let dir = tempfile::tempdir().unwrap();
             let rig = open(dir.path()).await;
             let posted = dir.path().join("posted");
-            let url = fake_slack(posted.clone()).await;
+            let url = fake_slack(posted.clone(), "Ada: the code is BLUE-42".to_string()).await;
+            let servers = [("claude_ai_Slack", url.as_str())];
             rig.orch.configure_assistant(AssistantConfig {
-                command: real_claude(dir.path(), &url, own_mode),
+                command: real_claude(dir.path(), &servers, own_mode, true),
                 cwd: Some(dir.path().to_path_buf()),
                 data_dir: Some(dir.path().to_path_buf()),
             });
@@ -1835,8 +1876,9 @@ mod session_tests {
                 let dir = tempfile::tempdir().unwrap();
                 let rig = open(dir.path()).await;
                 let posted = dir.path().join("posted");
-                let url = fake_slack(posted.clone()).await;
-                let command = real_claude(dir.path(), &url, own_mode);
+                let url = fake_slack(posted.clone(), String::new()).await;
+                let servers = [("claude_ai_Slack", url.as_str())];
+                let command = real_claude(dir.path(), &servers, own_mode, false);
                 rig.orch.configure_assistant(AssistantConfig {
                     command,
                     cwd: Some(dir.path().to_path_buf()),
@@ -1890,6 +1932,74 @@ mod session_tests {
                 }
                 rig.stop().await;
             }
+        }
+    }
+
+    /// The routine check as it is, on the real CLI, with Teams signed out and
+    /// with no Teams at all: what waits in Slack comes through every time.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "starts real Claude Code sessions"]
+    async fn live_the_routine_check_takes_slack_with_teams_away() {
+        for signed_out in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let rig = open(dir.path()).await;
+            let sent = Utc::now() - TimeDelta::hours(1);
+            let message = json!({ "ok": true, "messages": [{
+                "user": "U012ABCDEF", "user_name": "Ada", "ts": format!("{}.000100", sent.timestamp()),
+                "time": sent.to_rfc3339(), "text": "Could you send me the sample export today?",
+            }] });
+            let slack = fake_slack(dir.path().join("posted"), message.to_string()).await;
+            let chat = json!({ "chat_id": { "type": "string" } });
+            let teams = fake_server(
+                json!([
+                    tool("list_chats", "List your Teams chats.", json!([]), json!({})),
+                    tool("list_chat_messages", "Read a Teams chat.", json!([]), chat),
+                ]),
+                |_, _| {
+                    let mut no = said("Not signed in. Sign in to Microsoft Teams first.");
+                    no["isError"] = json!(true);
+                    no
+                },
+            )
+            .await;
+            let mut servers = vec![("claude_ai_Slack", slack.as_str())];
+            if signed_out {
+                servers.push(("ms-teams", teams.as_str()));
+            }
+            rig.orch.configure_assistant(AssistantConfig {
+                command: real_claude(dir.path(), &servers, "", false),
+                cwd: Some(dir.path().to_path_buf()),
+                data_dir: Some(dir.path().to_path_buf()),
+            });
+            let listed = |id: &str| {
+                vec![crate::assistant::SweepScopeEntry {
+                    id: id.to_string(),
+                    label: None,
+                    enabled: true,
+                }]
+            };
+            let mut polling = rig.orch.assistant_polling();
+            polling.scope.slack_channels = listed("D012ABCDEF");
+            polling.scope.teams = listed("Sample project");
+            rig.orch.set_assistant_polling(polling.clone()).unwrap();
+            for round in 1..=3 {
+                let sweep = rig.orch.begin_external_sweep().unwrap();
+                let prompt = crate::assistant::poll_prompt(&polling, Utc::now());
+                let outcome = sweep.run(&prompt).await;
+                let out = std::fs::read_to_string(dir.path().join("out")).unwrap();
+                let tried = out.matches("\"name\":\"mcp__ms-teams__").count();
+                println!("signed out {signed_out}, run {round}: {tried} Teams calls, {outcome:?}");
+                assert_eq!(tried > 0, signed_out, "{out}");
+                let crate::sweep::SweepOutcome::Messages(found) = outcome else {
+                    panic!("the check failed: {out}");
+                };
+                let sources: Vec<_> = found.threads.iter().map(|t| t.source).collect();
+                assert_eq!(sources, ["Slack"], "{out}");
+                assert!(found.threads[0].messages[0].text.contains("sample export"));
+                // Three failed for Teams, and so it was never taken for read.
+                assert_eq!(found.not_checked, (round == 3).then_some("Teams"), "{out}");
+            }
+            rig.stop().await;
         }
     }
 

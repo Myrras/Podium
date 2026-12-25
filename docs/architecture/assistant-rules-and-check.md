@@ -103,9 +103,10 @@ native Windows the CLI itself, without `cmd.exe`). It runs in an empty directory
 it from the assistant's cwd, the app data dir).
 The sweep runs in its own cwd (`sweep-workspace` under the app data dir), so
 Slack/Teams MCP servers must be user-scope; a local-scope server added from the
-app-data dir is invisible to it. Such a sweep has no Slack/Teams tools: the
-prompt asks it to name the unreachable source in one plain line instead of
-JSON, which is an unreadable answer and so a failed sweep (see below). Slack and Teams need no integration: the session inherits the user's own
+app-data dir is invisible to it. Such a sweep has no Slack/Teams tools. The
+prompt asks for the JSON of whatever could be read, and for one plain line
+instead only when no source could be, which is an unreadable answer and so a
+failed sweep (see below). Slack and Teams need no integration: the session inherits the user's own
 user-scope MCP servers (`--strict-mcp-config` deliberately not passed, or
 they would be hidden), so this is `poll_prompt` wording plus a timer.
 `assistant.sweepScope` (`SweepScope`) is the only thing the sweep reads; there
