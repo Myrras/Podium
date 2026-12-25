@@ -992,6 +992,32 @@ mod tests {
 
     #[tokio::test]
     #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
+    async fn a_note_starts_no_agent() {
+        let rig = Rig::new().await;
+        let (id, process) = rig.working().await;
+        let tell = |text| {
+            rig.orch
+                .deliver_if_running(process, ThreadFrom::Podium, text)
+        };
+        assert!(tell("APPLES"));
+        rig.told(process, "[Podium] APPLES^M").await;
+        let quiet = || {
+            let inner = rig.orch.inner.lock().unwrap();
+            inner.processes[&process].mail.is_quiet()
+        };
+        rig.until(id, |_| quiet()).await;
+        // As when it stops after the check for overlaps saw it running.
+        rig.orch.stop_process(process).await.unwrap();
+        assert!(!tell("PEARS"));
+        rig.orch.wait_until_stopped(process).await.unwrap();
+        assert!(!tell("PLUMS"));
+        assert!(rig.orch.can_resume(process).await.unwrap());
+        assert_eq!(rig.pid(id), None);
+        assert!(quiet());
+    }
+
+    #[tokio::test]
+    #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
     async fn what_the_user_kept_back_reaches_no_new_agent() {
         let rig = Rig::new().await;
         let (id, process) = rig.working().await;

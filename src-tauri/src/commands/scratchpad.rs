@@ -158,13 +158,11 @@ pub async fn scratchpad_unassign(
     project_id: ProjectId,
     id: ScratchpadId,
 ) -> Result<ScratchpadInfo, IpcError> {
-    // Ask the agent to cancel while it is still linked; ignore failures (it
-    // may have already exited) so the unassign always proceeds.
+    // Ask the agent to cancel while it is still linked, if it still runs.
     if let Some(agent) = state.orchestrator.agent_for_scratchpad(id) {
-        let _ = state
+        state
             .orchestrator
-            .deliver_if_running(agent, ThreadFrom::Podium, CANCEL_REQUEST)
-            .await;
+            .deliver_if_running(agent, ThreadFrom::Podium, CANCEL_REQUEST);
     }
     state
         .orchestrator

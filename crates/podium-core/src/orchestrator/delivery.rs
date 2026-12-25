@@ -537,19 +537,22 @@ impl Orchestrator {
         outcome.await.map_err(|_| CoreError::ProcessNotFound)
     }
 
-    /// [`Self::deliver`], unless the agent does not run: nobody wants it back
-    /// just to hear this.
-    pub async fn deliver_if_running(
-        &self,
-        process: ProcessId,
-        from: ThreadFrom,
-        text: &str,
-    ) -> CoreResult<()> {
-        let info = self.process_info(process);
-        if info.is_some_and(|p| matches!(p.status, ProcessStatus::Running { .. })) {
-            self.deliver(process, from, text).await?;
+    /// Queue `text` for the agent in `process` if that runs; returns whether it
+    /// does. Nobody wants one back just to hear this, so unlike
+    /// [`Self::deliver`] this never starts one.
+    pub fn deliver_if_running(&self, process: ProcessId, from: ThreadFrom, text: &str) -> bool {
+        {
+            // Looked up and queued under one lock: it cannot stop in between.
+            let mut inner = self.inner.lock().expect(LOCK_POISONED);
+            let p = inner.processes.get_mut(&process);
+            let Some(p) = p.filter(|p| is_running(p)) else {
+                return false;
+            };
+            p.mail
+                .push(worded(from, &clean_answer(text)), About::Nothing, None);
         }
-        Ok(())
+        self.start_drain(process);
+        true
     }
 
     /// Queue what the agent of `id` did not hear yet, in order. What is in its

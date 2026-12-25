@@ -236,8 +236,8 @@ a job is often one long turn. Git runs on a blocking thread and only reads.
   other branch has.
 - **Same folder**: git cannot tell two agents in one checkout apart, on a job or
   not, and the hooks do not report edited files. So nothing is said about either.
-- **Told**: one message to each agent at work through `deliver`, again only when a
-  file is added. One whose job is `ready` gets none: it would start working
+- **Told**: one message to each agent at work through `deliver_if_running`, which
+  never starts one, again only when a file is added. One whose job is `ready` gets none: it would start working
   again. What was told is kept in memory, so once more after a restart. An agent
   on a colleague's job reads "another job", without the title or the tools; the
   title of a colleague's job is "A colleague's request", as in `job_list`.
