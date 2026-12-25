@@ -457,7 +457,8 @@ impl RoutineSchedule {
                         .filter(|at| *at > after)
                         .min()
                 };
-                let next = slot(since)?;
+                // Or one from before days off comes as soon as those are over.
+                let next = slot(since.max(now - TimeDelta::days(1)))?;
                 let today = now.with_timezone(tz).date_naive();
                 match next > now || on_day(days, today) || now - next < ON_TIME {
                     true => Some(next),
@@ -802,6 +803,9 @@ mod tests {
         assert!(!due(&morning, "06-12 15:00", "06-12 15:01"));
         assert!(!due(&morning, "06-11 09:00", "06-13 09:30"));
         assert_eq!(next(&morning, "06-11 09:00", "06-13 09:30"), "06-15 09:00");
+        // Friday's does not come on Monday, a night's does the next morning.
+        assert_eq!(next(&morning, "06-11 09:00", "06-15 00:00"), "06-15 09:00");
+        assert!(due(&times(&["23:00"], &[]), "06-10 23:00", "06-12 08:00"));
         // Looked at a little late, on another day.
         let late = times(&["23:59"], &[Weekday::Fri]);
         assert!(due(&late, "06-12 12:00", "06-13 00:03"));
