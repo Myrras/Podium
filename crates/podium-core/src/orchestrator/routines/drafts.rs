@@ -65,9 +65,13 @@ the user asks for an agent they can start themselves, `hand`.
 - tools: a run has only these. Give `read_only_servers` for \"look up\" and \"only read\": you get \
 every tool of that server that only reads. Give single tools by their exact name in `tools`: for \
 \"send messages\" the one that sends a message, not everything that can change something. Never \
-add one that the user did not ask for, unless the task cannot do without: then say so in `why`. A \
-tool that runs a query can change data, so it is not among those that only read: leave it out when \
-the user asked to only read, and say so in `why` when the task may need it.
+add one that the user did not ask for, unless the task cannot do without: then say so in `why`.
+- a tool that runs queries or statements (run_query, run-query, execute_sql) is never among those \
+that only read, as what it is given can change data. Does the skill, or the task, look things up \
+with it? Then the routine cannot do its work without: add it to `tools` by its exact name, also \
+when the user asked to only read. Say in `why`, in plain words, that this tool can change data \
+too, and in the prompt that it is only for reading: one SELECT at a time, never anything that \
+changes data. When nothing shows that it is needed, leave it out.
 - files: `none`, unless the task needs them: the skill that the prompt starts with is there without \
 it. `read`, the project folder and the user's skills, when it has to look in files, or when its \
 SKILL.md leads to other files; `edit` only when it has to change files.
@@ -423,15 +427,24 @@ impl Orchestrator {
                 .mcp
                 .extend(reads.iter().map(|t| t.name.clone()));
             let chosen = |tool: &&&InventoryTool| !fields.tools.mcp.contains(&tool.name);
-            let others: Vec<&str> = others
-                .iter()
-                .filter(chosen)
-                .map(|t| t.label.as_str())
-                .collect();
+            let others: Vec<_> = others.iter().filter(chosen).collect();
+            let labels = |of: &[&&InventoryTool]| {
+                let labels: Vec<&str> = of.iter().map(|t| t.label.as_str()).collect();
+                labels.join(", ")
+            };
             if !others.is_empty() {
                 left_out.push_str(&format!(
                     " Not chosen of {name}, as they can change or send something: {}.",
-                    others.join(", ")
+                    labels(&others)
+                ));
+            }
+            let queries: Vec<_> = others.into_iter().filter(|t| t.runs_a_query()).collect();
+            if !queries.is_empty() {
+                left_out.push_str(&format!(
+                    " Does the skill or the task look things up with {}? Then hand in a new \
+                     proposal that has it in `tools`, with the risk in `why` and in the prompt \
+                     that it is only for reading.",
+                    labels(&queries)
                 ));
             }
         }

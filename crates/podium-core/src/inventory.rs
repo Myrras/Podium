@@ -410,6 +410,13 @@ pub(crate) fn server_part(server: &str) -> String {
     words.join("_")
 }
 
+impl InventoryTool {
+    /// Whether it runs whatever query it is given.
+    pub(crate) fn runs_a_query(&self) -> bool {
+        runs_a_query(&gate::words(&self.label))
+    }
+}
+
 fn reads(tool: &str, marks: &Marks) -> bool {
     let words = gate::words(tool);
     !runs_a_query(&words) && (marks.read_only || (!marks.destructive && gate::name_reads(&words)))

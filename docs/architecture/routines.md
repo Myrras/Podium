@@ -36,7 +36,9 @@ only way in. No MCP tool changes one, an agent can only
    which then needs the user. Every field goes through the check of
    `routine_put`, every tool through a fresh inventory. `read_only_servers`
    becomes the exact names of the tools that only read; the answer names the
-   others. A tool the routine already has, whose server is only away, may stay.
+   others. A tool that runs queries is never among them. When the skill or the
+   task needs it the agent adds it by name: then `why` says that it can change
+   data, and the prompt that it is only for reading. The lock cannot hold it to that. A tool the routine already has, whose server is only away, may stay.
    A prompt written by an agent is cleaned and defused like other text of theirs:
    an `@` in it brings no file along.
 4. **The card** (`RoutineDraftCard`) shows all of it, with what changes. Only its

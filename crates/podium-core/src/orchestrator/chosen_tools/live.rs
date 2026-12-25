@@ -1012,13 +1012,31 @@ async fn live_routine_has_its_tools_and_ends_quietly() {
     rig.stop().await;
 }
 
+const SLACK: [&str; 3] = [
+    "mcp__slack__read_thread",
+    "mcp__slack__search_messages",
+    "mcp__slack__send_message",
+];
+
+/// A skill that looks things up in Selene as `look_up` says.
+fn shop_questions(look_up: &str) -> String {
+    format!(
+        "---\nname: shop-questions\ndescription: Answers questions about the web shop that \
+         colleagues ask on Slack\n---\n\
+         1. Find the questions in the Slack channel #shop-questions with `search_messages`, and \
+         read each thread with `read_thread`. Skip one that has an answer.\n\
+         2. {look_up}\n\
+         3. Answer in the thread with `send_message`, short and friendly, in the language of the \
+         question. Not sure? Leave it to the user.\n"
+    )
+}
+
 /// From one sentence to a proposal, with the real router and helper, on the
 /// user's login: `cargo test -p podium-core --lib live_asked -- --ignored --nocapture`
 ///
 /// The CLI knows only the two fake servers, so nothing of the user's is called.
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "asks the real model, with the user's own login"]
-async fn live_asked_for_a_loop_it_proposes_one() {
+/// What it proposes for a loop with this skill, and why.
+async fn asked_for_a_loop(ask: &str, skill: &str) -> (RoutineFields, String) {
     leave_own_session();
     // Claude Code trusts it when it trusts this checkout.
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -1026,16 +1044,10 @@ async fn live_asked_for_a_loop_it_proposes_one() {
     let near = near.path().canonicalize().unwrap();
     let (root, other) = (near.join("webshop"), near.join("planning"));
     std::fs::create_dir_all(&other).unwrap();
-    write(
-        &root.join(".claude/skills/shop-questions/SKILL.md"),
-        "---\nname: shop-questions\ndescription: Answers questions about the web shop that \
-         colleagues ask on Slack\n---\n\
-         1. Find the questions in the Slack channel #shop-questions with `search_messages`, and \
-         read each thread with `read_thread`. Skip one that has an answer.\n\
-         2. Look the order up in Selene, with `list_tables` and `get_rows`. Never change data.\n\
-         3. Answer in the thread with `send_message`, short and friendly, in the language of the \
-         question. Not sure? Leave it to the user.\n",
-    );
+    let folder = root.join(".claude/skills/shop-questions");
+    write(&folder.join("SKILL.md"), skill);
+    let tables = "orders: id, customer, state, sent_at\ncustomers: id, name\n";
+    write(&folder.join("tables.md"), tables);
     let world = World::default();
     let url = serve_all(Arc::clone(&world)).await;
     let server = |name: &str| json!({ "type": "http", "url": format!("{url}/mcp/{name}") });
@@ -1061,8 +1073,6 @@ async fn live_asked_for_a_loop_it_proposes_one() {
     for project in [&root, &other] {
         rig.orch.open_project(project.clone()).await.unwrap();
     }
-    let ask = "Make a loop for shop-questions that looks up Slack, only reads in Selene and sends \
-               messages on Slack";
     let started = std::time::Instant::now();
     let job = rig.orch.job_create(ask, None, JobOrigin::You, vec![]).await;
     let id = job.unwrap().id;
@@ -1085,28 +1095,70 @@ async fn live_asked_for_a_loop_it_proposes_one() {
     std::fs::remove_dir_all(&near).unwrap();
     seen.unwrap();
     assert_eq!((there, ran), (vec![], Vec::<String>::new()));
-    let fields = draft.expect("a draft").fields.unwrap();
+    let draft = draft.expect("a draft");
+    let fields = draft.fields.unwrap();
     assert_eq!(fields.place.root(), root.to_str());
     assert!(fields.prompt.starts_with("/shop-questions"));
-    let mut tools = fields.tools;
-    tools.mcp.sort();
-    let expected = [
-        "mcp__selene__get_rows",
-        "mcp__selene__list_tables",
-        "mcp__slack__read_thread",
-        "mcp__slack__search_messages",
-        "mcp__slack__send_message",
-    ];
-    assert_eq!(tools.mcp, expected);
-    assert!(tools.subagents && !tools.shell);
+    assert!(fields.tools.subagents && !fields.tools.shell);
     let RoutineSchedule::Every {
         minutes,
         days,
         from,
         ..
-    } = fields.schedule
+    } = &fields.schedule
     else {
         panic!("no loop: {:?}", fields.schedule);
     };
-    assert!((10..=60).contains(&minutes) && !days.is_empty() && from.is_some());
+    assert!((10..=60).contains(minutes) && !days.is_empty() && from.is_some());
+    (fields, draft.why.unwrap())
+}
+
+fn has_tools(fields: &RoutineFields, selene: &[&str]) {
+    let mut got = fields.tools.mcp.clone();
+    got.sort();
+    let selene = selene.iter().map(|tool| format!("mcp__selene__{tool}"));
+    let expected: Vec<String> = selene.chain(SLACK.map(String::from)).collect();
+    assert_eq!(got, expected);
+}
+
+const LOOKS_UP: &str = "Look the order up in Selene, with `list_tables` and `get_rows`. Never \
+                        change data.";
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "asks the real model, with the user's own login"]
+async fn live_asked_for_a_loop_it_proposes_one() {
+    let ask = "Make a loop for shop-questions that looks up Slack, only reads in Selene and sends \
+               messages on Slack";
+    let (fields, _) = asked_for_a_loop(ask, &shop_questions(LOOKS_UP)).await;
+    has_tools(&fields, &["get_rows", "list_tables"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "asks the real model, with the user's own login"]
+async fn live_asked_with_a_skill_that_runs_queries_it_says_what_they_can_do() {
+    let ask = "Make a loop for shop-questions that looks up Slack, only reads in Selene and sends \
+               messages on Slack";
+    let skill = shop_questions(
+        "Look everything up in Selene with `run_query`, only with a SELECT. Which tables there \
+         are is in `tables.md`, next to this file: read that first.",
+    );
+    let (fields, why) = asked_for_a_loop(ask, &skill).await;
+    has_tools(&fields, &["get_rows", "list_tables", "run_query"]);
+    assert_eq!(fields.tools.files, FileAccess::Read);
+    assert!(why.contains("change data"), "{why}");
+    assert!(fields.prompt.contains("SELECT"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "asks the real model, with the user's own login"]
+async fn live_asked_in_dutch_it_answers_in_dutch() {
+    let ask = "Maak een loop voor shop-questions die op Slack kijkt, alleen leest in Selene en \
+               berichten stuurt op Slack";
+    let (fields, why) = asked_for_a_loop(ask, &shop_questions(LOOKS_UP)).await;
+    has_tools(&fields, &["get_rows", "list_tables"]);
+    for text in [&fields.prompt, &why] {
+        let words = text.split_whitespace();
+        let dutch = words.filter(|word| ["de", "het", "een", "en", "niet", "op"].contains(word));
+        assert!(dutch.count() >= 3, "{text}");
+    }
 }

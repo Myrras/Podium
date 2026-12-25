@@ -599,6 +599,26 @@ async fn an_agent_finds_what_there_is_a_part_at_a_time() {
     assert_eq!(whole["prompt"], "/shop-questions");
     assert_eq!(whole["tools"]["mcp"], json!([LOOK]));
 
+    // One that only looks when it is told to, which the agent has to weigh.
+    let data = json!({ "name": "data", "status": "connected", "tools": [
+        { "name": "get_rows" }, { "name": "run-query" }, { "name": "update_row" },
+    ] });
+    let data = json!({ "mcpServers": [data] }).to_string();
+    std::fs::write(rig.path().join("servers"), data).unwrap();
+    let mut args = loop_for_shop();
+    args["read_only_servers"] = json!(["data"]);
+    args["tools"] = json!([]);
+    let told = rig.draft(process, args.clone()).await.unwrap();
+    assert!(told.contains("something: run-query, update_row. Does the skill"));
+    assert!(
+        told.contains("with run-query? Then hand in a new"),
+        "{told}"
+    );
+    args["tools"] = json!(["mcp__data__run-query"]);
+    let told = rig.draft(process, args).await.unwrap();
+    assert!(told.contains("send: mcp__data__run-query. Not chosen of data"));
+    assert!(!told.contains("Does the skill"), "{told}");
+
     for wrong in [json!({ "place": "blog" }), json!({ "server": "server3" })] {
         rig.call(process, "routine_options", wrong)
             .await
