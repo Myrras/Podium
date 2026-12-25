@@ -303,10 +303,11 @@ impl RoutineFields {
         if self.prompt.is_empty() {
             return Err(refused("a routine needs to know what it has to do"));
         }
-        // Claude Code runs that as a command of the user's, around every lock.
+        // Typed in Claude Code that is a command of the user's, which no lock
+        // sees. As a launch argument 2.1.358 takes it for text; not to rely on.
         if self.prompt.starts_with('!') {
             return Err(refused(
-                "a task cannot start with \"!\": Claude Code would run it as a shell command",
+                "a task cannot start with \"!\": that is a shell command in Claude Code",
             ));
         }
         // It would be cut off in the job's thread.
