@@ -27,6 +27,7 @@ use crate::error::{CoreError, CoreResult};
 use crate::events::{EventBus, PodiumEvent};
 use crate::ids::{JobId, OutgoingId, ProcessId, ProjectId, QuestionId};
 use crate::subagent::SubagentKind;
+use crate::tool_grant::ToolGrant;
 use crate::trust::{self, Colleague};
 
 const LOCK_POISONED: &str = "job store lock poisoned";
@@ -457,6 +458,18 @@ pub(crate) struct DispatchNotes {
     /// The colleague was told that this waits for the user, or nearly: once per
     /// job, also when that message is gone since.
     pub said_it_waits: bool,
+    /// The tools the user chose for its agent; read through [`Job::grant`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grant: Option<ToolGrant>,
+}
+
+impl Job {
+    /// The tools its agent is held to, `None` for an ordinary one. Not for one
+    /// that only reads: that lock is the stricter one.
+    pub(crate) fn grant(&self) -> Option<&ToolGrant> {
+        let grant = self.dispatch.grant.as_ref();
+        grant.filter(|_| !self.summary.only_reads())
+    }
 }
 
 /// The git worktree the agent works in. It has to outlive the agent's process:
@@ -751,7 +764,24 @@ impl JobStore {
         origin: JobOrigin,
         attachments: Vec<String>,
     ) -> CoreResult<JobId> {
-        self.insert(text, None, project, origin, attachments, Intake::default())
+        let notes = DispatchNotes::default();
+        self.insert(text, None, project, origin, attachments, notes)
+    }
+
+    /// [`Self::create`] for a job of the user's own, with the tools they chose
+    /// for its agent.
+    pub fn create_with_grant(
+        &self,
+        text: &str,
+        project: Option<JobProject>,
+        grant: ToolGrant,
+    ) -> CoreResult<JobId> {
+        grant.check()?;
+        let notes = DispatchNotes {
+            grant: Some(grant),
+            ..DispatchNotes::default()
+        };
+        self.insert(text, None, project, JobOrigin::You, Vec::new(), notes)
     }
 
     /// [`Self::create`] for a message from Slack or Teams.
@@ -762,7 +792,11 @@ impl JobStore {
         origin: JobOrigin,
         intake: Intake,
     ) -> CoreResult<JobId> {
-        self.insert(text, Some(title), None, origin, Vec::new(), intake)
+        let notes = DispatchNotes {
+            intake,
+            ..DispatchNotes::default()
+        };
+        self.insert(text, Some(title), None, origin, Vec::new(), notes)
     }
 
     fn insert(
@@ -772,7 +806,7 @@ impl JobStore {
         project: Option<JobProject>,
         origin: JobOrigin,
         attachments: Vec<String>,
-        intake: Intake,
+        notes: DispatchNotes,
     ) -> CoreResult<JobId> {
         let from = match origin {
             JobOrigin::You => ThreadFrom::You,
@@ -825,17 +859,13 @@ impl JobStore {
                 linked: Vec::new(),
                 seen: false,
                 changes_allowed: false,
-                asker_id: Some(intake.asker.clone()).filter(|id| !id.is_empty()),
+                asker_id: Some(notes.intake.asker.clone()).filter(|id| !id.is_empty()),
                 outgoing: Vec::new(),
                 created_at: entry.at,
                 updated_at: entry.at,
             },
             thread: vec![entry.clone()],
-            dispatch: DispatchNotes {
-                held,
-                intake,
-                ..DispatchNotes::default()
-            },
+            dispatch: DispatchNotes { held, ..notes },
         };
         let mut inner = self.inner.lock().expect(LOCK_POISONED);
         let open = |job: &&Job| {

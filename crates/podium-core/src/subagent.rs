@@ -74,8 +74,8 @@ const WORKSPACE_PLANTS: &[&str] = &[".claude", ".mcp.json", "CLAUDE.md", "CLAUDE
 /// `job_ask` instead. A lookup is refused the same.
 const FULL_DISALLOWED_CLI_TOOLS: &str = "SendMessage,Agent,Task,AskUserQuestion";
 
-/// The flags kept from the user's own args for an agent that may only read:
-/// which model it runs on and how hard it thinks.
+/// The flags kept from the user's own args for an agent that is held to less
+/// than they allow: which model it runs on and how hard it thinks.
 const KEPT_ARG_FLAGS: &[&str] = &["--model", "--effort"];
 
 /// Longest reported result kept on a sub-agent's row. Only a memory cap on a
@@ -586,20 +586,7 @@ pub(crate) fn only_read_args(
     args: &[String],
     user_default_args: &[String],
 ) -> Vec<String> {
-    let mut only = Vec::new();
-    for flag in KEPT_ARG_FLAGS {
-        let own = flag_value(args, flag).or(flag_value(user_default_args, flag));
-        let default = kind.map(SubagentKind::default_model);
-        let default = default.filter(|_| *flag == "--model");
-        // A value that is a flag itself would be read as one.
-        let value = own.filter(|value| plain_arg_value(value)).or(default);
-        only.extend(
-            value
-                .map(|value| [flag.to_string(), value.to_string()])
-                .into_iter()
-                .flatten(),
-        );
-    }
+    let mut only = kept_args(kind, args, user_default_args);
     // Not what a lookup reads in Podium: terminals and to-dos of the user's
     // projects could end up in the answer to the colleague.
     let mut denied = disallowed_but(&crate::mcp::JOB_TOOLS);
@@ -619,6 +606,31 @@ pub(crate) fn only_read_args(
         .map(String::from),
     );
     only
+}
+
+/// The user's own and the project's args that stay for an agent that may only
+/// read or has chosen tools ([`KEPT_ARG_FLAGS`]). `kind` for one without a
+/// project, which falls back to that kind's model.
+pub(crate) fn kept_args(
+    kind: Option<SubagentKind>,
+    args: &[String],
+    user_default_args: &[String],
+) -> Vec<String> {
+    let mut kept = Vec::new();
+    for flag in KEPT_ARG_FLAGS {
+        let own = flag_value(args, flag).or(flag_value(user_default_args, flag));
+        let default = kind.map(SubagentKind::default_model);
+        let default = default.filter(|_| *flag == "--model");
+        // A value that is a flag itself would be read as one.
+        let value = own.filter(|value| plain_arg_value(value)).or(default);
+        kept.extend(
+            value
+                .map(|value| [flag.to_string(), value.to_string()])
+                .into_iter()
+                .flatten(),
+        );
+    }
+    kept
 }
 
 /// The value of long option `flag` in `args`, as its own word

@@ -110,22 +110,7 @@ impl Orchestrator {
         origin: JobOrigin,
         attachments: Vec<Attachment>,
     ) -> CoreResult<JobSummary> {
-        let project = match project_id {
-            None => None,
-            Some(id) => {
-                let inner = self.inner.lock().expect(LOCK_POISONED);
-                let info = inner
-                    .projects
-                    .get(&id)
-                    .ok_or(CoreError::ProjectNotFound)?
-                    .info(id);
-                Some(JobProject {
-                    id: Some(id),
-                    root: info.root.to_string_lossy().into_owned(),
-                    name: info.name,
-                })
-            }
-        };
+        let project = self.job_project(project_id)?;
         // Control characters too: the path goes into the agent's prompt, on a
         // line of its own.
         if attachments.iter().any(|a| {
@@ -143,6 +128,20 @@ impl Orchestrator {
         self.sync_job_projects();
         self.dispatch_job(id, attachments).await?;
         Ok(self.jobs.get(id)?.summary)
+    }
+
+    pub(super) fn job_project(&self, id: Option<ProjectId>) -> CoreResult<Option<JobProject>> {
+        let Some(id) = id else {
+            return Ok(None);
+        };
+        let inner = self.inner.lock().expect(LOCK_POISONED);
+        let project = inner.projects.get(&id).ok_or(CoreError::ProjectNotFound)?;
+        let info = project.info(id);
+        Ok(Some(JobProject {
+            id: Some(id),
+            root: info.root.to_string_lossy().into_owned(),
+            name: info.name,
+        }))
     }
 
     /// A message from the user; reopens a finished job. Not an answer: a call

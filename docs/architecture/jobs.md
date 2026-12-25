@@ -60,6 +60,7 @@ What Podium itself has to know again after a restart is in `Job.dispatch`
 | `unheard`, `answers`, `owes`, `goOn` | what the agent still has to get and to give | [Lifecycle](#lifecycle) |
 | `office` | the kind of agent a job without a project got | [Office](#office) |
 | `held`, `refused`, `quotes`, `intake` | a colleague's entries and their conversation | [Intake](#intake) |
+| `grant` | the tools the user chose for the agent; it has no others | [Routines](routines.md) |
 
 ## States
 

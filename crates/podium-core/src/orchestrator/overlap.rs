@@ -20,6 +20,7 @@ use crate::ids::{JobId, ProcessId};
 use crate::jobs::{one_line, JobOrigin, JobState, JobSummary, ThreadFrom};
 use crate::platform::WslBackend;
 use crate::process::{ProcessKind, ProcessStatus};
+use crate::tool_grant::ToolGrant;
 use crate::worktree::{changed_files, checkout, Checkout};
 use crate::OutputActivity;
 
@@ -384,7 +385,9 @@ impl Orchestrator {
                 })
                 .map(|(id, p)| {
                     let wsl = project_backend(&inner, p.project_id);
-                    (*id, p.spec.cwd.clone(), p.spawn_worktree, wsl)
+                    // One that cannot change files did not change these.
+                    let writes = p.grant.as_ref().is_none_or(ToolGrant::changes_files);
+                    (*id, p.spec.cwd.clone(), p.spawn_worktree, wsl, writes)
                 })
                 .collect();
             (running, Arc::clone(&inner.hooks))
@@ -392,7 +395,7 @@ impl Orchestrator {
         let mut neighbours = self.neighbours.lock().expect(LOCK_POISONED);
         let mut seats: Vec<Seat> = running
             .into_iter()
-            .map(|(process, start, asked, wsl)| {
+            .map(|(process, start, asked, wsl, writes)| {
                 // The worktree it made, else where it went by its hooks. One
                 // told to make a worktree works anywhere but where it started.
                 let made = neighbours.worktrees.get(&process).filter(|p| p.is_dir());
@@ -401,7 +404,7 @@ impl Orchestrator {
                     .or_else(|| hooks.cwd(process).filter(|cwd| *cwd != start));
                 Seat {
                     process: Some(process),
-                    sure: found.is_some() || !asked,
+                    sure: writes && (found.is_some() || !asked),
                     folder: found.unwrap_or(start),
                     wsl,
                     waits: self.jobs.waits_to_go_on(process),
@@ -938,6 +941,25 @@ mod tests {
         write(&own, "src/prices.txt", "1\n");
         rig.orch.note_worktree(a.0, own);
         assert_eq!(rig.listed(b, a).unwrap(), ["src/prices.txt"]);
+    }
+
+    #[test]
+    fn an_agent_whose_tools_change_no_files_did_not_change_these() {
+        let mut rig = Rig::new();
+        let (left, right) = (rig.worktree("left"), rig.worktree("right"));
+        let (a, b) = (rig.agent("Cart", &left), rig.agent("Prices", &right));
+        write(&left, "src/cart.txt", "a\n");
+        write(&right, "src/cart.txt", "b\n");
+        let chosen = |shell| ToolGrant {
+            shell,
+            ..ToolGrant::default()
+        };
+        for (shell, told) in [(false, 0), (true, 2)] {
+            let mut inner = rig.orch.inner.lock().unwrap();
+            inner.processes.get_mut(&b.0).unwrap().grant = Some(chosen(shell));
+            drop(inner);
+            assert_eq!(rig.turn_ends(a, 30).len(), told);
+        }
     }
 
     #[test]
