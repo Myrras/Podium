@@ -331,7 +331,8 @@ impl Orchestrator {
         Ok(format!(
             "The user sees your proposal as a card on the job. Nothing is made or changed yet: only \
              the button on that card does that, not a yes in words. You are done now: end your \
-             turn, without job_done. When they write, this proposal is gone: hand in a new one, \
+             turn, without job_done, unless they also asked for something else: hand that in, the \
+             card stays. When they write, this proposal is gone: hand in a new one, \
              after another look at routine_options, since they may have used the button \
              before.{about}"
         ))

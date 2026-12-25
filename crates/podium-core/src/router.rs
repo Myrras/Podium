@@ -74,8 +74,9 @@ information, \"routine\" when it asks to set up, change, pause, switch on, stop 
 something that an agent of this program itself does by itself, on a schedule or whenever the user \
 starts it: a loop, a routine, a cron, \"every morning ...\", \"keep an eye on ...\", or an agent to \
 make, build or have, such as a standard or standing agent with the tools it may use, whatever \
-project that is about, else \"full\". Work on code that has something to do with a schedule, such as a cron job, a \
-queue or a loop in a project's own software, is \"full\" as any work on code. A question about the \
+project that is about, else \"full\". What the software \
+of a project has to do by itself, now or once it is built, is \"full\" as any work on code: a mail \
+that goes out every night, a cron job, a queue, a loop in its code. A question about the \
 routines there are, which run or what they did, is \"lookup\" and project \"office\". `title`: \
 what has to be done, at most 60 characters, in the language of the request. `rules`: the numbers of the `memory` lines that apply to this request.";
 
