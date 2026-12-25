@@ -80,9 +80,9 @@ case $1 in
   done
   exit ;;
 esac
+echo "$PODIUM_PROCESS_ID" >> launches
 printf '%s\0' "$@" > "tmp-$$"
 mv "tmp-$$" "argv-$PODIUM_PROCESS_ID"
-echo "$PODIUM_PROCESS_ID" >> launches
 echo ready
 exec sleep 600
 "#;
