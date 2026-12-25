@@ -855,6 +855,23 @@ fn aged(hours: i64) -> impl Fn(&mut Value) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(windows, ignore = "Claude Code's status is not read there")]
+async fn a_crash_after_the_result_does_not_lose_a_message() {
+    let rig = Rig::new(config()).await;
+    let (id, process) = rig.job().await;
+    // It waits for a prompt while the agent hands in its result.
+    rig.says(process, "waiting", Some("approve Bash"));
+    rig.question(id).await;
+    rig.orch.job_send(id, "And APPLES").await.unwrap();
+    rig.calls(process, "job_done", json!({ "result": "Done." }))
+        .await;
+    rig.crash(process);
+    rig.screen(process, "And APPLES^M").await;
+    rig.state(id, JobState::Working).await;
+    rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
 async fn a_new_run_goes_on_with_the_work_of_the_last() {
     let mut rig = Rig::new(config()).await;

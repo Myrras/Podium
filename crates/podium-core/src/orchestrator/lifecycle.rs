@@ -634,10 +634,13 @@ impl Watch {
             return orch.jobs.agent_stopped(id);
         }
         orch.jobs.cut_off(id);
-        // Waiting for an answer, or finished: what the user writes brings it
-        // back.
-        let job = orch.jobs.get(id);
-        if !job.is_ok_and(|job| at_work(&job.summary, &job.dispatch)) {
+        // Waiting for an answer, or finished with everything it was told: what
+        // the user writes brings it back.
+        let goes_on = |job: Job| {
+            let finished = matches!(job.summary.state, JobState::Ready | JobState::Done);
+            at_work(&job.summary, &job.dispatch) || (finished && !job.dispatch.unheard.is_empty())
+        };
+        if !orch.jobs.get(id).is_ok_and(goes_on) {
             return;
         }
         let window = self.config.crash_window;
