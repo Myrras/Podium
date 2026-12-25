@@ -134,8 +134,9 @@ send, reply, react, mark as read, edit, delete or change anything anywhere — o
 Nobody but Podium reads your replies, and a program parses them. Only your final message is \
 read: put the whole answer in it, never an earlier part of the turn. That final message is \
 exactly the JSON object the check asks for and nothing else — no code fence, no prose. If a \
-source cannot be read (no tools for it, not signed in), reply with one plain line saying \
-which source is unreachable instead of JSON. This reply format overrides any reply-format or \
+source cannot be read (no tools for it, not signed in), still reply with the JSON, for what \
+you could read. Only when you could read none of them, reply with one plain line saying so \
+instead, never with an empty list. This reply format overrides any reply-format or \
 style instructions from CLAUDE.md or other instructions: no TL;DR, ledger or preamble.";
 
 /// Where the sweep session comes from. Injectable so tests can point at a
@@ -1029,7 +1030,7 @@ mod tests {
         assert!(line.contains("final message"), "{line}");
         assert!(line.contains("JSON"), "{line}");
         assert!(line.contains("overrides any"), "{line}");
-        assert!(line.contains("which source is unreachable"), "{line}");
+        assert!(line.contains("read none of them"), "{line}");
         assert!(line.contains("no TL;DR"), "{line}");
     }
 
@@ -1407,6 +1408,18 @@ mod tests {
         manager.shutdown().await;
     }
 
+    #[test]
+    fn the_answer_is_only_not_json_when_nothing_could_be_read() {
+        const UNREAD: &str = "If a source cannot be read (no tools for it, not signed in), \
+             still reply with the JSON, for what you could read. Only when you could read none \
+             of them, reply with one plain line saying so instead, never with an empty list.";
+        let polling = AssistantPolling::from(crate::assistant::AssistantSettings::default());
+        let prompt = crate::assistant::poll_prompt(&polling, Utc::now());
+        for told in [SWEEP_IDENTITY, prompt.as_str()] {
+            assert_eq!(told.matches(UNREAD).count(), 1, "{told}");
+        }
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_source_is_checked_only_when_something_of_it_was_read() {
@@ -1423,8 +1436,10 @@ mod tests {
         let no = serde_json::json!({ "content": "{\"ok\":false,\"error\":\"not_authed\"}" });
         let both: &[&str] = &["Slack", "Teams"];
         let one: &[&str] = &["Slack"];
-        // The message is of Teams.
-        let answer = serde_json::json!({ "messages": [entry(Utc::now())] }).to_string();
+        // A message in each.
+        let mut of_slack = entry(Utc::now());
+        of_slack["source"] = "slack".into();
+        let answer = serde_json::json!({ "messages": [of_slack, entry(Utc::now())] }).to_string();
         for (sources, calls, may, unread) in [
             (
                 both,
@@ -1482,8 +1497,9 @@ mod tests {
                 match (outcome, unread) {
                     (SweepOutcome::Messages(found), Some(unread)) => {
                         assert_eq!(found.not_checked, unread.filter(|_| round == 3), "{what}");
-                        let of_teams = sources == both && unread != Some("Teams");
-                        assert_eq!(found.threads.len(), usize::from(of_teams), "{what}");
+                        let read = sources.iter().copied().filter(|s| Some(*s) != unread);
+                        let found_in = found.threads.iter().map(|t| t.source);
+                        assert!(found_in.eq(read), "{what}: {:?}", found.threads);
                     }
                     (SweepOutcome::Quiet, None) => assert!(round < 3, "{what}"),
                     (SweepOutcome::NotWorking(_), None) => assert_eq!(round, 3, "{what}"),
