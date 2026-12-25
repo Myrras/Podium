@@ -183,6 +183,20 @@ See [Jobs](jobs.md).
 | `job_seen`              | `{ id }` (`ready` becomes `done`)           | –                 |
 | `job_reopen`            | `{ id }` (only `ready` or `done`)           | –                 |
 
+`JobSummary.routine` is `{ id, name }` on a run of a routine.
+
+## Routines
+
+See [Routines](routines.md).
+
+| Command                 | Args                                        | Returns           |
+| ----------------------- | ------------------------------------------- | ----------------- |
+| `routines_list`         | –                                           | `Routine[]`       |
+| `routine_put`           | `{ id?, fields: RoutineFields, on }` (without an id a new one) | `Routine` |
+| `routine_remove`        | `{ id }` (a run that goes on finishes)      | –                 |
+| `routine_run`           | `{ id }` (also one that is off; refused while a run goes on or waits for the user) | `JobId` |
+| `routine_inventory`     | `{ place, fresh }` (an open project or the office) | `Inventory` |
+
 ## Window
 
 | Command                 | Args                                        | Returns           |
@@ -223,6 +237,7 @@ output never travels this path).
 | `project:opened` / `project:updated` / `project:closed` / `todo:changed` / `scratchpad:changed` / `worktree:changed` / `board:changed` | `{projectId}` |
 | `jobs:changed` | `{jobs: JobSummary[]}` (all of them, newest update first) |
 | `jobs:entry` | `{jobId, entry: ThreadEntry}` (follows its `jobs:changed`) |
+| `routines:changed` | `{routines: Routine[]}` (all of them; after the `jobs:changed` it follows from) |
 | `events:missed` | none; the forwarder fell behind and dropped events. The UI loads its helpers, jobs and open thread again, as it does when the window comes back |
 | `assistant:event` | a bare, `type`-tagged `AssistantEvent` ([the assistant](assistant-rules-and-check.md)) |
 

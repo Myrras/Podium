@@ -3,7 +3,8 @@
 What a routine can be given depends on where it runs: a project folder or the
 office folder. `Inventories::of(place, fresh)` answers with an `Inventory`:
 the CLI's version, the MCP servers with their status and tools, and the skills.
-Nothing calls it yet.
+The screen asks it for the tool
+picker, and every [run](routines.md#a-run) with `fresh`.
 
 ## How it asks
 

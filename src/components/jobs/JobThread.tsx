@@ -22,6 +22,7 @@ import { useJobStore } from "../../state/jobStore";
 import { useProcessStore } from "../../state/processStore";
 import { CloseIcon, SendIcon } from "../icons";
 import { Markdown } from "../Markdown";
+import { RoutineLink } from "../routines/RoutineLink";
 import { RuleOffer } from "../RulesSection";
 import { TerminalPane } from "../TerminalPane";
 import { JobOutgoing } from "./JobOutgoing";
@@ -162,9 +163,13 @@ function Thread({
           <div className={styles.sub}>
             <JobStatePill job={job} />
             <span className={styles.asker}>
-              {job.origin.type === "colleague"
-                ? `Asked by ${askerOf(job)} · ${job.origin.source}`
-                : "You asked"}
+              {job.routine ? (
+                <RoutineLink routine={job.routine} />
+              ) : job.origin.type === "colleague" ? (
+                `Asked by ${askerOf(job)} · ${job.origin.source}`
+              ) : (
+                "You asked"
+              )}
             </span>
           </div>
           {job.linked.map(

@@ -61,6 +61,7 @@ What Podium itself has to know again after a restart is in `Job.dispatch`
 | `office` | the kind of agent a job without a project got | [Office](#office) |
 | `held`, `refused`, `quotes`, `intake` | a colleague's entries and their conversation | [Intake](#intake) |
 | `grant` | the tools the user chose for the agent; it has no others | [Routines](routines.md) |
+| `run` | the routine this is a run of, its model and what the last run found | [Routines](routines.md#a-run) |
 
 ## States
 
@@ -134,7 +135,7 @@ own `--settings`, or on Auggie, the CLI's own rules decide.
 | ---- | ------ |
 | `job_update { status }` | `job_set_status_line` |
 | `job_ask { question, options?, recommended?, to? }` | `job_ask`, then `job_wait_answer` for 90 s. `to` is `user` (default) or `colleague`, the latter only on a colleague's job. More than 6 options is refused |
-| `job_done { result }` | `job_finish`; again after a follow-up is fine |
+| `job_done { result, nothing_found? }` | `job_finish`; again after a follow-up is fine. `nothing_found` only on [a run of a routine](routines.md#what-becomes-of-it): the job goes away |
 | `job_list` | the unfinished jobs in the same project ([Overlap](#overlap)) |
 | `job_handover { to, note }` | a note to the agent on one of those, not on a colleague's |
 
@@ -277,7 +278,7 @@ request.
 
 - On load every `agent.processId` and `project.id` is cleared, because both are
   new each run.
-- Caps: 200 jobs (the oldest `done` goes first; a job that is not done is never
+- Caps: 200 jobs, beside 100 [runs of routines](routines.md#what-becomes-of-it) (the oldest `done` goes first; a job that is not done is never
   dropped, so the list can grow past it), 200 entries per thread, 16 KiB per entry, 6 options of 80 characters,
   2000 characters per question, 200 for a status line or name.
 - A thread at its cap (`trim`) never loses the request, what is `held` or
@@ -510,7 +511,7 @@ its project. A question of the agent itself, or about a colleague's held text, i
 | stopped on request, or `/exit` | the status line "The agent is stopped. Write something to go on.", and nothing is owed any more |
 | it runs while the job says that | whoever started it: that line goes and it owes a result again (`runs_again`). Not on a `ready` or `done` job, which never says so |
 | at work without an agent (below) | what is wrong |
-| `done` for 10 minutes and idle that long | its process goes, the session stays with the job. Not with a draft or message waiting, or on screen. An office agent already ends with its result |
+| `done` for 10 minutes and idle that long, or `ready` for a run of a routine | its process goes, the session stays with the job. Not with a draft or message waiting, or on screen. An office agent already ends with its result |
 
 **A job that says "Working" has an agent** that runs, waits in line, or is being
 started right now (`on_its_way`). `Watch::on_alone` keeps that rule for every way
@@ -871,3 +872,29 @@ and an error only for what never will.
 
 A tool added to `mcp/job_tools.rs` belongs in `JOB_TOOLS` or
 `PROJECT_JOB_TOOLS`. The lookup route has only those in `JOB_TOOLS`.
+
+## Routines screen
+
+A routine makes jobs by itself or with Run now; `JobSummary.routine` says which
+one a job is a run of. The screen is one `Modal` (`RoutinesModal`, mounted in
+`App.tsx`, so both modes have the same one). `RoutinesButton` opens it, in the
+assistant panel's header and on the front desk beside the tray; `RoutineLink` on
+a job's card and thread opens one routine. The panel itself is too narrow for
+servers with 85 tools.
+
+- **State.** `src/state/routineStore.ts` follows `routines:changed`, like the
+  jobs, and holds what is open (`at`). Its commands reject; the screen shows the
+  refusal beside the button. `showJob` (`src/lib/showJob.ts`) opens a job in
+  either mode; the panel takes it from `jobStore.wanted`.
+- **How it went** (`lastRun`): a run that waits, still goes or failed stays in
+  view when later ones were skipped.
+- **Form.** The draft (`routine:<id|new>`) holds the fields of every kind of
+  schedule. Saving one with a new schedule switches it on; one that was off stays
+  off. Esc goes back to the list, there it closes the dialog.
+- **Tools.** `useInventory` asks the chosen place and drops an answer for a place
+  that is no longer chosen. A chosen tool the inventory does not have stays
+  chosen, is named with the reason, and only goes when the user takes it away,
+  also after a change of place. A stored routine has names only: which tools read
+  is known from the inventory, and without it nothing is said to only read.
+- `RoutineSummary` shows a whole routine as plain text, to read before saying yes
+  to it.

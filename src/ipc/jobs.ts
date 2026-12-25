@@ -105,6 +105,8 @@ export interface JobSummary {
   changesAllowed?: boolean;
   /** The id of the colleague who asked, where they asked. */
   askerId?: string;
+  /** The routine it is a run of; its origin stays the user. */
+  routine?: { id: string; name: string };
   /** What goes out to the colleague, or went, oldest first. */
   outgoing?: Outgoing[];
   createdAt: string;

@@ -80,9 +80,11 @@ import { useAssistantStore } from "./state/assistantStore";
 import { useFloorStore } from "./state/floorStore";
 import { useJobStore } from "./state/jobStore";
 import { useLayoutStore } from "./state/layoutStore";
+import { useRoutineStore } from "./state/routineStore";
 import { useToastStore } from "./state/toastStore";
 import App from "./App";
 import { asking, job } from "./components/jobs/testJobs";
+import { routine } from "./components/routines/testRoutines";
 
 beforeEach(() => {
   platform.mac = false;
@@ -231,10 +233,27 @@ describe("App", () => {
     ].entries()) {
       invoke.mockClear();
       again();
-      for (const list of ["assistant_subagents_list", "jobs_list"])
+      for (const list of [
+        "assistant_subagents_list",
+        "jobs_list",
+        "routines_list",
+      ])
         expect(invoke).toHaveBeenCalledWith(list);
       expect(useJobStore.getState().resyncs).toBe(resyncs + n + 1);
     }
+  });
+
+  it("follows the routines", async () => {
+    render(<App />);
+    const handler = () =>
+      vi
+        .mocked(listen)
+        .mock.calls.find(([name]) => name === "routines:changed")?.[1];
+    await waitFor(() => expect(handler()).toBeDefined());
+    const routines = [routine()];
+    handler()?.({ event: "routines:changed", id: 0, payload: { routines } });
+    expect(useRoutineStore.getState().routines).toBe(routines);
+    useRoutineStore.setState({ routines: [] });
   });
 
   it("closes the open Git board when its project closes", async () => {

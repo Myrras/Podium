@@ -5,6 +5,7 @@ import { formatRelativeTime } from "../../lib/dateFormat";
 import type { DeskState } from "../../lib/floor/types";
 import { askerOf, unsent } from "../../lib/jobs";
 import { Bot } from "../floor/Bot";
+import { RoutineLink } from "../routines/RoutineLink";
 import { JobQuestion, QuestionAnnouncer } from "./JobQuestion";
 import { JobStatePill } from "./JobStatePill";
 import type { JobTab } from "./JobThread";
@@ -55,6 +56,11 @@ export function JobCard({
           </time>
         </div>
         {meta && <div className={styles.meta}>{meta}</div>}
+        {job.routine && (
+          <div className={styles.meta}>
+            <RoutineLink routine={job.routine} />
+          </div>
+        )}
         {job.statusLine && <p className={styles.status}>{job.statusLine}</p>}
       </div>
       {job.question?.to === "you" && (

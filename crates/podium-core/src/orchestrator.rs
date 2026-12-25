@@ -53,12 +53,14 @@ mod lifecycle;
 mod office;
 mod outbox;
 mod overlap;
+mod routines;
 mod trust;
 pub(crate) use overlap::COLLEAGUES_JOB;
 
 pub use delivery::Delivery;
 pub use lifecycle::JobWatchConfig;
 pub use office::OnJob;
+pub use routines::RoutineConfig;
 
 /// Capacity (in chunks) of each process's raw-output broadcast channel.
 const CHUNK_CHANNEL_CAPACITY: usize = 1024;
@@ -413,6 +415,7 @@ pub struct Orchestrator {
     reported_seen: Mutex<activity::Seen>,
     /// What agents on jobs in one project said and did ([`overlap`]).
     neighbours: Mutex<overlap::Neighbours>,
+    routines: routines::Routines,
 }
 
 impl Default for Orchestrator {
@@ -455,6 +458,7 @@ impl Orchestrator {
             subagent_driver: AtomicBool::new(false),
             reported_seen: Mutex::default(),
             neighbours: Mutex::default(),
+            routines: routines::Routines::default(),
         }
     }
 
@@ -2562,6 +2566,10 @@ impl Orchestrator {
         if only_reads {
             merged_args = crate::subagent::only_read_args(subagent, &merged_args, user_defaults);
         } else if let Some(grant) = grant {
+            // Of a routine, whatever the settings say: the last one counts.
+            if let Some(run) = job_now.as_ref().and_then(|j| j.dispatch.run.as_ref()) {
+                merged_args.extend(["--model", run.model.arg()].map(String::from));
+            }
             merged_args = grant.args(subagent, &merged_args, user_defaults);
         } else if let Some(kind) = subagent {
             let extra = crate::subagent::launch_args(kind, &merged_args, user_defaults);

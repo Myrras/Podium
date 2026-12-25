@@ -28,6 +28,7 @@ pub mod proactivity;
 pub mod process;
 pub mod project;
 mod router;
+pub mod routines;
 pub mod rules;
 pub mod scratchpad;
 pub mod subagent;
@@ -53,7 +54,8 @@ pub use boards::CachedBoard;
 pub use error::{CoreError, CoreResult};
 pub use events::{EventBus, PodiumEvent};
 pub use ids::{
-    CommentId, JobId, LinkId, OutgoingId, ProcessId, ProjectId, QuestionId, ScratchpadId, TodoId,
+    CommentId, JobId, LinkId, OutgoingId, ProcessId, ProjectId, QuestionId, RoutineId,
+    ScratchpadId, TodoId,
 };
 pub use issues::{Board, IssueProvider, IssuesOverview, ItemKind};
 pub use jobs::{
@@ -63,6 +65,7 @@ pub use jobs::{
 pub use mcp::McpServer;
 pub use orchestrator::{
     normalize_project_name, Delivery, JobWatchConfig, OnJob, Orchestrator, ProjectInfo,
+    RoutineConfig,
 };
 pub use proactivity::ProactivityConfig;
 pub use process::pty::TermChunk;
@@ -70,6 +73,10 @@ pub use process::scrollback::OutputActivity;
 pub use process::supervisor::SupervisorConfig;
 pub use process::{ProcessInfo, ProcessKind, ProcessSpec, ProcessStatus, RestartPolicy};
 pub use project::ProjectSections;
+pub use routines::{
+    JobRoutine, Routine, RoutineFields, RoutineModel, RoutineOutcome, RoutinePlace, RoutineRun,
+    RoutineSchedule, RoutineTools, Weekday,
+};
 pub use rules::{Rule, RuleStore, Rules};
 pub use scratchpad::ScratchpadInfo;
 pub use subagent::{

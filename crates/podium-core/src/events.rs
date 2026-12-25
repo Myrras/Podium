@@ -7,6 +7,7 @@ use crate::assistant::AssistantEvent;
 use crate::ids::{JobId, ProcessId, ProjectId};
 use crate::jobs::{JobSummary, ThreadEntry};
 use crate::process::ProcessStatus;
+use crate::routines::Routine;
 
 const EVENT_CHANNEL_CAPACITY: usize = 256;
 
@@ -80,6 +81,11 @@ pub enum PodiumEvent {
     JobEntryAdded {
         job_id: JobId,
         entry: ThreadEntry,
+    },
+    /// A routine changed: all of them, by name. After the `JobsChanged` that
+    /// brought it about.
+    RoutinesChanged {
+        routines: Vec<Routine>,
     },
 }
 

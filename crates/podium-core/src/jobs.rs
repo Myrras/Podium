@@ -26,6 +26,7 @@ use uuid::Uuid;
 use crate::error::{CoreError, CoreResult};
 use crate::events::{EventBus, PodiumEvent};
 use crate::ids::{JobId, OutgoingId, ProcessId, ProjectId, QuestionId};
+use crate::routines::{JobRoutine, Run};
 use crate::subagent::SubagentKind;
 use crate::tool_grant::ToolGrant;
 use crate::trust::{self, Colleague};
@@ -35,6 +36,11 @@ const LOCK_POISONED: &str = "job store lock poisoned";
 /// Most jobs kept, oldest `done` dropped first. A soft cap: a job that is not
 /// done is never dropped, since that would lose a request someone waits on.
 pub const MAX_JOBS: usize = 200;
+/// Most jobs of routines kept, beside [`MAX_JOBS`]: one that runs every few
+/// minutes would push the user's own off the list in a day. Of these a result
+/// that nobody looked at goes as well, after the ones that were seen; the
+/// routine still says that there was one.
+pub const MAX_ROUTINE_JOBS: usize = 100;
 /// Most entries kept per thread, so a chatty agent cannot grow the file
 /// without bound. The first one, the request itself, always stays. More only
 /// for what somebody still has to see: see [`trim`].
@@ -384,6 +390,9 @@ pub struct JobSummary {
     /// What goes out to the colleague, or went, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outgoing: Vec<Outgoing>,
+    /// The routine this is a run of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine: Option<JobRoutine>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -461,6 +470,9 @@ pub(crate) struct DispatchNotes {
     /// The tools the user chose for its agent; read through [`Job::grant`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grant: Option<ToolGrant>,
+    /// For a run of a routine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run: Option<Run>,
 }
 
 impl Job {
@@ -769,19 +781,23 @@ impl JobStore {
     }
 
     /// [`Self::create`] for a job of the user's own, with the tools they chose
-    /// for its agent.
+    /// for its agent; `run` for one of a routine, which it is called after.
     pub fn create_with_grant(
         &self,
         text: &str,
         project: Option<JobProject>,
         grant: ToolGrant,
+        run: Option<Run>,
     ) -> CoreResult<JobId> {
         grant.check()?;
+        let name = run.as_ref().map(|run| run.routine.name.clone());
         let notes = DispatchNotes {
             grant: Some(grant),
+            run,
             ..DispatchNotes::default()
         };
-        self.insert(text, None, project, JobOrigin::You, Vec::new(), notes)
+        let (named, you) = (name.as_deref(), JobOrigin::You);
+        self.insert(text, named, project, you, Vec::new(), notes)
     }
 
     /// [`Self::create`] for a message from Slack or Teams.
@@ -861,6 +877,7 @@ impl JobStore {
                 changes_allowed: false,
                 asker_id: Some(notes.intake.asker.clone()).filter(|id| !id.is_empty()),
                 outgoing: Vec::new(),
+                routine: notes.run.as_ref().map(|run| run.routine.clone()),
                 created_at: entry.at,
                 updated_at: entry.at,
             },
@@ -881,12 +898,24 @@ impl JobStore {
         let mut jobs = inner.jobs.clone();
         jobs.insert(0, job);
         let mut dropped = Vec::new();
-        while jobs.len() > MAX_JOBS {
-            let Some(oldest_done) = jobs.iter().rposition(|j| j.summary.state == JobState::Done)
-            else {
-                break;
-            };
-            dropped.push(jobs.remove(oldest_done).summary.id);
+        for (runs, most) in [(false, MAX_JOBS), (true, MAX_ROUTINE_JOBS)] {
+            let its = |j: &&Job| j.summary.routine.is_some() == runs;
+            while jobs.iter().filter(its).count() > most {
+                let seen = jobs
+                    .iter()
+                    .rposition(|j| its(&j) && j.summary.state == JobState::Done);
+                // Not one whose agent is still there: that would have no job.
+                let unseen = || {
+                    let agent = |j: &Job| j.summary.agent.as_ref().and_then(|a| a.process_id);
+                    jobs.iter().rposition(|j| {
+                        runs && its(&j) && j.summary.state == JobState::Ready && agent(j).is_none()
+                    })
+                };
+                let Some(oldest) = seen.or_else(unseen) else {
+                    break;
+                };
+                dropped.push(jobs.remove(oldest).summary.id);
+            }
         }
         self.commit(&mut inner, jobs, vec![(id, entry)])?;
         for dir in dropped.iter().filter_map(|id| files_dir(&inner, *id)) {
@@ -894,6 +923,39 @@ impl JobStore {
             let _ = std::fs::remove_dir_all(dir);
         }
         Ok(id)
+    }
+
+    /// The runs of routines, newest update first, without their threads.
+    pub fn runs(&self) -> Vec<(JobSummary, DispatchNotes)> {
+        let inner = self.inner.lock().expect(LOCK_POISONED);
+        let runs = inner.jobs.iter().filter(|j| j.summary.routine.is_some());
+        runs.map(|j| (j.summary.clone(), j.dispatch.clone()))
+            .collect()
+    }
+
+    /// Take a run of a routine off the list for good, unless there is something
+    /// in its thread besides what it was told to do and Podium's own lines:
+    /// then `false`, and it stays.
+    pub fn take_run(&self, id: JobId) -> CoreResult<bool> {
+        let mut inner = self.inner.lock().expect(LOCK_POISONED);
+        let at = position(&inner, id)?;
+        let job = &inner.jobs[at];
+        if job.summary.routine.is_none() {
+            return Err(CoreError::InvalidInput(
+                "this job is no run of a routine".to_string(),
+            ));
+        }
+        if job.thread[1..].iter().any(|e| e.from != ThreadFrom::Podium) {
+            return Ok(false);
+        }
+        let mut jobs = inner.jobs.clone();
+        jobs.remove(at);
+        self.commit(&mut inner, jobs, Vec::new())?;
+        if let Some(dir) = files_dir(&inner, id) {
+            // Most jobs have none.
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        Ok(true)
     }
 
     /// A message from the user. Reopens a finished job, and takes the place
@@ -2704,6 +2766,55 @@ mod tests {
         create(&store, "One too many");
         assert!(store.get(id).is_err());
         assert!(!files.exists());
+    }
+
+    #[test]
+    fn runs_of_routines_do_not_push_the_users_own_jobs_out() {
+        let store = store();
+        let run = || {
+            let run = Run {
+                routine: JobRoutine {
+                    id: crate::ids::RoutineId::new(),
+                    name: "Questions".to_string(),
+                },
+                model: crate::routines::RoutineModel::Haiku,
+                last: None,
+            };
+            let made = store.create_with_grant("Look", None, ToolGrant::default(), Some(run));
+            made.unwrap()
+        };
+        let finished = |id: JobId, seen: bool| {
+            store.finish(id, "Ready", None).unwrap();
+            if seen {
+                store.seen(id).unwrap();
+            }
+            id
+        };
+        let own = finished(create(&store, "Their own"), true);
+        let going_on = run();
+        let unseen = finished(run(), false);
+        let seen = finished(run(), true);
+        for _ in 3..MAX_ROUTINE_JOBS {
+            finished(run(), false);
+        }
+        run();
+        assert!(store.get(seen).is_err() && store.get(unseen).is_ok());
+        run();
+        assert!(store.get(unseen).is_err());
+        for _ in 0..MAX_JOBS {
+            finished(run(), false);
+        }
+        assert_eq!(store.runs().len(), MAX_ROUTINE_JOBS);
+        assert!(store.get(own).is_ok() && store.get(going_on).is_ok());
+
+        // Nor the other way around.
+        for _ in 1..MAX_JOBS {
+            create(&store, "Their own");
+        }
+        assert!(store.get(own).is_ok());
+        create(&store, "One too many");
+        assert!(store.get(own).is_err());
+        assert_eq!(store.runs().len(), MAX_ROUTINE_JOBS);
     }
 
     #[test]

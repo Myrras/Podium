@@ -275,7 +275,7 @@ impl Orchestrator {
 
     /// Stop the agent in `process` and take its row away. Its job keeps the
     /// session to go on with.
-    async fn retire(&self, process: ProcessId) -> CoreResult<()> {
+    pub(super) async fn retire(&self, process: ProcessId) -> CoreResult<()> {
         match self.stop_process(process).await {
             Ok(()) | Err(CoreError::ProcessNotRunning) => {}
             Err(e) => return Err(e),
@@ -524,8 +524,8 @@ impl Orchestrator {
         };
         self.follow_session(process).await;
         let done = self.jobs.get(id).is_ok_and(|job| {
-            let agent = job.summary.agent.and_then(|a| a.process_id);
-            job.summary.state == JobState::Done && agent == Some(process)
+            let agent = job.summary.agent.as_ref().and_then(|a| a.process_id);
+            is_over(&job.summary) && agent == Some(process)
         });
         // Looked at again right before the stop: the user may be back.
         let left = self.look_at(process).is_some_and(|look| look.left(idle));
@@ -782,7 +782,7 @@ impl Watch {
         prompt: Option<&(Option<String>, Instant)>,
     ) {
         let id = job.id;
-        if job.state != JobState::Done {
+        if !is_over(job) {
             self.done.remove(&id);
         }
         let in_terminal = job.question.as_ref().is_some_and(|q| q.terminal);
@@ -808,7 +808,7 @@ impl Watch {
         let Some(idle) = idle_for(activity, look) else {
             return;
         };
-        if job.state == JobState::Done {
+        if is_over(job) {
             // Not while the user has only just read the result.
             let done = self.done.entry(id).or_insert_with(Instant::now).elapsed();
             let keep = self.config.keep_done;
@@ -849,6 +849,12 @@ fn idle_for(activity: Option<&OutputActivity>, look: &Look) -> Option<Duration> 
     };
     let idle = Duration::from_millis(ms);
     Some(look.untouched.map_or(idle, |t| t.min(idle)))
+}
+
+/// Whether nobody is waited for any more. For a run of a routine that is its
+/// result, looked at or not: with the next ones the agents would pile up.
+fn is_over(job: &JobSummary) -> bool {
+    job.state == JobState::Done || (job.routine.is_some() && job.state == JobState::Ready)
 }
 
 /// Whether the job's agent was at work when it was cut off.

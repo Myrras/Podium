@@ -30,6 +30,7 @@ import {
   onWorktreesChanged,
 } from "./ipc/events";
 import { onJobEntry, onJobsChanged } from "./ipc/jobs";
+import { onRoutinesChanged } from "./ipc/routines";
 import { backendWslNetworkingMode, noticesTake } from "./ipc/commands";
 import { isMac, isWindows } from "./lib/platform";
 import {
@@ -50,6 +51,7 @@ import { groupJobs } from "./lib/jobs";
 import { useProcessStore } from "./state/processStore";
 import { useProjectStore } from "./state/projectStore";
 import { toastError } from "./state/toastStore";
+import { useRoutineStore } from "./state/routineStore";
 import { useScratchpadStore } from "./state/scratchpadStore";
 import { useSettingsStore } from "./state/settingsStore";
 import { useThemeStore } from "./state/themeStore";
@@ -61,6 +63,7 @@ import { LogoMark } from "./components/LogoMark";
 import { ModeChooser } from "./components/ModeChooser";
 import { Floor } from "./components/floor/Floor";
 import { GitBoard } from "./components/GitBoard";
+import { RoutinesModal } from "./components/routines/RoutinesModal";
 import { ScratchpadDetailPane } from "./components/ScratchpadDetailPane";
 import { SettingsModal } from "./components/SettingsModal";
 import { useSettingsRequestStore } from "./state/settingsRequestStore";
@@ -77,6 +80,7 @@ import styles from "./App.module.css";
 function resync() {
   void useAssistantStore.getState().loadSubagents();
   useJobStore.getState().resync();
+  void useRoutineStore.getState().load();
 }
 
 export default function App() {
@@ -127,6 +131,7 @@ export default function App() {
     // quit warning need the helpers with the panel closed too.
     void useAssistantStore.getState().loadSubagents();
     void useJobStore.getState().load();
+    void useRoutineStore.getState().load();
     const subscriptions: Promise<UnlistenFn>[] = [
       onProcessAdded(() => void useProcessStore.getState().refresh()),
       onProcessRemoved((e) =>
@@ -170,6 +175,9 @@ export default function App() {
       onAssistantEvent((e) => useAssistantStore.getState().apply(e)),
       onJobsChanged((e) => useJobStore.getState().applyJobs(e.jobs)),
       onJobEntry((e) => useJobStore.getState().applyEntry(e.jobId, e.entry)),
+      onRoutinesChanged((e) =>
+        useRoutineStore.getState().applyRoutines(e.routines),
+      ),
       onEventsMissed(resync),
       // The backend blocked a quit because agents/terminals are still
       // running — surface the warning so the user can confirm or cancel.
@@ -475,6 +483,7 @@ export default function App() {
       </div>
 
       <Toasts />
+      <RoutinesModal />
       <SettingsModal
         open={settingsOpen}
         onClose={() => {

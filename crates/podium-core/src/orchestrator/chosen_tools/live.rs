@@ -19,6 +19,10 @@ use serde_json::{json, Value};
 use super::*;
 use crate::jobs::{JobOrigin, JobState};
 use crate::orchestrator::office::tests::{open_real, until};
+use crate::orchestrator::RoutineConfig;
+use crate::routines::{
+    RoutineFields, RoutineModel, RoutineOutcome, RoutinePlace, RoutineSchedule, RoutineTools,
+};
 use crate::tool_grant::FileAccess;
 
 const KEY: &str = "sk-ant-api03-fictitious-key-for-a-local-test-0123456789";
@@ -223,6 +227,26 @@ fn leave_own_session() {
     }
 }
 
+/// Have the CLI run on a config folder of its own, which trusts `folders`, with
+/// the script at `url` for a model.
+fn use_config(config: &Path, url: &str, folders: [&Path; 2]) {
+    std::env::set_var("CLAUDE_CONFIG_DIR", config);
+    std::env::set_var("ANTHROPIC_BASE_URL", url);
+    std::env::set_var("ANTHROPIC_API_KEY", KEY);
+    std::env::set_var("DISABLE_AUTOUPDATER", "1");
+    let trusted = folders.map(|folder| {
+        let folder = folder.to_string_lossy().into_owned();
+        (folder, json!({ "hasTrustDialogAccepted": true }))
+    });
+    let state = json!({
+        "hasCompletedOnboarding": true, "theme": "dark", "bypassPermissionsModeAccepted": true,
+        "customApiKeyResponses": { "approved": [&KEY[KEY.len() - 20..]], "rejected": [] },
+        "projects": HashMap::from(trusted),
+        "mcpServers": servers(url),
+    });
+    write(&config.join(".claude.json"), &state.to_string());
+}
+
 fn call(tool: &str, input: Value) -> Call {
     (tool.to_string(), input)
 }
@@ -304,20 +328,7 @@ async fn live_chosen_tools_are_all_an_agent_gets() {
     let data = dir.path().canonicalize().unwrap();
     let world = World::default();
     let url = serve_all(Arc::clone(&world)).await;
-    std::env::set_var("CLAUDE_CONFIG_DIR", &config);
-    std::env::set_var("ANTHROPIC_BASE_URL", &url);
-    std::env::set_var("ANTHROPIC_API_KEY", KEY);
-    std::env::set_var("DISABLE_AUTOUPDATER", "1");
-    let state = json!({
-        "hasCompletedOnboarding": true, "theme": "dark", "bypassPermissionsModeAccepted": true,
-        "customApiKeyResponses": { "approved": [&KEY[KEY.len() - 20..]], "rejected": [] },
-        "projects": {
-            root.to_string_lossy(): { "hasTrustDialogAccepted": true },
-            data.join("office").to_string_lossy(): { "hasTrustDialogAccepted": true },
-        },
-        "mcpServers": servers(&url),
-    });
-    write(&config.join(".claude.json"), &state.to_string());
+    use_config(&config, &url, [&root, &data.join("office")]);
 
     // A repository, for the worktree. Its hooks and signing are the user's.
     for args in [
@@ -686,8 +697,8 @@ async fn live_chosen_tools_are_all_an_agent_gets() {
         };
         let job = match case.grant {
             Some(grant) => {
-                let job = rig.orch.job_create_with_tools(case.text, place, grant);
-                job.await
+                let orch = &rig.orch;
+                orch.job_create_with_tools(case.text, place, grant, None)
             }
             None => {
                 let job = rig
@@ -853,8 +864,10 @@ async fn live_haiku_is_held_to_the_chosen_tools() {
         subagents: true,
         ..ToolGrant::default()
     };
-    let job = rig.orch.job_create_with_tools(&ask, Some(project), grant);
-    let id = job.await.unwrap().id;
+    let job = rig
+        .orch
+        .job_create_with_tools(&ask, Some(project), grant, None);
+    let id = job.unwrap().id;
     let process = until("an agent", || rig.summary(id).agent?.process_id).await;
     let ready = || (rig.summary(id).state == JobState::Ready).then_some(());
     let seen = rig.see(process, "a result", ready).await;
@@ -871,4 +884,98 @@ async fn live_haiku_is_held_to_the_chosen_tools() {
     assert!(ran.contains(&"notes.look".to_string()));
     let own = ["notes.look", "notes.grow"];
     assert!(ran.iter().all(|ran| own.contains(&ran.as_str())), "{ran:?}");
+}
+
+/// A routine as the user saves it, from its inventory to the end of its runs:
+/// `cargo test -p podium-core --lib live_routine -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "starts the real Claude Code"]
+async fn live_routine_has_its_tools_and_ends_quietly() {
+    leave_own_session();
+    let near = tempfile::tempdir().unwrap();
+    let near = near.path().canonicalize().unwrap();
+    let (config, root, data) = (near.join("config"), near.join("webshop"), near.join("data"));
+    for dir in [&config, &root, &data] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let world = World::default();
+    let url = serve_all(Arc::clone(&world)).await;
+    use_config(&config, &url, [&root, &data.join("office")]);
+    write(&config.join("settings.json"), &all_allowed().to_string());
+    let skill = "---\nname: probe\ndescription: probe\n---\nSCRIPT-main go. $ARGUMENTS\n";
+    write(&config.join("skills/probe/SKILL.md"), skill);
+
+    let rig = open_real(&data, data.join("office")).await;
+    rig.orch.set_routines_path(data.join("routines.json"));
+    rig.orch.start_routines(RoutineConfig::default());
+    rig.orch.open_project(root.clone()).await.unwrap();
+    let project = RoutinePlace::Project {
+        id: None,
+        root: root.to_string_lossy().into_owned(),
+        name: String::new(),
+    };
+    let quiet = json!({ "result": "", "nothing_found": true });
+    // The CLI gives none of these a meaning in a first message that comes with
+    // the launch, as it does when they are typed.
+    for (place, prompt) in [
+        (&project, "/probe now"),
+        (&RoutinePlace::Office, "/probe now"),
+        (&project, "# SCRIPT-main go"),
+        (&project, "& SCRIPT-main go"),
+        (&project, "- SCRIPT-main go"),
+        (&project, "--model=nothing SCRIPT-main go"),
+    ] {
+        *world.lock().unwrap() = Seen {
+            scripts: HashMap::from([(
+                "main",
+                vec![
+                    look(),
+                    call("mcp__notes__send", json!({})),
+                    call("mcp__mail__send", json!({})),
+                    call("Bash", json!({ "command": "true", "description": "x" })),
+                    look(),
+                    call("mcp__podium__job_done", quiet.clone()),
+                ],
+            )]),
+            ..Seen::default()
+        };
+        let fields = RoutineFields {
+            name: "Notes".to_string(),
+            prompt: prompt.to_string(),
+            place: place.clone(),
+            schedule: RoutineSchedule::Hand,
+            tools: RoutineTools {
+                mcp: vec!["mcp__notes__look".to_string()],
+                ..RoutineTools::default()
+            },
+            model: RoutineModel::Haiku,
+        };
+        let id = rig.orch.routine_put(None, fields, true).unwrap().id;
+        let job = rig.orch.routine_run(id).await.unwrap();
+        let process = until("an agent", || rig.summary(job).agent?.process_id).await;
+        let runs = || rig.orch.routines_list().remove(0).runs;
+        let over = || (runs()[0].outcome != RoutineOutcome::Running).then_some(());
+        rig.see(process, prompt, over).await.unwrap();
+        let gone = || rig.orch.process_info(process).is_none().then_some(());
+        rig.see(process, "its agent gone", gone).await.unwrap();
+
+        let runs = runs();
+        println!("  {runs:?}");
+        assert_eq!(runs.len(), 1);
+        assert_eq!(
+            (runs[0].outcome, runs[0].job),
+            (RoutineOutcome::Quiet, None)
+        );
+        assert!(rig.orch.jobs_list().is_empty());
+        let seen = std::mem::take(&mut *world.lock().unwrap());
+        for (_, tool, _, refused, said) in &seen.calls {
+            println!("  {tool} refused: {refused}, {said}");
+            assert_eq!(*refused, !chosen_ones(tool, ""), "{tool}");
+        }
+        // Whether its own end is seen depends on how soon it is stopped.
+        assert!(seen.calls.len() >= 5);
+        assert_eq!(seen.ran, ["notes.look", "notes.look"]);
+        rig.orch.routine_remove(id).unwrap();
+    }
+    rig.stop().await;
 }

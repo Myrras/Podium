@@ -164,6 +164,10 @@ pub fn run() {
             state
                 .orchestrator
                 .set_jobs_path(app.path().app_data_dir()?.join("jobs.json"));
+            // After the jobs: a run says what its job says.
+            state
+                .orchestrator
+                .set_routines_path(app.path().app_data_dir()?.join("routines.json"));
             // Global agent settings (command override + default args per
             // adapter, merge mode) persist in the app data dir too.
             state
@@ -252,6 +256,11 @@ pub fn run() {
                 }
                 Err(e) => tracing::error!("failed to start mcp server: {e}"),
             }
+            // Last: a run needs all of the above.
+            tauri::async_runtime::block_on(async {
+                let config = podium_core::RoutineConfig::default();
+                state.orchestrator.start_routines(config);
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -360,6 +369,11 @@ pub fn run() {
             commands::jobs::job_outgoing_settle,
             commands::jobs::job_seen,
             commands::jobs::job_reopen,
+            commands::routines::routines_list,
+            commands::routines::routine_put,
+            commands::routines::routine_remove,
+            commands::routines::routine_run,
+            commands::routines::routine_inventory,
             commands::worktree::worktree_list,
             commands::worktree::worktree_remove,
             commands::worktree::worktree_open_in_warp,
