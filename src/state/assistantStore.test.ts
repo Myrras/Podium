@@ -175,6 +175,26 @@ describe("assistantStore", () => {
     expect(toasts()).toEqual(["disk is full"]);
   });
 
+  it("saves no polling settings before the stored ones were read", async () => {
+    useAssistantStore.setState({ polling: null, pollingError: null });
+    vi.mocked(assistantPollingGet).mockRejectedValueOnce({
+      kind: "io",
+      message: "not now",
+    });
+    await useAssistantStore.getState().loadPolling();
+    expect(useAssistantStore.getState().pollingError).toBe("not now");
+
+    await useAssistantStore
+      .getState()
+      .setPolling({ intervalMinutes: 30, scope: SCOPE });
+    expect(assistantPollingSet).not.toHaveBeenCalled();
+    expect(useAssistantStore.getState().polling).toBeNull();
+
+    await useAssistantStore.getState().loadPolling();
+    expect(useAssistantStore.getState().pollingError).toBeNull();
+    expect(useAssistantStore.getState().polling?.intervalMinutes).toBe(10);
+  });
+
   it("rolls the on/off switch back when saving fails", async () => {
     vi.mocked(assistantEnabledSet).mockRejectedValueOnce({
       kind: "io",

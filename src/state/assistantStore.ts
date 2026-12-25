@@ -88,10 +88,12 @@ interface AssistantState {
   desktopNotifications: boolean;
   /**
    * The routine check of external sources (Slack/Teams); mirrors the
-   * persisted setting. Seeded with the backend's own defaults so the tab
-   * shows a sane value before the load round-trip completes.
+   * persisted setting. `null` until that was read: it is saved as one, so a
+   * start value would overwrite the stored lists.
    */
-  polling: PollingSettings;
+  polling: PollingSettings | null;
+  /** Why the last `loadPolling` failed. */
+  pollingError: string | null;
   /**
    * The helpers, oldest first — mirrors the backend via `subagentsChanged`
    * snapshots, with `process:status` applied in between.
@@ -125,7 +127,7 @@ interface AssistantState {
   setDesktopNotifications: (enabled: boolean) => Promise<void>;
   /** Load the stored polling settings (Settings → Assistant). */
   loadPolling: () => Promise<void>;
-  /** Replace the polling settings (interval + per-source toggles) as one. */
+  /** Replace the polling settings as one; nothing before they are loaded. */
   setPolling: (settings: PollingSettings) => Promise<void>;
   /** Apply one `assistant:event`. */
   apply: (event: AssistantEvent) => void;
@@ -141,14 +143,8 @@ export const useAssistantStore = create<AssistantState>((set, get) => ({
   autonomy: "confirm-destructive",
   desktopNotifications: true,
   enabled: true,
-  polling: {
-    intervalMinutes: 5,
-    scope: {
-      slackChannels: [],
-      slackPeople: [],
-      teams: [],
-    },
-  },
+  polling: null,
+  pollingError: null,
   subagents: [],
   sweeping: false,
   draft: null,
@@ -236,14 +232,16 @@ export const useAssistantStore = create<AssistantState>((set, get) => ({
     }
   },
   loadPolling: async () => {
+    set({ pollingError: null });
     try {
       set({ polling: await assistantPollingGet() });
-    } catch {
-      // The tab still works on the default; the backend stays the truth.
+    } catch (e) {
+      set({ pollingError: toIpcError(e).message });
     }
   },
   setPolling: async (settings) => {
     const previous = get().polling;
+    if (!previous) return;
     set({ polling: settings });
     try {
       set({

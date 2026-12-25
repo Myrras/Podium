@@ -441,9 +441,10 @@ function AssistantTab() {
   const polling = useAssistantStore((s) => s.polling);
   const setPolling = useAssistantStore((s) => s.setPolling);
   const loadPolling = useAssistantStore((s) => s.loadPolling);
+  const pollingError = useAssistantStore((s) => s.pollingError);
   // One stored earlier may be none of the choices.
   const intervals = [
-    ...new Set([...POLLING_INTERVALS, polling.intervalMinutes]),
+    ...new Set([...POLLING_INTERVALS, polling?.intervalMinutes ?? 0]),
   ].sort((a, b) => a - b);
   useEffect(() => {
     void loadAutonomy();
@@ -492,61 +493,78 @@ function AssistantTab() {
           Only what you list here is checked. Every message that waits for you
           becomes a job. A shorter interval costs more.
         </small>
-        <div className={styles.field}>
-          <label htmlFor="polling-interval">Check interval</label>
-          <select
-            id="polling-interval"
-            value={polling.intervalMinutes}
-            onChange={(e) =>
-              void setPolling({
-                ...polling,
-                intervalMinutes: Number(e.target.value),
-              })
-            }
-          >
-            {intervals.map((minutes) => (
-              <option key={minutes} value={minutes}>
-                {minutes === 0 ? "Off" : `Every ${minutes} minutes`}
-              </option>
-            ))}
-          </select>
-        </div>
-        <ScopeList
-          label="Slack channels"
-          addLabel="Add Slack channel"
-          placeholder="#release"
-          entries={polling.scope.slackChannels}
-          onSave={(slackChannels) =>
-            void setPolling({
-              ...polling,
-              scope: { ...polling.scope, slackChannels },
-            })
-          }
-        />
-        <ScopeList
-          label="Slack direct messages"
-          addLabel="Add Slack person"
-          placeholder="Jane Doe"
-          entries={polling.scope.slackPeople}
-          onSave={(slackPeople) =>
-            void setPolling({
-              ...polling,
-              scope: { ...polling.scope, slackPeople },
-            })
-          }
-        />
-        <ScopeList
-          label="Teams chats or people"
-          addLabel="Add Teams chat or person"
-          placeholder="Jane Doe"
-          entries={polling.scope.teams}
-          onSave={(teams) =>
-            void setPolling({
-              ...polling,
-              scope: { ...polling.scope, teams },
-            })
-          }
-        />
+        {polling ? (
+          <>
+            <div className={styles.field}>
+              <label htmlFor="polling-interval">Check interval</label>
+              <select
+                id="polling-interval"
+                value={polling.intervalMinutes}
+                onChange={(e) =>
+                  void setPolling({
+                    ...polling,
+                    intervalMinutes: Number(e.target.value),
+                  })
+                }
+              >
+                {intervals.map((minutes) => (
+                  <option key={minutes} value={minutes}>
+                    {minutes === 0 ? "Off" : `Every ${minutes} minutes`}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <ScopeList
+              label="Slack channels"
+              addLabel="Add Slack channel"
+              placeholder="#release"
+              entries={polling.scope.slackChannels}
+              onSave={(slackChannels) =>
+                void setPolling({
+                  ...polling,
+                  scope: { ...polling.scope, slackChannels },
+                })
+              }
+            />
+            <ScopeList
+              label="Slack direct messages"
+              addLabel="Add Slack person"
+              placeholder="Jane Doe"
+              entries={polling.scope.slackPeople}
+              onSave={(slackPeople) =>
+                void setPolling({
+                  ...polling,
+                  scope: { ...polling.scope, slackPeople },
+                })
+              }
+            />
+            <ScopeList
+              label="Teams chats or people"
+              addLabel="Add Teams chat or person"
+              placeholder="Jane Doe"
+              entries={polling.scope.teams}
+              onSave={(teams) =>
+                void setPolling({
+                  ...polling,
+                  scope: { ...polling.scope, teams },
+                })
+              }
+            />
+          </>
+        ) : pollingError ? (
+          <>
+            <small className={styles.rowHelp} role="alert">
+              Could not load these settings: {pollingError}
+            </small>
+            <div className={styles.editActions}>
+              <button type="button" onClick={() => void loadPolling()}>
+                Try again
+              </button>
+            </div>
+          </>
+        ) : (
+          <small className={styles.rowHelp}>Loading…</small>
+        )}
       </section>
 
       <ColleaguesSection />
