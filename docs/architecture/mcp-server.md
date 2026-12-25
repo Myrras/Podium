@@ -65,7 +65,7 @@ Podium manages. It is rmcp streamable-HTTP nested in axum on `127.0.0.1:0`
 | `job_ask` | A question in that job's thread; waits 90 s for the answer. |
 | `job_done` | That job's result. |
 | `job_list` | The other unfinished jobs in the caller's project, with the files each changed. |
-| `job_handover` | A note to the agent on one of those. |
+| `job_handover` | A note to the agent on one of those, not on a colleague's. |
 
 On the agents' route, the first three also on the lookup route; see
 [Jobs](jobs.md#agent-tools). `job_done` also works for an agent without a job: the

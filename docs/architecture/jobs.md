@@ -132,7 +132,7 @@ own `--settings`, or on Auggie, the CLI's own rules decide.
 | `job_ask { question, options?, recommended?, to? }` | `job_ask`, then `job_wait_answer` for 90 s. `to` is `user` (default) or `colleague`, the latter only on a colleague's job. More than 6 options is refused |
 | `job_done { result }` | `job_finish`; again after a follow-up is fine |
 | `job_list` | the unfinished jobs in the same project ([Overlap](#overlap)) |
-| `job_handover { to, note }` | a note to the agent on one of those |
+| `job_handover { to, note }` | a note to the agent on one of those, not on a colleague's |
 
 The last two (`PROJECT_JOB_TOOLS`) are only on the agents' route, and only for an
 agent on the user's own job in a project. The server checks the job's origin on
@@ -230,7 +230,8 @@ a job is often one long turn. Git runs on a blocking thread and only reads.
 - **Which folder**: the worktree the agent made with `create_worktree` (kept with
   the job, so also after a restart), else the
   folder its last `Stop` hook named, else where it started. One told to make a
-  worktree that has none yet counts nowhere.
+  worktree that has none yet counts nowhere, and so does an agent that can only
+  read: what changed in its folder is the user's.
 - **Which files** (`worktree::changed_files`): what is not committed, untracked
   files and both names of a rename included, unless it was last touched before
   the job was made. In a linked worktree also the commits since then that no
@@ -250,6 +251,9 @@ a job is often one long turn. Git runs on a blocking thread and only reads.
 note to the other job's thread as Podium's and delivers it quoted, under a label
 that says it is not an instruction of the user. At most 5 an hour per job, 2000
 characters, and only to a job at work with a running agent: a note starts none.
+Never to a job of a colleague: what its agent answers can go out without the
+user, so the note belongs in the result of the one that has it. `respawn_agent`
+refuses that agent for the same reason. No tool lets one agent type to another.
 
 What git cannot show is wrong here too: the user's own edits in a folder while an
 agent works there count as that agent's.
@@ -394,7 +398,10 @@ While `stopped` is set Podium does not bring the agent back (`resume_job_agent`,
 message waits for the user, whoever wrote it, and nothing goes out to them by
 itself. Every way of the user's own goes through a `user_*` function or a method of
 the job, so a new button only has to call one of those. With a result there it
-does not count: that is tidying up.
+does not count: that is tidying up. A stop is noted while the agent is still in
+the list and under its lock (`user_stops`): the watch takes an agent that is gone
+off its job, which nobody finds by that process any more. An agent whose job does
+not name it yet (it was started a moment ago) counts as well.
 
 | Action | Who | Counts as the user's |
 | ------ | --- | -------------------- |
@@ -430,12 +437,20 @@ first that works:
 One that comes back on its session is told about a worktree again only when it was
 told to make one and did not yet (`worktree` is `Due`); else its launch line leaves
 that out (`RestartCommands::resume_on_job`, also for a restart by hand).
-`create_worktree` makes it `Made`. A new agent goes through `spawn_job_agent`, so by
+`create_worktree` makes it `Made`. Every start in a project is built by `job_spawn`:
+the name, colour and worktree of the job, and never an offer of a worktree in the
+terminal. Its rights, files, model and effort follow in `spawn_agent_core`. The one
+exception is a restart on the same row, which runs the line it had.
+A new agent goes through `spawn_job_agent`, so by
 the rules for any new one, with one exception: while the worktree of the one before
 it is still there, it is not told to make one but to look at what is in that folder
 and go on there (not on a colleague's job). When the rules never were picked and do
 not all fit, the router picks them first (`pick_rules`). The job stays locked during
 that call, so a message sent meanwhile, or opening its project, waits for it.
+
+`respawn_agent` on the agent of a job does the same (`respawn_on_job`): the new one
+gets the whole thread with the answer after it, the to-dos of the old one, and its
+row. It is refused while the user has the agent stopped.
 
 Then it gets what is `unheard`, in order. Entries that are `withheld`
 ([Intake](#intake)) are skipped on every one of these ways. A job without an agent
@@ -451,7 +466,18 @@ job has nothing unheard: its agent comes back and waits.
 | exit nobody asked for, at work or with a message it did not get | resumed once ("Restarted after a crash") and told to go on; a second one within 10 minutes asks `Try again` |
 | stopped on request, or `/exit` | the status line "The agent is stopped. Write something to go on.", and nothing is owed any more |
 | it runs while the job says that | whoever started it: that line goes and it owes a result again (`runs_again`). Not on a `ready` or `done` job, which never says so |
+| at work without an agent (below) | what is wrong |
 | `done` for 10 minutes and idle that long | its process goes, the session stays with the job. Not with a draft or message waiting, or on screen. An office agent already ends with its result |
+
+**A job that says "Working" has an agent** that runs, waits in line, or is being
+started right now (`on_its_way`). `Watch::on_alone` keeps that rule for every way
+to lose one: a job that breaks it for a whole tick gets a question with the error
+and `Try again` when its agent could not start, one with `Go on` when it was cut
+off, and else the line "The agent is stopped…". With a question open to a
+colleague the error goes in the thread, with that same line. An agent of an
+earlier run gets `project_wait` (a minute) to come back with its project. The test
+`a_job_says_working_only_with_an_agent_that_is_there_or_on_its_way` goes through
+every state of a process and a helper: add a new one there.
 
 A prompt is read as in [Delivery](#delivery): what Claude Code reports, else what
 the UI or the output shows.

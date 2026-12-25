@@ -329,15 +329,16 @@ place.
   or "remember agent sessions" is off. If the conversation is gone, a new agent
   takes over with the whole thread, in the worktree of the first one if that is
   still there. The job says so when the agent waits in its
-  terminal, and when it stopped without a result (not for Windows, WSL and Auggie
-  agents). The agent of a finished job leaves after 10 minutes; a message brings
-  it back.
+  terminal, when it could not start, and when it stopped without a result (that
+  last one not for Windows, WSL and Auggie agents). The agent of a finished job
+  leaves after 10 minutes; a message brings it back.
 - **Jobs in the same files** — in a git repository an agent on your job makes its
   own worktree, without asking, when "suggest worktree" is on or another agent
   runs in that project. Agents that still change the same files are told about
   each other once, and each thread names the other job. Your agents can see the
   other jobs in their project (`job_list`) and leave one a note (`job_handover`),
-  which you see in its thread. An agent on a colleague's job can do neither.
+  which you see in its thread. An agent on a colleague's job can do neither, and
+  gets no notes: what it hears could end up with that colleague.
 - **From Slack and Teams** — every message there that waits for you becomes a
   job, one per thread, in the colleague's own words (see *External check*). No
   agent starts on it, and an agent that is there gets nothing new of it, until

@@ -18,7 +18,7 @@ use super::office::{OnJob, WAITING_IN_LINE};
 use super::{AgentSpawn, Orchestrator, LOCK_POISONED};
 use crate::assistant::{attachment_problem, Attachment, AutonomyMode, MAX_ATTACHMENTS};
 use crate::error::{CoreError, CoreResult};
-use crate::ids::{JobId, ProjectId};
+use crate::ids::{JobId, ProjectId, TodoId};
 use crate::jobs::{
     always_for, defuse, one_line, Asked, DispatchNotes, Job, JobAgent, JobOrigin, JobProject,
     JobState, JobSummary, Owes, OwnWorktree, Place, QuestionTo, ThreadEntry, ThreadFrom, CANCEL,
@@ -92,6 +92,40 @@ pub(super) struct OpenProject {
     /// Its name; with its path when another one has the same, or when it is
     /// one of [`RESERVED`].
     label: String,
+}
+
+/// What an agent that takes the place of a stuck one gets on top of its job:
+/// see [`Orchestrator::respawn_agent`].
+pub(super) struct Handed {
+    pub(super) adapter_id: String,
+    pub(super) todo_ids: Vec<TodoId>,
+    pub(super) prompt: String,
+}
+
+/// How an agent on `job` starts in its project, whatever starts it: a new one,
+/// one on its session again, or one in the place of another. Its rights, files
+/// and arguments follow from the job and the settings, in `spawn_agent_core`.
+pub(super) fn job_spawn(job: &Job, project_id: ProjectId) -> AgentSpawn {
+    let before = job.summary.agent.as_ref();
+    let name = before.map_or(&job.summary.title, |agent| &agent.name);
+    AgentSpawn {
+        project_id,
+        adapter_id: None,
+        name: Some(name.clone()),
+        prompt: None,
+        todo_ids: Vec::new(),
+        scratchpad_ids: Vec::new(),
+        // Only when it was told to and did not make it yet.
+        worktree: job.dispatch.worktree == OwnWorktree::Due,
+        worktree_name: None,
+        args_override: None,
+        resume_session_id: None,
+        // Decided with the job, so nobody is asked.
+        suggest_worktree: false,
+        subagent: None,
+        job: Some(job.summary.id),
+        color: before.and_then(|agent| agent.color.clone()),
+    }
 }
 
 impl Orchestrator {
@@ -448,7 +482,7 @@ impl Orchestrator {
         if self.lost_trust(&job) {
             return self.jobs.hold_request(id);
         }
-        match self.spawn_job_agent(&job, &place, open).await {
+        match self.spawn_job_agent(&job, &place, open, None).await {
             Ok(()) => {
                 self.say_on_it(id);
                 Ok(())
@@ -498,13 +532,9 @@ impl Orchestrator {
         job: &Job,
         place: &Place,
         open: &[OpenProject],
+        handed: Option<Handed>,
     ) -> CoreResult<()> {
         let id = job.summary.id;
-        let (name, color) = match &job.summary.agent {
-            Some(before) => (before.name.clone(), before.color.clone()),
-            None => (job.summary.title.clone(), None),
-        };
-        let name = Some(name);
         let made = made_worktree(job).cloned();
         let (process, project, status, (left_out, unread), worktree) = match place {
             Place::Project(wanted) => {
@@ -523,7 +553,13 @@ impl Orchestrator {
                 }
                 let project_id = project.id.ok_or(CoreError::ProjectNotFound)?;
                 let (_, wsl) = self.project_root_and_backend(project_id)?;
-                let (prompt, left_out) = self.job_prompt(job, open, wsl, Some(&project.root));
+                let (mut prompt, left_out) = self.job_prompt(job, open, wsl, Some(&project.root));
+                let (mut adapter_id, mut todo_ids) = (None, Vec::new());
+                if let Some(handed) = handed {
+                    prompt = format!("{prompt}\n\n{}", handed.prompt);
+                    adapter_id = Some(handed.adapter_id);
+                    todo_ids = handed.todo_ids;
+                }
                 // Held until the agent is listed: of two jobs at once, the
                 // second has to see the first.
                 let _placing = self.dispatcher.placing.lock().await;
@@ -532,31 +568,24 @@ impl Orchestrator {
                     && self.needs_worktree(project_id, &project.root, wsl).await;
                 let process = self
                     .spawn_agent_inner(AgentSpawn {
-                        project_id,
-                        adapter_id: None,
-                        name,
+                        adapter_id,
                         prompt: Some(prompt),
-                        todo_ids: Vec::new(),
-                        scratchpad_ids: Vec::new(),
+                        todo_ids,
                         worktree,
-                        worktree_name: None,
-                        args_override: None,
-                        resume_session_id: None,
-                        // Decided here, so nobody is asked.
-                        suggest_worktree: false,
-                        subagent: None,
-                        job: Some(id),
-                        color,
+                        ..job_spawn(job, project_id)
                     })
                     .await?;
                 (process, Some(project.clone()), "", left_out, worktree)
             }
             Place::Office(kind) => {
                 let (prompt, left_out) = self.job_prompt(job, open, crate::platform::wsl(), None);
+                let before = job.summary.agent.as_ref();
+                let name = before.map_or(&job.summary.title, |agent| &agent.name);
+                let name = Some(name.clone());
                 let on = OnJob {
                     job: id,
                     session: None,
-                    color,
+                    color: before.and_then(|agent| agent.color.clone()),
                 };
                 let spawned = self.start_subagent(*kind, &prompt, name, on).await?;
                 let status = match spawned.state {

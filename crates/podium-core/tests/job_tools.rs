@@ -608,10 +608,16 @@ async fn an_agent_sees_the_other_jobs_in_its_project_and_leaves_a_note() {
     );
     assert_eq!(rig.job(b.job).summary.state, JobState::Working);
 
-    // Not to itself, another project, nothing, or one that has finished.
-    rig.orch.job_send(theirs.job, "Go on").await.unwrap();
+    // Not to a colleague's, at work or not.
+    let secret = note(theirs.job, "The user plans a launch");
+    let error = session.call(key, "job_handover", secret).await.unwrap_err();
+    assert!(error.contains("Put it in your result"), "{error}");
+    assert!(!format!("{:?}", rig.job(theirs.job)).contains("launch"));
+
+    // Nor to itself, another project, nothing, or one that has finished.
+    let done = rig.agent_at("Sort the prices", here, JobOrigin::You).await;
     session
-        .call(Some(&theirs.key), "job_done", json!({ "result": "Done" }))
+        .call(Some(&done.key), "job_done", json!({ "result": "Done" }))
         .await
         .unwrap();
     let long = "x".repeat(2001);
@@ -622,7 +628,7 @@ async fn an_agent_sees_the_other_jobs_in_its_project_and_leaves_a_note() {
         json!({ "to": "not-an-id", "note": "Nobody" }),
         note(b.job, " "),
         note(b.job, &long),
-        note(theirs.job, "Too late"),
+        note(done.job, "Too late"),
     ] {
         session
             .call(key, "job_handover", refused)

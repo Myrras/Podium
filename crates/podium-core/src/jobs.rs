@@ -1478,15 +1478,6 @@ impl JobStore {
         });
     }
 
-    /// The agent was started with work that is not in the thread.
-    pub fn gave_work(&self, id: JobId) {
-        self.amend(|job| {
-            if job.summary.id == id {
-                job.dispatch.owes = Owes::Result;
-            }
-        });
-    }
-
     /// Follow the agents in `running`, by process: their name, colour and
     /// session. One that is not there was removed: its job keeps the rest.
     pub fn follow_agents(&self, running: &HashMap<ProcessId, JobAgent>) {
@@ -1521,13 +1512,15 @@ impl JobStore {
     }
 
     /// The user stops the agent in `process`, takes it away or closes its
-    /// project. Not when Podium does that itself, and not with a result there:
-    /// that is tidying up.
-    pub fn user_stopped(&self, process: ProcessId) {
+    /// project. `starting`: the job it was just started for and that does not
+    /// have it yet. Not when Podium does that itself, and not with a result
+    /// there: that is tidying up.
+    pub fn user_stopped(&self, process: ProcessId, starting: Option<JobId>) {
         self.amend(|job| {
-            if job.summary.agent.as_ref().and_then(|a| a.process_id) == Some(process) {
+            let its = job.summary.agent.as_ref().and_then(|a| a.process_id) == Some(process);
+            if its || starting == Some(job.summary.id) {
                 job.dispatch.stopped |=
-                    matches!(job.summary.state, JobState::Working | JobState::NeedsYou);
+                    !matches!(job.summary.state, JobState::Ready | JobState::Done);
             }
         });
     }
@@ -2852,7 +2845,10 @@ mod tests {
         store.ask(id, "Which?", &[], None, to).unwrap();
         reply("on its way", true).unwrap();
         store.ask(id, "Which one?", &[], None, to).unwrap();
-        store.user_stopped(store.list()[0].agent.as_ref().unwrap().process_id.unwrap());
+        store.user_stopped(
+            store.list()[0].agent.as_ref().unwrap().process_id.unwrap(),
+            None,
+        );
         reply("held", true).unwrap();
         busy();
         let about = store.get(id).unwrap().summary.question.unwrap();
@@ -2951,7 +2947,7 @@ mod tests {
             // Podium does so too, and that says nothing.
             store.agent_stopped(id);
             assert!(reply(false).unwrap().is_some());
-            store.user_stopped(process);
+            store.user_stopped(process, None);
             assert!(reply(false).unwrap().is_none());
             let job = store.get(id).unwrap();
             assert_eq!(job.dispatch.held.len(), 1);

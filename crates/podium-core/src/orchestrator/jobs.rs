@@ -459,6 +459,81 @@ pub(super) mod tests {
         id
     }
 
+    /// The watch takes an agent that is not in the list off its job, which is
+    /// then no longer found by it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_agent_never_leaves_the_list_before_its_job_knows_that_the_user_stopped_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let orch = Arc::new(Orchestrator::new());
+        for closes in [true, false] {
+            let project = orch.open_project(dir.path().to_path_buf()).await.unwrap();
+            let id = job(&orch).await;
+            let agent = orch.job_get(id).unwrap().summary.agent.unwrap();
+            let process = agent.process_id.unwrap();
+            {
+                let mut inner = orch.inner.lock().unwrap();
+                let p = inner.processes.get_mut(&process).unwrap();
+                p.project_id = project;
+                p.spec.name = "renamed just now".to_string();
+            }
+            let mut taking = None;
+            let change = |job: &mut Job| {
+                // From here on nobody else can look at or change a job.
+                assert!(!job.dispatch.stopped);
+                let orch = Arc::clone(&orch);
+                let taken = Arc::clone(&orch);
+                taking = Some(tokio::spawn(async move {
+                    match closes {
+                        true => taken.close_project(project).await,
+                        false => taken.user_remove_process(process).await,
+                    }
+                }));
+                for _ in 0..50 {
+                    std::thread::sleep(Duration::from_millis(1));
+                    if let Ok(inner) = orch.inner.try_lock() {
+                        assert!(inner.processes.contains_key(&process), "{closes}");
+                    }
+                }
+            };
+            orch.jobs.edit(id, change).unwrap();
+            taking.unwrap().await.unwrap().unwrap();
+            let job = orch.jobs.get(id).unwrap();
+            assert!(job.dispatch.stopped, "{closes}");
+            let agent = job.summary.agent.unwrap();
+            assert_eq!(agent.process_id, None);
+            assert_eq!(agent.name, "renamed just now");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stop_counts_while_the_job_does_not_know_its_new_agent_yet() {
+        let orch = Orchestrator::new();
+        for first in [true, false] {
+            let id = match first {
+                true => orch.jobs.create("Sample", None, JobOrigin::You, vec![]),
+                false => Ok(job(&orch).await),
+            }
+            .unwrap();
+            let new = agent(&orch);
+            let on_job = |process: &ProcessId| {
+                let mut inner = orch.inner.lock().unwrap();
+                inner.processes.get_mut(process).unwrap().job = Some(id);
+            };
+            on_job(&new);
+            orch.user_stops(&orch.inner.lock().unwrap(), new);
+            assert!(orch.jobs.get(id).unwrap().dispatch.stopped, "{first}");
+
+            // One that another took over from says nothing about the job.
+            orch.link_agent(id, new, &[]);
+            orch.jobs.user_started(new);
+            let next = agent(&orch);
+            on_job(&next);
+            orch.link_agent(id, next, &[]);
+            orch.user_stops(&orch.inner.lock().unwrap(), new);
+            assert!(!orch.jobs.get(id).unwrap().dispatch.stopped);
+        }
+    }
+
     fn ask(orch: &Orchestrator, id: JobId, to: QuestionTo) -> QuestionId {
         let options = ["Yes".to_string(), "No".to_string()];
         orch.job_ask(id, "Merge now?", &options, Some(0), to)

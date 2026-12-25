@@ -5,7 +5,7 @@
 //! What has to survive a restart of Podium is with the job
 //! ([`DispatchNotes`]); the watch remembers only what belongs to this run.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -15,7 +15,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::OwnedMutexGuard;
 use tokio::time::MissedTickBehavior;
 
-use super::dispatch::TRY_AGAIN;
+use super::dispatch::{job_spawn, TRY_AGAIN};
 use super::office::WAITING_IN_LINE;
 use super::{request_stop, session_memory, AgentSpawn, Orchestrator, LOCK_POISONED};
 use crate::activity::ReportedState;
@@ -34,6 +34,31 @@ use crate::subagent::{SubagentKind, SubagentPhase};
 /// Which jobs are getting their agent back: one lock per job, so two messages
 /// cannot start two agents.
 pub(super) type Reviving = Mutex<HashMap<JobId, Arc<tokio::sync::Mutex<()>>>>;
+
+/// The jobs that are getting their agent back, from before their lock is taken
+/// until the end. One can be in it twice.
+#[derive(Default)]
+pub(super) struct Waking(Mutex<Vec<JobId>>);
+
+impl Waking {
+    fn start(&self, id: JobId) -> impl Drop + '_ {
+        struct Until<'a>(&'a Waking, JobId);
+        impl Drop for Until<'_> {
+            fn drop(&mut self) {
+                let mut jobs = self.0 .0.lock().expect(LOCK_POISONED);
+                if let Some(at) = jobs.iter().position(|id| *id == self.1) {
+                    jobs.remove(at);
+                }
+            }
+        }
+        self.0.lock().expect(LOCK_POISONED).push(id);
+        Until(self, id)
+    }
+
+    fn contains(&self, id: JobId) -> bool {
+        self.0.lock().expect(LOCK_POISONED).contains(&id)
+    }
+}
 
 const RESTARTED: &str = "Restarted after a crash";
 const NEW_AGENT: &str = "The agent's session could not be picked up again, so a new agent took \
@@ -94,6 +119,7 @@ impl Orchestrator {
         if dispatch.stopped {
             return Ok(());
         }
+        let _waking = self.waking.start(id);
         // Before the job is locked: opening a project brings agents back too.
         let closed = |p: &JobProject| p.id.is_none() && Path::new(&p.root).is_dir();
         if let Some(closed) = job.project.filter(closed) {
@@ -134,6 +160,13 @@ impl Orchestrator {
         Arc::clone(locks.entry(id).or_default())
     }
 
+    /// Whether an agent may be starting on the job right now.
+    fn on_its_way(&self, id: JobId) -> bool {
+        self.waking.contains(id)
+            || self.dispatcher.is_busy(id)
+            || self.reviving_lock(id).try_lock_owned().is_err()
+    }
+
     /// The running agent of the job. Call it with the job locked.
     async fn bring_back(&self, id: JobId) -> CoreResult<ProcessId> {
         let gone = || CoreError::InvalidInput("the job has no agent".to_string());
@@ -167,8 +200,13 @@ impl Orchestrator {
             }
         }
         // The watch may not have seen this exit yet.
+        let phase = row.as_ref().and_then(|p| Some(p.subagent.as_ref()?.phase));
         match row.as_ref().map(|p| &p.status) {
             _ if limited.is_some() => {}
+            // It got a slot and could not start.
+            Some(ProcessStatus::NotStarted) if phase == Some(SubagentPhase::Failed) => {
+                self.jobs.cut_off(id)
+            }
             None | Some(ProcessStatus::Exited { stopped: false, .. }) => self.jobs.cut_off(id),
             _ => self.jobs.agent_stopped(id),
         }
@@ -220,21 +258,9 @@ impl Orchestrator {
             if let Some(adapter) = self.adapter_with(&session, wsl).await {
                 let process = self
                     .spawn_agent_inner(AgentSpawn {
-                        project_id,
                         adapter_id: Some(adapter),
-                        name: Some(agent.name),
-                        prompt: None,
-                        todo_ids: Vec::new(),
-                        scratchpad_ids: Vec::new(),
-                        // Only when it was told and did not make it yet.
-                        worktree: job.dispatch.worktree == OwnWorktree::Due,
-                        worktree_name: None,
-                        args_override: None,
                         resume_session_id: Some(session),
-                        suggest_worktree: false,
-                        subagent: None,
-                        job: Some(id),
-                        color: agent.color,
+                        ..job_spawn(&job, project_id)
                     })
                     .await?;
                 self.link_agent(id, process, &[]);
@@ -279,7 +305,7 @@ impl Orchestrator {
         if let Some(back) = back.filter(|p| matches!(p.status, ProcessStatus::Running { .. })) {
             return Ok(back.id);
         }
-        self.spawn_job_agent(&self.jobs.get(id)?, place, &self.open_projects())
+        self.spawn_job_agent(&self.jobs.get(id)?, place, &self.open_projects(), None)
             .await?;
         if let Some(old) = old {
             let _ = self.remove_process_row(old.id);
@@ -317,8 +343,13 @@ impl Orchestrator {
     /// Ask to bring the agent back, with one button. The agent's own question
     /// stays: the answer to that brings it back as well.
     fn ask_to_resume(&self, id: JobId, text: &str, button: &str) -> CoreResult<()> {
-        if self.jobs.get(id)?.summary.question.is_some() {
-            return self.job_add_entry(id, ThreadFrom::Podium, text);
+        if let Some(open) = self.jobs.get(id)?.summary.question {
+            self.job_add_entry(id, ThreadFrom::Podium, text)?;
+            // The user is asked nothing then, so the job has to say it.
+            if open.to == QuestionTo::Colleague {
+                self.jobs.agent_stopped(id);
+            }
+            return Ok(());
         }
         let (options, to) = ([button.to_string()], QuestionTo::You);
         self.jobs
@@ -429,7 +460,10 @@ impl Orchestrator {
         let mut events = self.subscribe_events();
         let mut ticker = tokio::time::interval(config.tick);
         ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let mut watch = Watch::new(config);
+        let absent = |job: &JobSummary| job.agent.as_ref().is_some_and(|a| a.process_id.is_none());
+        let jobs = self.jobs.with_agent().into_iter().map(|(job, _)| job);
+        let before = jobs.filter(absent).map(|job| job.id).collect();
+        let mut watch = Watch::new(config, before);
         tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -462,7 +496,9 @@ impl Orchestrator {
         let p = inner.processes.get(&process)?;
         let menu = p.scrollback.lock().expect(LOCK_POISONED).menu_since();
         let moments = [p.started_at, p.mail.last_sent, p.last_input];
+        let record = inner.subagents.get(&process);
         Some(Look {
+            error: record.and_then(|r| r.error.clone()),
             info: super::process_info_in(&inner, process)?,
             quiet: p.mail.is_quiet(),
             typed: p.last_input,
@@ -497,6 +533,8 @@ impl Orchestrator {
 
 struct Look {
     info: ProcessInfo,
+    /// Why a helper failed.
+    error: Option<String>,
     /// Nothing waits to be sent to it, by Podium or by the user.
     quiet: bool,
     /// When the user last typed into it.
@@ -525,10 +563,14 @@ struct Watch {
     crashes: HashMap<JobId, Instant>,
     /// Since when a job was seen `done`.
     done: HashMap<JobId, Instant>,
+    /// The jobs of an earlier run of which the agent was not seen yet.
+    before: HashSet<JobId>,
+    /// Since when a job says that it is at work without an agent for it.
+    adrift: HashMap<JobId, Instant>,
 }
 
 impl Watch {
-    fn new(config: JobWatchConfig) -> Self {
+    fn new(config: JobWatchConfig, before: HashSet<JobId>) -> Self {
         Self {
             config,
             started: Instant::now(),
@@ -536,6 +578,8 @@ impl Watch {
             exits: HashMap::new(),
             crashes: HashMap::new(),
             done: HashMap::new(),
+            before,
+            adrift: HashMap::new(),
         }
     }
 
@@ -557,27 +601,30 @@ impl Watch {
             let Some(look) = orch.look_at(process) else {
                 continue;
             };
-            match look.info.status {
+            self.before.remove(&job.id);
+            let phase = look.info.subagent.as_ref().map(|s| s.phase);
+            let alone = match look.info.status {
                 ProcessStatus::Exited {
                     code, stopped, at, ..
                 } => {
-                    if self.exits.insert(job.id, at) != Some(at) {
+                    let seen = self.exits.insert(job.id, at) == Some(at);
+                    if !seen {
                         let left = look.typed.is_some_and(|t| t.elapsed() < LEFT_BY_USER);
                         let left = !stopped && code == Some(0) && left;
                         if left {
-                            orch.jobs.user_stopped(process);
+                            orch.jobs.user_stopped(process, None);
                         }
                         // Nor does Podium pick up one that the user had stopped.
                         let on_request = stopped || left || notes.stopped;
                         self.on_exit(orch, &job, &notes, on_request);
                         // An office agent goes after its result, also when a
                         // message for it was still waiting.
-                        let phase = look.info.subagent.as_ref().map(|s| s.phase);
                         if phase == Some(SubagentPhase::Done) && !notes.unheard.is_empty() {
                             let (orch, id) = (Arc::clone(orch), job.id);
                             tokio::spawn(async move { warn(orch.revive(id).await) });
                         }
                     }
+                    seen
                 }
                 ProcessStatus::Running { .. } => {
                     // Here, since anyone can start it: the user, an agent, a
@@ -591,16 +638,68 @@ impl Watch {
                     let menu = look.menu.filter(|_| silent).map(|since| (None, since));
                     let prompt = waiting.get(&process).or(menu.as_ref());
                     self.on_running(orch, &job, &notes, &look, activity, prompt);
+                    false
                 }
-                _ => {}
+                // Not one that waits in line or gets its slot right now.
+                ProcessStatus::NotStarted => phase.is_none_or(SubagentPhase::is_ended),
+                ProcessStatus::Stopping => false,
+            };
+            match alone {
+                true => self.on_alone(orch, &job, look.error.as_deref()),
+                false => drop(self.adrift.remove(&job.id)),
             }
         }
     }
 
-    /// Its agent was at work when Podium closed, and is not back.
-    fn on_absent(&self, orch: &Arc<Orchestrator>, job: &JobSummary, notes: &DispatchNotes) {
+    /// No job says that it is at work without an agent that runs, waits in line
+    /// or is on its way. This one has none of those, whatever happened to it:
+    /// it says what is wrong instead. `error`: why its agent could not start.
+    fn on_alone(&mut self, orch: &Arc<Orchestrator>, job: &JobSummary, error: Option<&str>) {
+        let id = job.id;
+        let says_so =
+            |job: &JobSummary| job.state != JobState::Working || job.status_line == STOPPED;
+        if says_so(job) || orch.on_its_way(id) {
+            self.adrift.remove(&id);
+            return;
+        }
+        // What the last look started may only be on its way now.
+        let since = self.adrift.entry(id).or_insert_with(Instant::now);
+        if since.elapsed() < self.config.tick {
+            return;
+        }
+        self.adrift.remove(&id);
+        // Held: nobody brings it back between this look at the job and the end.
+        let Ok(_reviving) = orch.reviving_lock(id).try_lock_owned() else {
+            return;
+        };
+        let Ok(now) = orch.jobs.get(id) else { return };
+        if says_so(&now.summary) || now.summary.agent != job.agent {
+            return;
+        }
+        match error {
+            _ if now.dispatch.stopped => orch.jobs.agent_stopped(id),
+            Some(error) => {
+                let text = format!("The agent {}.", error.trim_start_matches("it "));
+                warn(orch.ask_to_resume(id, &text, TRY_AGAIN));
+            }
+            None if now.dispatch.go_on => {
+                warn(orch.ask_to_resume(id, "The agent stopped while it was working.", GO_ON));
+            }
+            None => orch.jobs.agent_stopped(id),
+        }
+    }
+
+    /// The job's agent is not in the list.
+    fn on_absent(&mut self, orch: &Arc<Orchestrator>, job: &JobSummary, notes: &DispatchNotes) {
+        // One from before Podium closed comes back with its project.
         let waited = self.started.elapsed() >= self.config.project_wait;
-        if !is_cut_off(job, notes) || (job.project.is_some() && !waited) {
+        if self.before.contains(&job.id) && job.project.is_some() && !waited {
+            return;
+        }
+        if !self.before.contains(&job.id) || !is_cut_off(job, notes) {
+            return self.on_alone(orch, job, None);
+        }
+        if orch.waking.contains(job.id) {
             return;
         }
         // Locked: on its way back.
@@ -651,9 +750,14 @@ impl Watch {
         let orch = Arc::clone(orch);
         tokio::spawn(async move {
             warn(orch.revive(id).await);
-            // Unless it says that it waits in line.
-            let job = orch.jobs.get(id).map(|job| job.summary);
-            if job.is_ok_and(|j| j.state == JobState::Working && j.status_line != WAITING_IN_LINE) {
+            let Ok(job) = orch.jobs.get(id).map(|job| job.summary) else {
+                return;
+            };
+            // Not when it waits in line, or did not come back.
+            let process = job.agent.as_ref().and_then(|a| a.process_id);
+            let status = process.and_then(|p| orch.process_info(p)).map(|p| p.status);
+            let runs = matches!(status, Some(ProcessStatus::Running { .. }));
+            if runs && job.state == JobState::Working && job.status_line != WAITING_IN_LINE {
                 warn(orch.job_set_status_line(id, RESTARTED));
             }
         });
@@ -789,7 +893,12 @@ mod tests {
     struct FakeCli {
         id: &'static str,
         prompts: Arc<Mutex<Vec<String>>>,
+        /// The rest of what each was started with, and whether it is told to
+        /// make a worktree.
+        launches: Arc<Mutex<Vec<(String, bool)>>>,
         stored: Arc<AtomicBool>,
+        /// No start works.
+        broken: Arc<AtomicBool>,
     }
 
     impl AgentAdapter for FakeCli {
@@ -808,6 +917,17 @@ mod tests {
         fn build_launch(&self, ctx: &AgentLaunchCtx) -> CoreResult<LaunchPlan> {
             let mut prompts = self.prompts.lock().unwrap();
             prompts.push(ctx.prompt.unwrap_or_default().to_string());
+            let rest = format!(
+                "named {} on job {} only reads {} may offer a worktree {} {:?} {:?} {:?}",
+                ctx.named,
+                ctx.on_job,
+                ctx.only_reads,
+                ctx.suggest_worktree,
+                ctx.subagent,
+                ctx.job_files,
+                ctx.extra_args,
+            );
+            self.launches.lock().unwrap().push((rest, ctx.worktree));
             let restart = RestartCommands {
                 bin: "f() { stty raw -echo; printf '\\033[?2004h<%s>' \"$*\"; exec cat -v; }; f"
                     .to_string(),
@@ -820,8 +940,12 @@ mod tests {
                 new_flag: "--session-id",
                 resume_flag: "--resume",
             };
+            let mut command = restart.fresh(&ctx.process_id.to_string());
+            if self.broken.load(Ordering::SeqCst) {
+                command.push('\0');
+            }
             Ok(LaunchPlan {
-                command: restart.fresh(&ctx.process_id.to_string()),
+                command,
                 env: Vec::new(),
                 restart: Some(restart),
             })
@@ -864,6 +988,8 @@ mod tests {
         orch.set_agent_remember_sessions(true).unwrap();
         orch.set_assistant_autonomy(AutonomyMode::Full).unwrap();
         orch.set_jobs_path(dir.join("jobs.json"));
+        orch.set_assistant_workspace(dir.join("assistant-workspace"))
+            .unwrap();
         let orch = Arc::new(orch);
         orch.start_dispatcher();
         orch.watch_jobs(JobWatchConfig {
@@ -881,7 +1007,9 @@ mod tests {
             let cli = Arc::new(FakeCli {
                 id: crate::agent::CLAUDE_CODE.id,
                 prompts: Arc::default(),
+                launches: Arc::default(),
                 stored: Arc::new(AtomicBool::new(true)),
+                broken: Arc::default(),
             });
             let (orch, project) = start(dir.path(), &cli).await;
             Self {
@@ -1193,7 +1321,7 @@ mod tests {
         let place = Place::Project(before.summary.project.clone().unwrap());
         let start = async |job: &Job| {
             let open = rig.orch.open_projects();
-            let started = rig.orch.spawn_job_agent(job, &place, &open).await;
+            let started = rig.orch.spawn_job_agent(job, &place, &open, None).await;
             started.unwrap();
             rig.job(id).dispatch.unheard
         };
@@ -1245,7 +1373,8 @@ mod tests {
         // At work while the text waits.
         rig.stop(id, process).await;
         rig.theirs(id, "And APPLES").await;
-        rig.orch.jobs.gave_work(id);
+        let owes = |job: &mut Job| job.dispatch.owes = Owes::Result;
+        rig.orch.jobs.edit(id, owes).unwrap();
         rig.restart().await;
         let (process, mut pid) = rig.running(id).await;
         let screen = rig.told(process, CUT_OFF).await;
@@ -1473,6 +1602,109 @@ mod tests {
 
     #[tokio::test]
     #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
+    async fn every_way_to_start_the_agent_of_a_job_gives_it_the_same() {
+        let mut rig = Rig::new().await;
+        let root = rig.dir.path().join("webshop");
+        let git = std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .arg(&root)
+            .status();
+        assert!(git.unwrap().success());
+        let args = vec!["--model".to_string(), "opus".to_string()];
+        // `Rig::pid` has them pass for the other one.
+        for adapter in [crate::agent::CLAUDE_CODE.id, "fake"] {
+            let args = args.clone();
+            rig.orch.set_agent_override(adapter, None, args).unwrap();
+        }
+        let sketch = rig.dir.path().join("sketch.txt");
+        std::fs::write(&sketch, "sample").unwrap();
+        let path = sketch.to_string_lossy().into_owned();
+        let file = crate::assistant::Attachment::Path { path };
+        let here = Some(rig.project);
+        let id = rig
+            .orch
+            .job_create("Fix the footer", here, JobOrigin::You, vec![file])
+            .await
+            .unwrap()
+            .id;
+        let (process, _) = rig.running(id).await;
+        rig.orch.rename_process(process, "Footer").unwrap();
+        let color = rig.orch.process_info(process).unwrap().color;
+        let first = rig.cli.launches.lock().unwrap()[0].clone();
+        assert!(first.0.contains("sketch.txt") && first.0.contains("opus"));
+        assert!(first.0.contains("may offer a worktree false"), "{first:?}");
+        assert!(first.1);
+        // One launch more, the same but for the worktree once that is there.
+        let same = async |rig: &Rig, count: usize, worktree: bool| {
+            let (process, _) = rig.running(id).await;
+            let launches = rig.cli.launches.lock().unwrap().clone();
+            assert_eq!(launches.len(), count);
+            assert_eq!(launches[count - 1], (first.0.clone(), worktree), "{count}");
+            let info = rig.orch.process_info(process).unwrap();
+            assert_eq!((info.name.as_str(), &info.color), ("Footer", &color));
+            assert_eq!(rig.orch.list_processes(None).len(), 1);
+            process
+        };
+
+        // In the place of a stuck one, before and after it made its worktree.
+        let todo = rig.orch.add_todo(rig.project, "Move the links", None);
+        let todo = todo.unwrap().id;
+        rig.orch.assign_todo(rig.project, todo, process).unwrap();
+        rig.orch.job_send(id, "And PEARS").await.unwrap();
+        let next = rig.orch.respawn_agent(process, "Use GREEN", None).await;
+        assert_eq!(same(&rig, 2, true).await, next.unwrap());
+        let made = root.join(".podium/worktrees/footer");
+        std::fs::create_dir_all(&made).unwrap();
+        let (process, _) = rig.running(id).await;
+        rig.orch.note_worktree(process, made.clone());
+        assert_eq!(rig.orch.agent_for_todo(todo), Some(process));
+        let next = rig.orch.respawn_agent(process, "Use BLUE", None).await;
+        assert_eq!(same(&rig, 3, false).await, next.unwrap());
+        let prompts = rig.cli.prompts.lock().unwrap().clone();
+        for prompt in &prompts[1..] {
+            for part in [
+                "Fix the footer",
+                "And PEARS",
+                "sketch.txt",
+                "Move the links",
+            ] {
+                assert!(prompt.contains(part), "{part}: {prompt}");
+            }
+            assert!(!prompt.contains("There is nothing to do now"), "{prompt}");
+        }
+        assert!(prompts[1].ends_with("Use GREEN\n"), "{}", prompts[1]);
+        assert!(!prompts[1].contains("the git worktree at"));
+        assert!(prompts[2].contains("the git worktree at"));
+
+        // On its session, in the place of one without, and in a new run.
+        let (process, _) = rig.running(id).await;
+        rig.orch.remove_process(process).await.unwrap();
+        rig.orch.job_send(id, "alpha").await.unwrap();
+        let process = same(&rig, 4, false).await;
+        rig.stop(id, process).await;
+        rig.cli.stored.store(false, Ordering::SeqCst);
+        rig.orch.job_send(id, "beta").await.unwrap();
+        same(&rig, 5, false).await;
+        rig.cli.stored.store(true, Ordering::SeqCst);
+        rig.restart().await;
+        let process = same(&rig, 6, false).await;
+
+        // The user stopped it: no other agent has the job go on.
+        rig.orch.user_stop_process(process).await.unwrap();
+        let refused = rig
+            .orch
+            .respawn_agent(process, "Go on", Some("Sample"))
+            .await;
+        assert!(refused
+            .unwrap_err()
+            .to_string()
+            .contains("the user stopped"));
+        assert_eq!(rig.cli.launches.lock().unwrap().len(), 6);
+        rig.orch.shutdown().await;
+    }
+
+    #[tokio::test]
+    #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
     async fn a_colleague_s_job_says_nothing_about_a_worktree() {
         let rig = Rig::new().await;
         let (id, process) = rig.working().await;
@@ -1493,5 +1725,297 @@ mod tests {
             prompts[1]
         );
         rig.orch.shutdown().await;
+    }
+
+    #[tokio::test]
+    #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
+    async fn an_agent_of_an_earlier_run_that_stays_away_is_not_at_work() {
+        let rig = Rig::new().await;
+        let (id, process) = rig.working().await;
+        // The user went on in its terminal, so it owes the job nothing.
+        rig.orch.jobs.user_took_over(process);
+        rig.orch.shutdown().await;
+        let orch = Arc::new(Orchestrator::new());
+        orch.set_jobs_path(rig.dir.path().join("jobs.json"));
+        let line = || orch.jobs.get(id).unwrap().summary.status_line;
+        assert_eq!(line(), "");
+        orch.watch_jobs(JobWatchConfig {
+            tick: Duration::from_millis(10),
+            project_wait: Duration::from_millis(50),
+            ..JobWatchConfig::default()
+        });
+        for _ in 0..1000 {
+            if line() == crate::jobs::STOPPED {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("it still says that it is at work");
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum At {
+        NotStarted,
+        InLine,
+        Running,
+        ExitedWell,
+        ExitedBadly,
+        FailedToStart,
+        Stopped,
+        StoppedByTheUser,
+        Removed,
+        /// Before its job knew it.
+        RemovedAtOnce,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Owing {
+        Nothing,
+        Result,
+        /// It was cut off before.
+        GoOn,
+        /// It asked the colleague something.
+        Answer,
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    struct Case {
+        at: At,
+        helper: bool,
+        owing: Owing,
+        /// No agent starts any more.
+        broken: bool,
+    }
+
+    impl Case {
+        /// A job that says "Working" with its agent in this state.
+        fn job(&self, rig: &Rig) -> (JobId, ProcessId) {
+            let project = rig.orch.open_projects().remove(0).project;
+            let origin = match self.owing {
+                Owing::Answer => JobOrigin::Colleague {
+                    name: "Ada".to_string(),
+                    source: "Slack".to_string(),
+                    conversation: "C1".to_string(),
+                    thread: "1.1".to_string(),
+                    trusted: true,
+                },
+                _ => JobOrigin::You,
+            };
+            let project = (!self.helper).then_some(project);
+            let id = rig.orch.jobs.create("Sample", project, origin, vec![]);
+            let id = id.unwrap();
+            let process = ProcessId::new();
+            {
+                let mut inner = rig.orch.inner.lock().unwrap();
+                let scope = inner.assistant_scope.as_ref().unwrap().id;
+                let spec = crate::process::ProcessSpec {
+                    name: "Sample".to_string(),
+                    command: String::new(),
+                    cwd: rig.dir.path().to_path_buf(),
+                    env: Vec::new(),
+                    kind: ProcessKind::Agent {
+                        adapter: crate::agent::CLAUDE_CODE.id.to_string(),
+                    },
+                    restart_policy: crate::process::RestartPolicy::Never,
+                    color: None,
+                };
+                let on = if self.helper { scope } else { rig.project };
+                super::super::insert_process(&mut inner, process, on, spec, false);
+                let exited = |code, stopped: bool| ProcessStatus::Exited {
+                    code: Some(code),
+                    crashed: code != 0 && !stopped,
+                    stopped,
+                    at: Utc::now(),
+                };
+                let (status, phase) = match self.at {
+                    At::NotStarted => (ProcessStatus::NotStarted, SubagentPhase::Stopped),
+                    At::InLine => (ProcessStatus::NotStarted, SubagentPhase::Queued),
+                    At::ExitedWell => (exited(0, false), SubagentPhase::Failed),
+                    At::ExitedBadly => (exited(3, false), SubagentPhase::Failed),
+                    At::FailedToStart => (ProcessStatus::NotStarted, SubagentPhase::Failed),
+                    At::Stopped | At::StoppedByTheUser => {
+                        (exited(143, true), SubagentPhase::Stopped)
+                    }
+                    At::Running | At::Removed | At::RemovedAtOnce => {
+                        let (pid, since) = (0, Utc::now());
+                        (
+                            ProcessStatus::Running { pid, since },
+                            SubagentPhase::Running,
+                        )
+                    }
+                };
+                let p = inner.processes.get_mut(&process).unwrap();
+                p.status = status;
+                p.job = Some(id);
+                if self.helper {
+                    let (kind, now) = (SubagentKind::Lookup, Utc::now());
+                    let room = usize::from(phase != SubagentPhase::Queued);
+                    let book = &mut inner.subagents;
+                    book.admit(process, kind, "Sample", id, room, now);
+                    if phase.is_ended() {
+                        let why = match self.at {
+                            At::FailedToStart => "it could not start: no terminal",
+                            _ => "it crashed (exit code 3)",
+                        };
+                        let why = (phase == SubagentPhase::Failed).then(|| why.to_string());
+                        book.finish(&process, phase, why, now, Instant::now());
+                    }
+                }
+            }
+            let agent = rig.orch.job_agent(process).unwrap();
+            // Under the lock of the list: the watch looks on.
+            let inner = rig.orch.inner.lock().unwrap();
+            rig.orch.jobs.set_agent(id, agent).unwrap();
+            let edited = rig.orch.jobs.edit(id, |job| {
+                job.summary.status_line = "Reading".to_string();
+                job.dispatch.office = self.helper.then_some(SubagentKind::Lookup);
+                job.dispatch.go_on = self.owing == Owing::GoOn;
+                job.dispatch.owes = match self.owing {
+                    Owing::Nothing => Owes::Nothing,
+                    _ => Owes::Result,
+                };
+                job.dispatch.stopped = self.at == At::StoppedByTheUser;
+            });
+            edited.unwrap();
+            if self.owing == Owing::Answer {
+                let to = QuestionTo::Colleague;
+                rig.orch.jobs.ask(id, "Which one?", &[], None, to).unwrap();
+            }
+            drop(inner);
+            match self.at {
+                At::Removed => rig.orch.remove_process_row(process).unwrap(),
+                At::RemovedAtOnce => {
+                    rig.orch.remove_process_row(process).unwrap();
+                    rig.orch
+                        .jobs
+                        .edit(id, |job| job.summary.status_line.clear())
+                        .unwrap();
+                }
+                _ => {}
+            }
+            (id, process)
+        }
+
+        async fn run(self) {
+            let rig = Rig::new().await;
+            rig.cli.broken.store(self.broken, Ordering::SeqCst);
+            let (id, process) = self.job(&rig);
+            let job = self.settled(&rig, id).await;
+            let summary = &job.summary;
+            let now = summary.agent.as_ref().unwrap().process_id;
+            let said = |text: &str| job.thread.iter().any(|entry| entry.text.contains(text));
+            let failed = self.helper && self.at == At::FailedToStart;
+            match self.at {
+                At::InLine | At::Running => {
+                    assert_eq!(now, Some(process), "{self:?}");
+                    assert_eq!(summary.status_line, "Reading", "{self:?}");
+                }
+                At::ExitedWell | At::ExitedBadly if !self.broken => {
+                    assert_ne!(now, Some(process), "{self:?}");
+                    let status = rig.orch.process_info(now.unwrap()).unwrap().status;
+                    assert!(matches!(status, ProcessStatus::Running { .. }), "{self:?}");
+                }
+                At::ExitedWell | At::ExitedBadly => {
+                    assert!(said("The agent could not start again: "), "{job:?}");
+                }
+                _ if failed => assert!(
+                    said("The agent could not start: no terminal."),
+                    "{self:?} {job:?}"
+                ),
+                At::NotStarted | At::FailedToStart if self.owing == Owing::GoOn => {
+                    assert!(said("The agent stopped while it was working."), "{job:?}");
+                }
+                _ => assert_eq!(summary.status_line, crate::jobs::STOPPED, "{self:?}"),
+            }
+            // Asked, unless the colleague is.
+            if said("could not start") {
+                let options = &summary.question.as_ref().unwrap().options;
+                assert_eq!(options.is_empty(), self.owing == Owing::Answer, "{job:?}");
+            }
+
+            // Whatever it was, the user can have it go on.
+            rig.cli.broken.store(false, Ordering::SeqCst);
+            match &summary.question {
+                Some(q) if !q.options.is_empty() => {
+                    let button = &q.options[0];
+                    rig.orch.job_answer(id, q.id, button).await.unwrap();
+                }
+                _ => rig.orch.job_send(id, "Go on").await.unwrap(),
+            }
+            let job = self.settled(&rig, id).await;
+            assert_eq!(job.summary.state, JobState::Working, "{self:?} {job:?}");
+            assert_ne!(job.summary.status_line, crate::jobs::STOPPED, "{self:?}");
+            rig.orch.shutdown().await;
+        }
+
+        /// The job once the watch has nothing more to say about it. It says
+        /// "Working" only with an agent that runs, waits in line or is on its
+        /// way.
+        async fn settled(&self, rig: &Rig, id: JobId) -> Job {
+            let mut quiet = 0;
+            for _ in 0..1000 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                let job = rig.job(id);
+                let process = job.summary.agent.as_ref().unwrap().process_id;
+                let info = process.and_then(|p| rig.orch.process_info(p));
+                let there = info.is_some_and(|info| match info.status {
+                    ProcessStatus::Running { .. } | ProcessStatus::Stopping => true,
+                    ProcessStatus::NotStarted => info.subagent.is_some_and(|s| !s.phase.is_ended()),
+                    ProcessStatus::Exited { .. } => false,
+                });
+                let true_to_it = job.summary.state != JobState::Working
+                    || (job.summary.status_line == crate::jobs::STOPPED) != there;
+                match true_to_it && !rig.orch.on_its_way(id) {
+                    true => quiet += 1,
+                    false => quiet = 0,
+                }
+                if quiet == 8 {
+                    return job;
+                }
+            }
+            panic!("{self:?} still says {:?}", rig.job(id));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[cfg_attr(windows, ignore = "the fake CLI is POSIX shell")]
+    async fn a_job_says_working_only_with_an_agent_that_is_there_or_on_its_way() {
+        let mut cases = Vec::new();
+        for at in [
+            At::NotStarted,
+            At::InLine,
+            At::Running,
+            At::ExitedWell,
+            At::ExitedBadly,
+            At::FailedToStart,
+            At::Stopped,
+            At::StoppedByTheUser,
+            At::Removed,
+            At::RemovedAtOnce,
+        ] {
+            for owing in [Owing::Nothing, Owing::Result, Owing::GoOn, Owing::Answer] {
+                for (helper, broken) in [(false, false), (false, true), (true, false), (true, true)]
+                {
+                    // Only a helper waits in line.
+                    if helper || at != At::InLine {
+                        cases.push(Case {
+                            at,
+                            helper,
+                            owing,
+                            broken,
+                        });
+                    }
+                }
+            }
+        }
+        for some in cases.chunks(16) {
+            let mut running = tokio::task::JoinSet::new();
+            for case in some.iter().copied() {
+                running.spawn(case.run());
+            }
+            while let Some(done) = running.join_next().await {
+                done.unwrap();
+            }
+        }
     }
 }
