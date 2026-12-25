@@ -3,7 +3,7 @@
 import type { JobSummary } from "../../ipc/jobs";
 import { formatRelativeTime } from "../../lib/dateFormat";
 import type { DeskState } from "../../lib/floor/types";
-import { askerOf } from "../../lib/jobs";
+import { askerOf, unsent } from "../../lib/jobs";
 import { Bot } from "../floor/Bot";
 import { JobQuestion, QuestionAnnouncer } from "./JobQuestion";
 import { JobStatePill } from "./JobStatePill";
@@ -33,7 +33,7 @@ export function JobCard({
     <article className={styles.card} data-state={job.state}>
       <Bot
         color={job.agent?.color ?? null}
-        state={POSE[job.state]}
+        state={unsent(job) ? "needs" : POSE[job.state]}
         seed={job.agent?.processId ?? job.id}
         size={32}
       />

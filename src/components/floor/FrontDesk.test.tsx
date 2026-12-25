@@ -16,7 +16,7 @@ import type { JobSummary } from "../../ipc/jobs";
 import { useAssistantStore } from "../../state/assistantStore";
 import { useFloorStore } from "../../state/floorStore";
 import { useJobStore } from "../../state/jobStore";
-import { asking, colleague, job } from "../jobs/testJobs";
+import { asking, colleague, job, outgoing } from "../jobs/testJobs";
 import { FrontDesk } from "./FrontDesk";
 
 const initialAssistant = useAssistantStore.getState();
@@ -137,6 +137,35 @@ describe("FrontDesk jobs", () => {
       "Old result: has a result",
       "New result: has a result",
     ]);
+  });
+
+  it("shows a message that waits to be sent as that, not as a result", () => {
+    const out = outgoing({ text: "Which **page**?" });
+    seed();
+    seedJobs([
+      ready({ id: "r", title: "Finished", outgoing: [out] }),
+      job({ id: "d", title: "Closed", state: "done", outgoing: [out] }),
+      job({
+        id: "q",
+        title: "Underway",
+        origin: colleague,
+        outgoing: [{ ...out, kind: "question" }],
+      }),
+    ]);
+    render(<FrontDesk />);
+    for (const name of [
+      "Finished: has an answer to send",
+      "Closed: has an answer to send",
+      "Underway: has a question to send, for Sanne",
+    ]) {
+      const fig = screen.getByRole("button", { name });
+      expect(fig).toHaveTextContent("\u2709");
+      const card = within(fig.parentElement!);
+      expect(
+        card.getByText("Waits to be sent: Which **page**?"),
+      ).toBeInTheDocument();
+      expect(card.getByRole("button", { name: /^Open/ })).toBeInTheDocument();
+    }
   });
 
   it("shows six figures and opens the list from the rest", async () => {

@@ -207,7 +207,15 @@ describe("jobStore", () => {
         job("a", { outgoing: [{ ...out, state: "failed" }] }),
         job("b"),
       ]);
-      expect(pings()).toEqual([["Needs you", "Job a: Which page?"]]);
+      const answer = { ...out, id: "p", kind: "answer" as const, text: "Yes" };
+      store().applyJobs([
+        job("a"),
+        job("b", { state: "ready", outgoing: [answer] }),
+      ]);
+      expect(pings()).toEqual([
+        ["Needs you", "Job a: Which page?"],
+        ["Needs you", "Job b: Yes"],
+      ]);
     });
 
     it("is quiet in front of the window, with the setting off, and at startup", () => {

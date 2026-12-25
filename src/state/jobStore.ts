@@ -106,10 +106,13 @@ function notifyJobs(before: Record<JobId, JobSummary>, jobs: JobSummary[]) {
   for (const job of jobs) {
     const was = before[job.id]?.state;
     if (was === undefined) continue;
-    // The agent waits for a question that only goes out once the user sends it.
+    // A message for a colleague that only goes out once the user sends it: with
+    // a result it says more than that there is one.
     const out = unsent(job);
-    if (out?.kind === "question" && unsent(before[job.id])?.id !== out.id)
+    if (out && unsent(before[job.id])?.id !== out.id) {
       notifyAssistant("Needs you", `${job.title}: ${out.text}`);
+      continue;
+    }
     if (was === job.state) continue;
     if (job.state === "needsYou")
       notifyAssistant(

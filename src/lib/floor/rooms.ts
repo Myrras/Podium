@@ -22,7 +22,7 @@ import { useProjectStore } from "../../state/projectStore";
 import { useScratchpadStore } from "../../state/scratchpadStore";
 import { useTodoStore } from "../../state/todoStore";
 import { useWorktreeStore } from "../../state/worktreeStore";
-import { jobOfProcess } from "../jobs";
+import { jobOfProcess, unsent } from "../jobs";
 import { pillState } from "../processStatus";
 import { subagentProcess } from "../subagents";
 import { botVariants } from "./botVariant";
@@ -54,11 +54,12 @@ export function deskState(
   }
 }
 
-/** The desk of a job: its question to the user counts whatever its agent does. */
+/** The desk of a job: what waits for the user counts whatever its agent does. */
 export const jobDeskState = (
   job: JobSummary | null | undefined,
   agent: DeskState,
-): DeskState => (job?.state === "needsYou" ? "needs" : agent);
+): DeskState =>
+  job && (job.state === "needsYou" || unsent(job)) ? "needs" : agent;
 
 export const deskKey = (d: DeskModel): JobId | ProcessId =>
   d.job ? d.job.id : d.process!.id;

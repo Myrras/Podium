@@ -11,7 +11,7 @@ import { DESK_H } from "../../lib/floor/geometry";
 import { jobMenu } from "../../lib/floor/menus";
 import { jobDeskState } from "../../lib/floor/rooms";
 import { personSheet } from "../../lib/floor/sprites";
-import { askerOf } from "../../lib/jobs";
+import { askerOf, SEND_MARK, toSend } from "../../lib/jobs";
 import { useContextMenu } from "../../lib/useContextMenu";
 import { UNTRACKED_ACTIVITY } from "../../state/agentActivityStore";
 import { useFloorStore } from "../../state/floorStore";
@@ -56,10 +56,11 @@ export function JobDesk({
   const menu = useContextMenu(followCamera);
   const asker = askerOf(job);
   const starting = onItsWay(job);
-  const state = stateText(job);
-  const review = job.state === "ready";
+  const message = toSend(job);
+  const state = message ?? stateText(job);
+  const review = job.state === "ready" && !message;
   // What a gone agent said last is no longer so.
-  const live = starting || review || job.state === "needsYou";
+  const live = !message && (starting || review || job.state === "needsYou");
   const label = (live && job.statusLine) || state;
   const name = [job.title, state, asker && `for ${asker}`]
     .filter(Boolean)
@@ -90,6 +91,11 @@ export function JobDesk({
             variant={variant}
           />
           {asker && <Asker />}
+          {message && (
+            <span className={`${styles.mark} ${styles.ask}`} aria-hidden="true">
+              {SEND_MARK}
+            </span>
+          )}
           {review && (
             <span
               className={`${styles.mark} ${styles.check}`}

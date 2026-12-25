@@ -13,7 +13,7 @@ import {
 } from "../../state/agentActivityStore";
 import { useFloorStore } from "../../state/floorStore";
 import { useProcessStore } from "../../state/processStore";
-import { asking, colleague, job } from "../jobs/testJobs";
+import { asking, colleague, job, outgoing } from "../jobs/testJobs";
 import { Desk } from "./Desk";
 
 vi.mock("../../lib/floor/menus", async (orig) => ({
@@ -376,6 +376,18 @@ describe("Desk of a job", () => {
     expect(screen.getByRole("button", DESK)).toHaveAttribute(
       "data-overlay",
       "review",
+    );
+  });
+
+  it("shows a message that waits to be sent, whatever the agent does", () => {
+    seed({ activity: "idle" });
+    const { container } = show({ state: "ready", outgoing: [outgoing()] });
+    expect(container).toHaveTextContent("\u2709");
+    expect(container).not.toHaveTextContent("✓");
+    expect(screen.getByText("an answer to send")).toBeTruthy();
+    expect(screen.getByRole("button", DESK)).toHaveAttribute(
+      "data-state",
+      "needs",
     );
   });
 

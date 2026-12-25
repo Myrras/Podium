@@ -117,7 +117,8 @@ Settings > General > Appearance > View.
 - **Front desk.** The assistant sits in the bottom-right corner of the map, and
   it is where [jobs](#the-personal-assistant) start and come back: type one and
   press Enter. The figures are the jobs that need you (**?** a question, **✓** a
-  result; a colleague's job carries their name); hover one to answer it, or
+  result, **✉** a message for a colleague that you still have to send; a
+  colleague's job carries their name); hover one to answer it, or
   click it to open the job. When a new job gets its project, a paper flies to
   that room. The tray holds the finished jobs, with **Reopen**. Past six,
   **+N** opens the full list. The desk's power button turns the assistant on or

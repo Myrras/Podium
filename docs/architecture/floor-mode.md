@@ -178,9 +178,10 @@ layer. It is where jobs ([jobs.md](jobs.md)) start and come back.
   assistant on puts the project on it and gives it the focus (`startAgentIn`).
 - Queue (a list): one figure per job in `groupJobs().forYou` (questions, then
   results, longest waiting first). Six show; "+N" opens the `list` popover with
-  all of them.
+  all of them. The mark says why: a question, a message for a colleague that
+  waits to be sent (`toSend`), or a result.
 - A job figure's card (`JobBrief`, CSS hover or focus-within) holds the question
-  with `JobQuestion`, or the status line and Open; the figure itself calls
+  with `JobQuestion`, or that message or the status line and Open; the figure itself calls
   `openJob`. A colleague's job is a person sprite with their name. Hover and
   focus set `hoverDesk` to the agent's process id.
 - New questions are announced only here: one `QuestionAnnouncer` per job,
@@ -210,8 +211,9 @@ is cleared.
   job and process id, so an agent that starts or comes back sits down where the
   job stood. A dragged order saves both ids. `Room` keys a desk by its job, so
   `JobDesk` is swapped for `Desk` in the same slot.
-- **State.** `needsYou` counts as "needs" whatever the agent does. `ready` shows the review mark. The label is the status line, except
-  when the agent is gone.
+- **State.** `needsYou` and a message that waits to be sent count as "needs"
+  whatever the agent does; the second has its own mark and label. `ready` shows
+  the review mark. The label is the status line, except when the agent is gone.
 - **Click.** A job opens its thread (`openJob` → `JobModal`), an agent without a
   job its terminal. `JobModal` uses the terminal modal's card, with its own saved
   size (`job`). Esc closes it, except from the terminal.

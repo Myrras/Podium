@@ -76,6 +76,17 @@ export function unsent(job: JobSummary): Outgoing | undefined {
   );
 }
 
+/** That message in a few words; `null` when none waits, or a question does first. */
+export function toSend(job: JobSummary | null): string | null {
+  const out = job && job.question?.to !== "you" && unsent(job);
+  return out
+    ? `${out.kind === "question" ? "a question" : "an answer"} to send`
+    : null;
+}
+
+/** Marks a job with such a message, as a letter and never as an emoji. */
+export const SEND_MARK = "\u2709\ufe0e";
+
 /** Jobs by what they ask of the user. `order` is newest update first. */
 export function groupJobs(jobs: Jobs, order: JobId[]) {
   const all = order.flatMap((id) => jobs[id] ?? []);
