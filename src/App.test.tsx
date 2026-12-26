@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // jsdom leaves `navigator.platform` empty, so pin the platform explicitly;
@@ -20,6 +20,7 @@ const assistant = vi.hoisted(() => ({
   jobs: [] as unknown[],
   notices: [] as string[],
   setResult: true,
+  projects: [] as unknown[],
 }));
 
 // App wires up IPC on mount; jsdom has no Tauri bridge, so stub it out.
@@ -42,7 +43,9 @@ const invoke = vi.hoisted(() =>
                   ? true
                   : cmd === "assistant_enabled_set"
                     ? assistant.setResult
-                    : [],
+                    : cmd === "project_list"
+                      ? assistant.projects
+                      : [],
     ),
   ),
 );
@@ -80,6 +83,7 @@ import { useAssistantStore } from "./state/assistantStore";
 import { useFloorStore } from "./state/floorStore";
 import { useJobStore } from "./state/jobStore";
 import { useLayoutStore } from "./state/layoutStore";
+import { useProjectStore } from "./state/projectStore";
 import { useRoutineStore } from "./state/routineStore";
 import { useToastStore } from "./state/toastStore";
 import App from "./App";
@@ -93,6 +97,8 @@ beforeEach(() => {
   assistant.subagents = [];
   assistant.setResult = true;
   assistant.jobs = [];
+  assistant.projects = [];
+  useProjectStore.setState({ projects: [] });
   useAssistantStore.setState({ subagents: [], enabled: true });
   useLayoutStore.setState({ openSubagent: null, mode: null, openBoard: null });
   invoke.mockClear();
@@ -241,6 +247,58 @@ describe("App", () => {
         expect(invoke).toHaveBeenCalledWith(list);
       expect(useJobStore.getState().resyncs).toBe(resyncs + n + 1);
     }
+  });
+
+  it("loads projects, processes and what a project holds after missed events only", async () => {
+    render(<App />);
+    const handler = () =>
+      vi
+        .mocked(listen)
+        .mock.calls.find(([name]) => name === "events:missed")?.[1];
+    await waitFor(() => expect(handler()).toBeDefined());
+    // Startup has its own pulls; let them finish.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const project = (id: string) => ({
+      id,
+      name: "Webshop",
+      root: `/fake/${id}`,
+      iconInitials: "WS",
+      configError: null,
+      renamed: false,
+      sections: {
+        todos: true,
+        terminals: true,
+        worktrees: true,
+        scratchpads: true,
+        issues: false,
+      },
+      color: null,
+      nativeInWslMode: false,
+    });
+    assistant.projects = [project("proj-1")];
+
+    invoke.mockClear();
+    window.dispatchEvent(new Event("focus"));
+    expect(invoke).not.toHaveBeenCalledWith("project_list");
+    expect(invoke).not.toHaveBeenCalledWith("process_list", expect.anything());
+
+    // Closed while the event about it was lost.
+    act(() => {
+      useProjectStore.setState({ projects: [project("proj-2")] });
+      useLayoutStore.setState({ openBoard: { projectId: "proj-2" } });
+    });
+    handler()?.({ event: "events:missed", id: 0, payload: null });
+    expect(invoke).toHaveBeenCalledWith("project_list");
+    expect(invoke).toHaveBeenCalledWith("process_list", { projectId: null });
+    for (const list of ["todo_list", "scratchpad_list", "worktree_list"])
+      await waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith(list, { projectId: "proj-1" }),
+      );
+    expect(invoke).toHaveBeenCalledWith("issues_board_cached", {
+      projectId: "proj-1",
+      mine: true,
+    });
+    expect(useLayoutStore.getState().openBoard).toBeNull();
   });
 
   it("follows the routines", async () => {

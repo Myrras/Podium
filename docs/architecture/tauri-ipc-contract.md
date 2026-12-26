@@ -247,7 +247,7 @@ output never travels this path).
 | `jobs:changed` | `{jobs: JobSummary[]}` (all of them, newest update first) |
 | `jobs:entry` | `{jobId, entry: ThreadEntry}` (follows its `jobs:changed`) |
 | `routines:changed` | `{routines: Routine[]}` (all of them; after the `jobs:changed` it follows from) |
-| `events:missed` | none; the forwarder fell behind and dropped events. The UI loads its helpers, jobs and open thread again, as it does when the window comes back |
+| `events:missed` | none; the forwarder fell behind and dropped events. The UI loads its helpers, jobs, open thread and routines again, as it does when the window comes back. Only after this event also the projects, processes, and per open project its to-dos, scratchpads, worktrees and board |
 | `assistant:event` | a bare, `type`-tagged `AssistantEvent` ([the assistant](assistant-rules-and-check.md)) |
 
 ## Field casing

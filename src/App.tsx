@@ -83,6 +83,33 @@ function resync() {
   void useRoutineStore.getState().load();
 }
 
+/** Drop what belongs to a project that is closed. */
+function dropProject(projectId: string) {
+  useTodoStore.getState().dropProject(projectId);
+  useScratchpadStore.getState().dropProject(projectId);
+  useWorktreeStore.getState().dropProject(projectId);
+  useIssueStore.getState().dropProject(projectId);
+  const layout = useLayoutStore.getState();
+  if (layout.openBoard?.projectId === projectId) layout.clearOpenBoard();
+}
+
+/** The rest that events keep up to date. Not for each focus: it runs git per project. */
+async function reload() {
+  const before = useProjectStore.getState().projects;
+  void useProcessStore.getState().refresh();
+  void useProjectStore.getState().refreshRecents();
+  await useProjectStore.getState().refresh();
+  const { projects } = useProjectStore.getState();
+  for (const { id } of before)
+    if (!projects.some((p) => p.id === id)) dropProject(id);
+  for (const { id } of projects) {
+    void useTodoStore.getState().refresh(id);
+    void useScratchpadStore.getState().refresh(id);
+    void useWorktreeStore.getState().refresh(id);
+    void useIssueStore.getState().hydrate(id);
+  }
+}
+
 export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settingsRequest = useSettingsRequestStore((s) => s.request);
@@ -156,13 +183,7 @@ export default function App() {
       onProjectClosed((e) => {
         void useProjectStore.getState().refresh();
         void useProcessStore.getState().refresh();
-        useTodoStore.getState().dropProject(e.projectId);
-        useScratchpadStore.getState().dropProject(e.projectId);
-        useWorktreeStore.getState().dropProject(e.projectId);
-        useIssueStore.getState().dropProject(e.projectId);
-        const layout = useLayoutStore.getState();
-        if (layout.openBoard?.projectId === e.projectId)
-          layout.clearOpenBoard();
+        dropProject(e.projectId);
       }),
       onTodosChanged((e) => void useTodoStore.getState().refresh(e.projectId)),
       onScratchpadsChanged(
@@ -178,7 +199,10 @@ export default function App() {
       onRoutinesChanged((e) =>
         useRoutineStore.getState().applyRoutines(e.routines),
       ),
-      onEventsMissed(resync),
+      onEventsMissed(() => {
+        resync();
+        void reload();
+      }),
       // The backend blocked a quit because agents/terminals are still
       // running — surface the warning so the user can confirm or cancel.
       onWindowCloseRequested(() => setCloseWarnOpen(true)),
