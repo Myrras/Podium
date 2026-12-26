@@ -24,7 +24,7 @@ import {
   type ThreadEntry,
 } from "../ipc/jobs";
 import type { Attachment, ProjectId } from "../ipc/types";
-import { unsent } from "../lib/jobs";
+import { asksYou, unsent } from "../lib/jobs";
 import { draftAsks } from "../lib/routines";
 import { notifyAssistant } from "../lib/notify";
 import { viewedAgentId } from "./agentActivityStore";
@@ -64,6 +64,8 @@ interface JobStoreState {
   threads: Record<JobId, ThreadEntry[]>;
   /** Whether a whole list has come in yet, from a `load` or a snapshot. */
   loaded: boolean;
+  /** Every question and proposal a job has had for the user, by id. */
+  asked: Set<string>;
   /** A job to open in the assistant panel, asked for from elsewhere. */
   wanted: JobId | null;
   /** Load the list (on app start). */
@@ -140,6 +142,7 @@ function withJobs(s: JobStoreState, list: JobSummary[]) {
   const threads = Object.entries(s.threads).filter(([id]) => jobs[id]);
   return {
     loaded: true,
+    asked: new Set([...s.asked, ...list.flatMap((j) => asksYou(j) ?? [])]),
     jobs,
     order: list.map((j) => j.id),
     threads: Object.fromEntries(threads),
@@ -147,12 +150,13 @@ function withJobs(s: JobStoreState, list: JobSummary[]) {
 }
 
 /**
- * One ping per job that starts to need the user: on the desktop while they are
- * elsewhere, else a toast unless the job is on screen. The first list is no
- * news: the window (re)loaded, and the user was told before. A job that is new after that is, unless they have seen it.
+ * One ping per job that starts to need the user, and per new thing it asks:
+ * on the desktop while they are elsewhere, else a toast unless the job is on
+ * screen. The first list is no news: the window (re)loaded, and the user was
+ * told before. A job that is new after that is, unless they have seen it.
  */
 function notifyJobs(
-  { loaded, jobs: before }: JobStoreState,
+  { loaded, jobs: before, asked }: JobStoreState,
   jobs: JobSummary[],
 ) {
   // The "Desktop notifications" setting.
@@ -171,7 +175,10 @@ function notifyJobs(
       notifyAssistant("Needs you", `${job.title}: ${out.text}`, !front);
       continue;
     }
-    if (was?.state === job.state) continue;
+    // A job that waits already can ask something new. What it asked before
+    // and comes back is no news: the user is at it.
+    const asks = job.state === "needsYou" ? asksYou(job) : undefined;
+    if (asks ? asked.has(asks) : was?.state === job.state) continue;
     if (job.state === "needsYou")
       notifyAssistant(
         "Needs you",
@@ -204,6 +211,7 @@ export const useJobStore = create<JobStoreState>((set, get) => ({
   order: [],
   threads: {},
   loaded: false,
+  asked: new Set(),
   wanted: null,
 
   load: async () => {

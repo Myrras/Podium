@@ -58,6 +58,7 @@ beforeEach(() => {
     order: [],
     threads: {},
     loaded: false,
+    asked: new Set(),
   });
   useToastStore.setState({ toasts: [] });
 });
@@ -279,6 +280,11 @@ describe("jobStore", () => {
       expect(pings()).toEqual(told);
     });
 
+    const question = (id: string, text = "Which one?") => ({
+      state: "needsYou" as const,
+      question: { id, text, options: [], to: "you" as const },
+    });
+
     it("only toasts in front of the window, and tells that once", () => {
       focus(true);
       const out = {
@@ -328,6 +334,54 @@ describe("jobStore", () => {
         job("b", { state: "ready", agent }),
       ]);
       expect(pings()).toHaveLength(2);
+    });
+
+    it("tells what a job that already waits asks anew", () => {
+      const routineDraft = {
+        id: "d",
+        action: "off" as const,
+        routine: { id: "r", name: "Shop" },
+      };
+      store().applyJobs([job("a", question("q1")), job("b")]);
+      store().applyJobs([job("a", question("q2", "And now?")), job("b")]);
+      store().applyJobs([
+        job("a", { state: "needsYou", routineDraft }),
+        job("b"),
+      ]);
+      expect(pings()).toEqual([
+        ["Needs you", "Job a: Which one?", true],
+        ["Needs you", "Job a: And now?", true],
+        ["Needs you", "Job a: Switch off the routine “Shop”?", true],
+      ]);
+    });
+
+    it("tells nothing about a changed question or one that comes back", () => {
+      const routineDraft = {
+        id: "d",
+        action: "off" as const,
+        routine: { id: "r", name: "Shop" },
+      };
+      const drafts = (name: string) =>
+        job("b", {
+          state: "needsYou",
+          routineDraft: { ...routineDraft, routine: { id: "r", name } },
+        });
+      store().applyJobs([job("a", question("q1")), drafts("Shop")]);
+      store().applyJobs([job("a", question("q1", "Which?")), drafts("Blog")]);
+      expect(pings()).toHaveLength(2);
+
+      // Put aside for a colleague's question, and back once that is answered.
+      store().applyJobs([job("a", question("held")), drafts("Blog")]);
+      expect(pings()).toHaveLength(3);
+      store().applyJobs([job("a", question("q1")), drafts("Blog")]);
+      // The same after it was off the job for a moment.
+      store().applyJobs([job("a"), drafts("Blog")]);
+      store().applyJobs([job("a", question("q1")), drafts("Blog")]);
+      expect(pings().map(([, body]) => body)).toEqual([
+        "Job a: Which one?",
+        "Job b: Switch off the routine “Shop”?",
+        "Job a: Which one?", // the colleague's, `held`
+      ]);
     });
 
     it("is quiet with the setting off and at startup", () => {

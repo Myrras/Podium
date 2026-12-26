@@ -415,7 +415,8 @@ place.
   read your other conversations.
 - **Desktop notifications** — Settings → Assistant → Notifications → "Desktop
   notifications". A job that needs you or has its result notifies you (toast,
-  system notification and sound). With Podium in front that is a toast only, and nothing for the job on screen.
+  system notification and sound), also when a job that waits asks something new.
+  With Podium in front that is a toast only, and nothing for the job on screen.
   So do, for an agent without a job, a question, a crash and work that is
   finished. The agent you are looking at stays quiet: the window is in front and
   its terminal is showing. Switched off, a terminal or agent that waits for input
