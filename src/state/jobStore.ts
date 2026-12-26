@@ -27,6 +27,7 @@ import type { Attachment, ProjectId } from "../ipc/types";
 import { unsent } from "../lib/jobs";
 import { draftAsks } from "../lib/routines";
 import { notifyAssistant } from "../lib/notify";
+import { viewedAgentId } from "./agentActivityStore";
 import { useAssistantStore } from "./assistantStore";
 import { keepDraft, useDraftStore } from "./draftStore";
 import { toastError } from "./toastStore";
@@ -43,6 +44,17 @@ let entryGen = 0;
 /** The latest `load`, and `loadThread` per job: only its answer counts. */
 let lastLoad = 0;
 const lastThreadLoad = new Map<JobId, number>();
+
+/** The job whose thread is open. Nothing renders from it. */
+let openThread: JobId | null = null;
+
+/** A job's thread is on screen; call the result when it no longer is. */
+export function watchJob(id: JobId): () => void {
+  openThread = id;
+  return () => {
+    if (openThread === id) openThread = null;
+  };
+}
 
 interface JobStoreState {
   jobs: Record<JobId, JobSummary>;
@@ -135,26 +147,28 @@ function withJobs(s: JobStoreState, list: JobSummary[]) {
 }
 
 /**
- * One desktop ping per job that starts to need the user, while they are
- * elsewhere. The first list is no news: the window (re)loaded, and the user was
- * told before. A job that is new after that is, unless they have seen it.
+ * One ping per job that starts to need the user: on the desktop while they are
+ * elsewhere, else a toast unless the job is on screen. The first list is no
+ * news: the window (re)loaded, and the user was told before. A job that is new after that is, unless they have seen it.
  */
 function notifyJobs(
   { loaded, jobs: before }: JobStoreState,
   jobs: JobSummary[],
 ) {
-  if (!loaded) return;
   // The "Desktop notifications" setting.
-  if (document.hasFocus() || !useAssistantStore.getState().desktopNotifications)
-    return;
+  if (!loaded || !useAssistantStore.getState().desktopNotifications) return;
+  const front = document.hasFocus();
+  const viewed = viewedAgentId();
   for (const job of jobs) {
     const was = before[job.id];
     if (!was && job.seen) continue;
+    if (front && job.id === openThread) continue;
+    if (viewed !== null && job.agent?.processId === viewed) continue;
     // A message for a colleague that only goes out once the user sends it: with
     // a result it says more than that there is one.
     const out = unsent(job);
     if (out && (!was || unsent(was)?.id !== out.id)) {
-      notifyAssistant("Needs you", `${job.title}: ${out.text}`);
+      notifyAssistant("Needs you", `${job.title}: ${out.text}`, !front);
       continue;
     }
     if (was?.state === job.state) continue;
@@ -167,8 +181,10 @@ function notifyJobs(
         ]
           .filter(Boolean)
           .join(": "),
+        !front,
       );
-    else if (job.state === "ready") notifyAssistant("Result ready", job.title);
+    else if (job.state === "ready")
+      notifyAssistant("Result ready", job.title, !front);
   }
 }
 

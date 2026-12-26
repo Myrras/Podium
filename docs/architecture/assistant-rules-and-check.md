@@ -67,11 +67,15 @@ system notification do not:
 
 | What | From | Not when |
 | ---- | ---- | -------- |
-| a job needs the user, has its result or has a message to send | `jobStore.ts`, once; also for a job it first hears of after missed events | the window is in front, it is the first list after the window loads, or that new job is `seen` |
+| a job needs the user, has its result or has a message to send | `jobStore.ts`, once; also for a job it first hears of after missed events | it is the first list after the window loads, that new job is `seen`, or the user looks at it |
 | a process waits at a prompt | `agentActivityStore.ts`, once per episode | the user views it, or notifications are on and it is on a job (that says so itself), unless the job waits for a colleague |
 | an agent crashed | `noteCrash` in `agentActivityStore.ts`, on `process:status` | the same |
 | an agent without a job finished | `agentFinished` | the user views it; a second one within a minute (its to-do and its result) |
 | the check keeps failing | `sweepFailed` | never: with notifications off it is a toast in the window |
+
+With the window in front the news of a job is a toast in the window only, and
+nothing for the job the user looks at: its thread is open (`watchJob`) or its
+agent is viewed.
 
 **Viewing** is what keeps Podium quiet about the agent the user is looking at, in
 the work area or in the thread of a job. The frontend's activity monitor reports

@@ -276,6 +276,25 @@ describe("JobThread", () => {
     ).toBeInTheDocument();
   });
 
+  it("is not told about while its thread is open", async () => {
+    useAssistantStore.setState({ desktopNotifications: true });
+    useJobStore.setState({ loaded: true });
+    seed();
+    const view = await open();
+    const apply = (over: Partial<JobSummary>) =>
+      act(() => useJobStore.getState().applyJobs([job(over)]));
+    apply({
+      state: "needsYou",
+      question: { id: "q", text: "Which one?", options: [], to: "you" },
+    });
+    expect(useToastStore.getState().toasts).toEqual([]);
+    view.unmount();
+    apply({ state: "ready", seen: false });
+    expect(useToastStore.getState().toasts).toMatchObject([
+      { message: "Result ready" },
+    ]);
+  });
+
   it("marks seen on opening and when a result arrives", async () => {
     seed();
     await open();

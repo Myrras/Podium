@@ -18,7 +18,7 @@ import { subagentProcess } from "../../lib/subagents";
 import { watchInThread } from "../../state/agentActivityStore";
 import { useAssistantStore } from "../../state/assistantStore";
 import { useDraft, useDraftStore } from "../../state/draftStore";
-import { useJobStore } from "../../state/jobStore";
+import { useJobStore, watchJob } from "../../state/jobStore";
 import { useProcessStore } from "../../state/processStore";
 import { CloseIcon, SendIcon } from "../icons";
 import { Markdown } from "../Markdown";
@@ -86,6 +86,8 @@ function Thread({
 
   const exists = !!job;
   const unseen = !!job && !job.seen;
+
+  useEffect(() => watchJob(id), [id]);
 
   useEffect(() => {
     if (exists) void loadThread(id);
