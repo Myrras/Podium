@@ -355,6 +355,14 @@ Any failure is a `podium` entry in plain words plus a question with `Try again`
 and the open projects. A job that a previous run left without an agent gets the
 same question at startup; nothing starts unasked.
 
+A save of `jobs.json` that fails does not leave a job `starting`. A status line
+that cannot be saved, and the note about rules left out, are only logged. Any
+other error gives the same question, or ends a run of a routine as failed
+(`say_not_started`). While that cannot be saved either, it is tried again every
+few seconds, until it is, the job has an agent or a question or is gone, or
+Podium quits. The job counts as being dispatched all that time, so what is
+written meanwhile goes into the thread and starts no second agent.
+
 **The router** is `claude -p` on Haiku with no tools, MCP servers, hooks or
 `CLAUDE.md`, in an empty folder (`router-workspace`): 25 seconds a try, two
 tries, killed at shutdown, at most 3 at a time. It gets the thread without what is
