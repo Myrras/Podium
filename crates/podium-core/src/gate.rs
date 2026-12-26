@@ -8,7 +8,8 @@
 //! [`PATH`] on Podium's own server, with a key that only that one run knows.
 //! When Podium cannot be reached, the CLI refuses the call.
 
-use std::path::PathBuf;
+use std::ops::Deref;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
@@ -31,16 +32,35 @@ pub(crate) fn settings() -> Value {
     })
 }
 
-/// The 0600 MCP config of one run. Whoever makes it removes it.
-pub(crate) fn write_config(mcp: &McpConnectInfo, name: &str, key: &str) -> CoreResult<PathBuf> {
+/// The file of [`write_config`], removed when this is dropped.
+pub(crate) struct ConfigFile(PathBuf);
+
+impl Deref for ConfigFile {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for ConfigFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// The 0600 MCP config of one run, with its key: keep it until the session ended.
+pub(crate) fn write_config(mcp: &McpConnectInfo, name: &str, key: &str) -> CoreResult<ConfigFile> {
     let path = mcp.config_dir.join(format!("{name}.json"));
     let config = json!({ "mcpServers": { SERVER: {
         "type": "http",
         "url": format!("{}{PATH}", mcp.url.trim_end_matches('/')),
         "headers": { "Authorization": format!("Bearer {key}") },
     } } });
-    crate::agent::write_private(&path, &config.to_string())?;
-    Ok(path)
+    // Before the write, so a half-written file goes too.
+    let file = ConfigFile(path);
+    crate::agent::write_private(&file, &config.to_string())?;
+    Ok(file)
 }
 
 /// The CLI arguments that go with [`settings`].
