@@ -3444,12 +3444,11 @@ mod tests {
     #[cfg(unix)]
     mod fake_gh {
         use super::*;
-        use std::os::unix::fs::PermissionsExt;
+        use crate::test_exe::write_exe;
 
         fn script(dir: &Path, body: &str) -> String {
             let p = dir.join("gh");
-            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            write_exe(&p, &format!("#!/bin/sh\n{body}\n"));
             p.to_string_lossy().into_owned()
         }
 

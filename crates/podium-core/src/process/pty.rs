@@ -19,8 +19,12 @@ const LOCK_POISONED: &str = "pty lock poisoned";
 /// (`src-tauri`'s `terminal_default_command`): the wrapper shell execs an
 /// interactive shell, so the PTY child is that shell.
 pub const INTERACTIVE_SHELL_COMMAND: &str = "exec \"$SHELL\" -i";
-#[cfg(unix)]
+#[cfg(all(unix, not(test)))]
 const STOP_GRACE: Duration = Duration::from_secs(5);
+/// A login shell that is still starting ignores the SIGTERM, and many tests
+/// stop an agent that early: each of them would wait this long.
+#[cfg(all(unix, test))]
+const STOP_GRACE: Duration = Duration::from_millis(500);
 
 /// A chunk of raw PTY output tagged with its scrollback sequence number.
 #[derive(Debug, Clone)]
@@ -87,22 +91,17 @@ impl PtyProcess {
     #[cfg(windows)]
     fn build_command(spec: &ProcessSpec, wsl: Option<&WslBackend>) -> CoreResult<CommandBuilder> {
         if wsl.is_none() && matches!(spec.kind, ProcessKind::Agent { .. }) {
-            let mut tokens = crate::platform::parse_windows_argv(&spec.command).into_iter();
-            let program = tokens
-                .next()
-                .ok_or_else(|| CoreError::Pty("empty agent command".to_string()))?;
-            // Resolve to an absolute path ourselves: portable-pty's own
+            // Resolved to an absolute path there: portable-pty's own
             // Windows PATH search accepts the first same-named *directory*
             // it finds as readily as a real executable, which makes
             // `CreateProcessW` fail with `ERROR_ACCESS_DENIED` when a CLI's
             // own data folder (e.g. Claude Code's `%LOCALAPPDATA%\claude\`)
             // sits earlier in `PATH` than its actual binary. See
             // `platform::resolve_windows_executable`.
-            let program = crate::platform::resolve_windows_executable(&program);
+            let (program, args) = crate::platform::windows_command(&spec.command)?;
+            crate::platform::check_batch_args(&program, &args)?;
             let mut cmd = CommandBuilder::new(program);
-            for arg in tokens {
-                cmd.arg(arg);
-            }
+            cmd.args(args);
             return Ok(cmd);
         }
         Self::shell_command(spec, wsl)
@@ -286,10 +285,56 @@ impl PtyProcess {
     }
 
     pub fn write(&self, bytes: &[u8]) -> CoreResult<()> {
+        self.write_counted(bytes).map_err(|(_, e)| e.into())
+    }
+
+    /// [`Self::write`]; an error also says how many bytes went in before it.
+    pub(crate) fn write_counted(&self, bytes: &[u8]) -> Result<(), (usize, std::io::Error)> {
         let mut writer = self.writer.lock().expect(LOCK_POISONED);
-        writer.write_all(bytes)?;
-        writer.flush()?;
-        Ok(())
+        let mut written = 0;
+        while written < bytes.len() {
+            match writer.write(&bytes[written..]) {
+                Ok(0) => return Err((written, std::io::ErrorKind::WriteZero.into())),
+                Ok(n) => written += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err((written, e)),
+            }
+        }
+        writer.flush().map_err(|e| (written, e))
+    }
+
+    /// The next write fails after `takes` bytes; later ones work again.
+    #[cfg(all(test, unix))]
+    pub(crate) fn fail_next_write(&self, takes: usize) {
+        struct Failing {
+            to: Box<dyn Write + Send>,
+            left: Option<usize>,
+        }
+        impl Write for Failing {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                match self.left {
+                    Some(0) => {
+                        self.left = None;
+                        Err(std::io::Error::other("broken on purpose"))
+                    }
+                    Some(left) => {
+                        let n = self.to.write(&bytes[..left.min(bytes.len())])?;
+                        self.left = Some(left - n);
+                        Ok(n)
+                    }
+                    None => self.to.write(bytes),
+                }
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.to.flush()
+            }
+        }
+        let mut writer = self.writer.lock().expect(LOCK_POISONED);
+        let to = std::mem::replace(&mut *writer, Box::new(std::io::sink()));
+        *writer = Box::new(Failing {
+            to,
+            left: Some(takes),
+        });
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> CoreResult<()> {

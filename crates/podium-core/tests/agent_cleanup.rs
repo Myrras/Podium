@@ -5,11 +5,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::{TimeDelta, Utc};
 use podium_core::agent::cleanup;
 use podium_core::{
     AgentCleanupConfig, Orchestrator, PodiumEvent, ProcessId, ProcessKind, ProcessSpec,
     ProcessStatus, ProjectId, RestartPolicy,
 };
+use tokio::sync::broadcast::Receiver;
 use tokio::time::{sleep, timeout};
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -68,6 +70,28 @@ async fn wait_for(
     .expect("process never reached the expected state");
 }
 
+/// Until agent `id` is taken off the list: how often it exited before that, and
+/// how long after its last exit it went.
+async fn removal(rx: &mut Receiver<PodiumEvent>, id: ProcessId) -> (usize, TimeDelta) {
+    let mut exits = Vec::new();
+    loop {
+        let event = timeout(TEST_TIMEOUT, rx.recv()).await;
+        match event.expect("never removed").unwrap() {
+            PodiumEvent::ProcessStatusChanged {
+                process_id,
+                status: ProcessStatus::Exited { at, .. },
+                ..
+            } if process_id == id => exits.push(at),
+            PodiumEvent::ProcessRemoved { process_id, .. } => {
+                assert_eq!(process_id, id, "only the agent is removed");
+                let last = exits.last().expect("removed before its exit");
+                return (exits.len(), Utc::now() - last);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn exited(status: Option<ProcessStatus>) -> bool {
     matches!(status, Some(ProcessStatus::Exited { .. }))
 }
@@ -97,40 +121,18 @@ async fn an_exited_agent_goes_after_the_window_and_terminals_and_services_stay()
     for id in [agent_id, terminal, service] {
         orch.start_process(id).await.unwrap();
     }
-    wait_for(&orch, agent_id, exited).await;
-    // Not before the window is up.
-    assert!(
-        exited(status_of(&orch, agent_id)),
-        "agent removed right at its exit"
-    );
+    // The exit — what a crash item is filed from — is published before the
+    // removal.
+    let (_, after) = removal(&mut rx, agent_id).await;
+    assert!(after >= TimeDelta::milliseconds(300), "{after}");
+    assert_eq!(status_of(&orch, agent_id), None);
 
-    wait_for(&orch, agent_id, |s| s.is_none()).await;
     // Well past the window, the terminal and the service are still there.
+    wait_for(&orch, terminal, exited).await;
+    wait_for(&orch, service, exited).await;
     sleep(Duration::from_millis(500)).await;
     assert!(exited(status_of(&orch, terminal)));
     assert!(exited(status_of(&orch, service)));
-
-    // The exit — what the assistant's exit nudge reacts to — is published
-    // before the removal.
-    let mut exit_at = None;
-    let mut removed_at = None;
-    let mut seen = 0;
-    while let Ok(event) = rx.try_recv() {
-        match event {
-            PodiumEvent::ProcessStatusChanged {
-                process_id,
-                status: ProcessStatus::Exited { .. },
-                ..
-            } if process_id == agent_id => exit_at = Some(seen),
-            PodiumEvent::ProcessRemoved { process_id, .. } => {
-                assert_eq!(process_id, agent_id, "only the agent is removed");
-                removed_at = Some(seen);
-            }
-            _ => {}
-        }
-        seen += 1;
-    }
-    assert!(exit_at.unwrap() < removed_at.unwrap());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -138,34 +140,28 @@ async fn an_exited_agent_goes_after_the_window_and_terminals_and_services_stay()
 async fn a_restart_within_the_window_restarts_the_clock() {
     let dir = tempfile::tempdir().unwrap();
     let orch = Arc::new(Orchestrator::new());
-    // A 1 s window (5 × 200 ms); the agent runs 2 s once restarted, so its
-    // second exit comes well after the first one's window would have ended.
-    orch.set_agent_remove_exited_after(5).unwrap();
+    // A 1 s window (5 × 200 ms), from its restart on; the agent runs 2 s then,
+    // so its second exit comes after the first one's window would have ended.
+    orch.set_agent_remove_exited_after(0).unwrap();
     let project = open(&orch, dir.path()).await;
     let id = orch
         .add_process(project, spec(agent(), "sleep 2", dir.path()))
         .await
         .unwrap();
+    let mut rx = orch.subscribe_events();
     start_sweep(&orch, Duration::from_millis(200));
 
     orch.start_process(id).await.unwrap();
     orch.stop_process(id).await.unwrap();
     wait_for(&orch, id, exited).await;
-    sleep(Duration::from_millis(300)).await;
     orch.start_process(id).await.unwrap();
-    wait_for(&orch, id, |s| {
-        matches!(s, Some(ProcessStatus::Running { .. }))
-    })
-    .await;
+    orch.set_agent_remove_exited_after(5).unwrap();
 
-    // Running — through what would have been the end of the first window.
-    wait_for(&orch, id, exited).await;
-    // Exited again just now, so its clock starts over.
-    assert!(
-        exited(status_of(&orch, id)),
-        "removed on the first exit's clock"
-    );
-    wait_for(&orch, id, |s| s.is_none()).await;
+    // Running through what would have been the end of the first window, and its
+    // clock starts over at its second exit.
+    let (exits, after) = removal(&mut rx, id).await;
+    assert_eq!(exits, 2, "removed on the first exit's clock");
+    assert!(after >= TimeDelta::seconds(1), "{after}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

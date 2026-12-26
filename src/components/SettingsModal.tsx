@@ -2,14 +2,17 @@
  * App settings dialog with four tabs: General (appearance, terminal, and on
  * Windows the WSL backend), Agents
  * (per-adapter command override + default arguments, the argument merge
- * mode, and when exited agents are removed), Assistant (autonomy mode, proactive nudges, external polling), and
+ * mode, and when exited agents are removed), Assistant (autonomy mode, rules,
+ * desktop notifications, Slack and Teams, trusted colleagues), and
  * MCP (one-click registration of the stdio bridge with external clients like
  * Claude Code and Auggie).
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import { Whereabouts } from "./jobs/Whereabouts";
 import { Modal } from "./Modal";
+import { RulesSection } from "./RulesSection";
 import { useThemeStore, type ThemeMode } from "../state/themeStore";
 import { useSettingsStore } from "../state/settingsStore";
 import {
@@ -19,10 +22,14 @@ import {
 import { useAssistantStore } from "../state/assistantStore";
 import { useIssueStore } from "../state/issueStore";
 import { useLayoutStore } from "../state/layoutStore";
-import { AUTONOMY_LABELS } from "./AssistantPane";
+import { looks, placeOf } from "../lib/jobs";
 import { isWindows } from "../lib/platform";
-import { isSubagentLive } from "../lib/subagents";
 import {
+  assistantColleagueAutoAnswer,
+  assistantColleagueRemove,
+  assistantColleaguesGet,
+  assistantColleagueTrust,
+  assistantOnItTextSet,
   agentSettingsGet,
   agentSettingsSetAdapter,
   agentSettingsSetDefaultAdapter,
@@ -44,10 +51,11 @@ import type {
   IssueProvider,
   AgentAdapterConfig,
   AgentSettingsDto,
-  AutonomyMode,
   BackendSettingsDto,
+  Colleagues,
   McpClientInfo,
   MergeMode,
+  SweepScopeEntry,
 } from "../ipc/types";
 import { toastSuccess, toastError } from "../state/toastStore";
 import { playNotifySound } from "../lib/notify";
@@ -120,11 +128,16 @@ function SettingToggle({
   label,
   help,
   value,
+  disabled,
+  action,
   onChange,
 }: {
   label: string;
   help?: string;
   value: boolean;
+  disabled?: boolean;
+  /** A control shown before the switch. */
+  action?: ReactNode;
   onChange: (v: boolean) => void;
 }) {
   return (
@@ -133,15 +146,19 @@ function SettingToggle({
         {label}
         {help && <small className={styles.rowHelp}>{help}</small>}
       </span>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={value}
-        className={styles.toggle}
-        data-on={value ? "true" : "false"}
-        onClick={() => onChange(!value)}
-        aria-label={label}
-      />
+      <span className={styles.clientActions}>
+        {action}
+        <button
+          type="button"
+          role="switch"
+          aria-checked={value}
+          className={styles.toggle}
+          data-on={value ? "true" : "false"}
+          disabled={disabled}
+          onClick={() => onChange(!value)}
+          aria-label={label}
+        />
+      </span>
     </div>
   );
 }
@@ -155,6 +172,9 @@ function McpClientCard({
   onClients: (clients: McpClientInfo[]) => void;
 }) {
   const [installing, setInstalling] = useState(false);
+  // No CLI: Podium adds itself to the app's config file instead.
+  const isApp = client.checkCommand === null;
+  const action = isApp ? "Add" : "Run";
 
   return (
     <div className={styles.clientCard}>
@@ -169,15 +189,23 @@ function McpClientCard({
             ? "Installed"
             : client.cliAvailable
               ? "Not installed"
-              : "CLI not found"}
+              : isApp
+                ? "App not found"
+                : "CLI not found"}
         </span>
       </div>
       <small className={styles.rowHelp}>
         {client.installed
-          ? "Podium is registered — agents in this client can use Podium's MCP tools."
+          ? isApp
+            ? "Podium is registered. The app can use Podium's MCP tools."
+            : "Podium is registered — agents in this client can use Podium's MCP tools."
           : client.cliAvailable
-            ? "Run the command below (or press Run) to register Podium."
-            : "Install the client's CLI first, then register Podium here."}
+            ? isApp
+              ? "Press Add to put this in the app's config file. Your other settings stay."
+              : "Run the command below (or press Run) to register Podium."
+            : isApp
+              ? "Install and open the app first, then register Podium here."
+              : "Install the client's CLI first, then register Podium here."}
       </small>
       <div className={styles.clientCommandRow}>
         <code className={styles.clientCommand}>{client.installCommand}</code>
@@ -201,16 +229,18 @@ function McpClientCard({
                 .finally(() => setInstalling(false));
             }}
           >
-            {installing ? "Running…" : "Run"}
+            {installing ? "Running…" : action}
           </button>
           <button
             type="button"
-            aria-label="Copy install command"
-            title="Copy install command"
+            aria-label={isApp ? "Copy config" : "Copy install command"}
+            title={isApp ? "Copy config" : "Copy install command"}
             onClick={() => {
               navigator.clipboard
                 .writeText(client.installCommand)
-                .then(() => toastSuccess("Command copied"))
+                .then(() =>
+                  toastSuccess(isApp ? "Config copied" : "Command copied"),
+                )
                 .catch(() => toastError("Failed to copy to clipboard"));
             }}
           >
@@ -219,8 +249,15 @@ function McpClientCard({
         </div>
       </div>
       <small className={styles.rowHelp}>
-        Check with <code>{client.checkCommand}</code>. If a stale{" "}
-        <code>podium</code> entry exists, Run replaces it automatically.
+        {isApp ? (
+          <>Restart the app to load the change.</>
+        ) : (
+          <>
+            Check with <code>{client.checkCommand}</code>.
+          </>
+        )}{" "}
+        If a stale <code>podium</code> entry exists, {action} replaces it
+        automatically.
       </small>
     </div>
   );
@@ -313,167 +350,387 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
   );
 }
 
+/** One scope list: a switch per row, remove, and an add input. */
+function ScopeList({
+  label,
+  addLabel,
+  placeholder,
+  entries,
+  onSave,
+}: {
+  label: string;
+  addLabel: string;
+  placeholder: string;
+  entries: SweepScopeEntry[];
+  onSave: (entries: SweepScopeEntry[]) => void;
+}) {
+  const [draft, setDraft] = useState("");
+  return (
+    <div className={styles.field} role="group" aria-label={label}>
+      <span className={styles.rowLabel}>{label}</span>
+      {entries.map((entry, i) => {
+        const name = [entry.id, entry.label].filter(Boolean).join(" ");
+        return (
+          <SettingToggle
+            // Index too: a hand-edited list may repeat an id.
+            key={`${entry.id} ${i}`}
+            label={name}
+            value={entry.enabled !== false}
+            onChange={(enabled) =>
+              onSave(entries.map((e, j) => (j === i ? { ...e, enabled } : e)))
+            }
+            action={
+              <button
+                type="button"
+                className="ghost"
+                aria-label={`Remove ${name}`}
+                onClick={() => onSave(entries.filter((_, j) => j !== i))}
+              >
+                Remove
+              </button>
+            }
+          />
+        );
+      })}
+      <form
+        className={styles.clientCommandRow}
+        onSubmit={(e) => {
+          e.preventDefault();
+          const id = draft.trim();
+          if (!id) return;
+          if (!entries.some((entry) => entry.id === id)) {
+            onSave([...entries, { id }]);
+          }
+          setDraft("");
+        }}
+      >
+        <input
+          aria-label={addLabel}
+          placeholder={placeholder}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+        />
+        <button type="submit" disabled={!draft.trim()}>
+          Add
+        </button>
+      </form>
+    </div>
+  );
+}
+
+/** In minutes, 0 = off. The backend runs no check more often than every 5. */
+const POLLING_INTERVALS = [0, 5, 10, 15, 30, 60];
+
 /**
- * Assistant tab: the same autonomy setting the chat panel's header exposes
- * (both mirror the one persisted value), whether Podium may nudge the
- * assistant unprompted, whether a message you send mid-turn waits its turn
- * or goes straight in, and the proactive external-source (Slack/Teams)
- * polling sweep's interval and per-source toggles.
+ * Assistant tab: whether a new job starts at once, the user's rules, desktop
+ * notifications, the external-source (Slack/Teams) check's interval and what it reads, and the
+ * colleagues whose requests start by themselves.
  */
 function AssistantTab() {
   const autonomy = useAssistantStore((s) => s.autonomy);
   const setAutonomy = useAssistantStore((s) => s.setAutonomy);
   const loadAutonomy = useAssistantStore((s) => s.loadAutonomy);
-  const proactive = useAssistantStore((s) => s.proactive);
-  const setProactivity = useAssistantStore((s) => s.setProactivity);
-  const loadProactivity = useAssistantStore((s) => s.loadProactivity);
+  const desktopNotifications = useAssistantStore((s) => s.desktopNotifications);
+  const setDesktopNotifications = useAssistantStore(
+    (s) => s.setDesktopNotifications,
+  );
+  const loadDesktopNotifications = useAssistantStore(
+    (s) => s.loadDesktopNotifications,
+  );
   const polling = useAssistantStore((s) => s.polling);
   const setPolling = useAssistantStore((s) => s.setPolling);
   const loadPolling = useAssistantStore((s) => s.loadPolling);
-  const newConversation = useAssistantStore((s) => s.newConversation);
-  // Queued or running sub-agents make a reset a question: their results
-  // would go to the new conversation, which may not be what the user wants.
-  const liveSubagents = useAssistantStore(
-    (s) => s.subagents.filter(isSubagentLive).length,
-  );
-  const [askKeep, setAskKeep] = useState(false);
-  // The question only stands while there is something to keep: once the last
-  // one ends (or is stopped from the panel) it is withdrawn, and the next
-  // Reset simply resets. Adjusted during render, not in an effect, so the
-  // box never shows a count of zero.
-  if (askKeep && liveSubagents === 0) setAskKeep(false);
-
-  function reset(stopSubagents: boolean) {
-    setAskKeep(false);
-    void newConversation(stopSubagents);
-  }
-
+  const pollingError = useAssistantStore((s) => s.pollingError);
+  // One stored earlier may be none of the choices.
+  const intervals = [
+    ...new Set([...POLLING_INTERVALS, polling?.intervalMinutes ?? 0]),
+  ].sort((a, b) => a - b);
   useEffect(() => {
     void loadAutonomy();
-    void loadProactivity();
+    void loadDesktopNotifications();
     void loadPolling();
-  }, [loadAutonomy, loadProactivity, loadPolling]);
+  }, [loadAutonomy, loadDesktopNotifications, loadPolling]);
 
   return (
     <>
       <section className={styles.section}>
-        <h3 className={styles.sectionLabel}>Autonomy</h3>
+        <h3 className={styles.sectionLabel}>New jobs</h3>
         <small className={styles.rowHelp}>
-          How much the assistant may do without asking. Anything it may not do
-          on its own shows up as a card to confirm in the chat.
+          Whether an agent starts on your job at once. One that only looks
+          something up always does.
         </small>
         <select
-          aria-label="Assistant autonomy"
-          value={autonomy}
-          onChange={(e) => void setAutonomy(e.target.value as AutonomyMode)}
+          aria-label="New jobs"
+          // "Ask before risky actions" of an older Podium also starts at once.
+          value={autonomy === "propose-all" ? "propose-all" : "full"}
+          onChange={(e) =>
+            void setAutonomy(
+              e.target.value === "propose-all" ? "propose-all" : "full",
+            )
+          }
         >
-          {Object.entries(AUTONOMY_LABELS).map(([mode, label]) => (
-            <option key={mode} value={mode}>
-              {label}
-            </option>
-          ))}
+          <option value="full">Start at once</option>
+          <option value="propose-all">Ask me first</option>
         </select>
       </section>
 
+      <RulesSection />
+
       <section className={styles.section}>
-        <h3 className={styles.sectionLabel}>Proactivity</h3>
+        <h3 className={styles.sectionLabel}>Notifications</h3>
         <SettingToggle
-          label="Let the assistant speak first"
-          help="When on, it reports agents that finished, crashed or look stuck, sweeps for lingering to-dos, and gives a day-start summary."
-          value={proactive}
-          onChange={(enabled) => void setProactivity(enabled)}
+          label="Desktop notifications"
+          help="When a job or an agent asks you something, has a result or crashes. Off, a process that waits for input is still shown in Podium. Does not affect the Slack/Teams check."
+          value={desktopNotifications}
+          onChange={(enabled) => void setDesktopNotifications(enabled)}
         />
       </section>
 
       <section className={styles.section}>
-        <h3 className={styles.sectionLabel}>External polling</h3>
+        <h3 className={styles.sectionLabel}>Slack and Teams</h3>
         <small className={styles.rowHelp}>
-          Periodically sweeps the sources below and only speaks up when
-          something needs your action. Each sweep runs in a separate Haiku
-          session, so a shorter interval costs proportionally more.
+          Only what you list here is checked. Every message that waits for you
+          becomes a job. A shorter interval costs more.
         </small>
-        <div className={styles.field}>
-          <label htmlFor="polling-interval">
-            Sweep interval, in minutes (0 = off)
-          </label>
-          <input
-            id="polling-interval"
-            type="number"
-            min={0}
-            value={polling.intervalMinutes}
-            onChange={(e) =>
-              void setPolling({
-                ...polling,
-                intervalMinutes: Math.max(0, Number(e.target.value) || 0),
-              })
-            }
-          />
-        </div>
-        <SettingToggle
-          label="Slack"
-          help="Lets a separate, cheaper routine check read your Slack messages and tell the assistant only when something needs you."
-          value={polling.slack}
-          onChange={(enabled) =>
-            void setPolling({ ...polling, slack: enabled })
-          }
-        />
-        <SettingToggle
-          label="Teams"
-          help="Lets a separate, cheaper routine check read your Teams messages and tell the assistant only when something needs you."
-          value={polling.teams}
-          onChange={(enabled) =>
-            void setPolling({ ...polling, teams: enabled })
-          }
-        />
-      </section>
-
-      <section className={styles.section}>
-        <h3 className={styles.sectionLabel}>Conversation</h3>
-        <small className={styles.rowHelp}>
-          Day to day you stay in the one ongoing session. Resetting starts a
-          fresh conversation; the assistant&apos;s memory is kept.
-        </small>
-        <button
-          type="button"
-          onClick={() => (liveSubagents > 0 ? setAskKeep(true) : reset(false))}
-        >
-          Reset conversation
-        </button>
-        {askKeep && (
-          <div
-            className={styles.confirmBox}
-            role="group"
-            aria-label="Sub-agents still running"
-          >
-            <p className={styles.confirmText}>
-              {liveSubagents === 1
-                ? "A sub-agent is still running or queued."
-                : `${liveSubagents} sub-agents are still running or queued.`}{" "}
-              Kept, they report into the new conversation.
-            </p>
+        {polling ? (
+          <>
+            <div className={styles.field}>
+              <label htmlFor="polling-interval">Check interval</label>
+              <select
+                id="polling-interval"
+                value={polling.intervalMinutes}
+                onChange={(e) =>
+                  void setPolling({
+                    ...polling,
+                    intervalMinutes: Number(e.target.value),
+                  })
+                }
+              >
+                {intervals.map((minutes) => (
+                  <option key={minutes} value={minutes}>
+                    {minutes === 0 ? "Off" : `Every ${minutes} minutes`}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <ScopeList
+              label="Slack channels"
+              addLabel="Add Slack channel"
+              placeholder="#release"
+              entries={polling.scope.slackChannels}
+              onSave={(slackChannels) =>
+                void setPolling({
+                  ...polling,
+                  scope: { ...polling.scope, slackChannels },
+                })
+              }
+            />
+            <ScopeList
+              label="Slack direct messages"
+              addLabel="Add Slack person"
+              placeholder="Jane Doe"
+              entries={polling.scope.slackPeople}
+              onSave={(slackPeople) =>
+                void setPolling({
+                  ...polling,
+                  scope: { ...polling.scope, slackPeople },
+                })
+              }
+            />
+            <ScopeList
+              label="Teams chats or people"
+              addLabel="Add Teams chat or person"
+              placeholder="Jane Doe"
+              entries={polling.scope.teams}
+              onSave={(teams) =>
+                void setPolling({
+                  ...polling,
+                  scope: { ...polling.scope, teams },
+                })
+              }
+            />
+          </>
+        ) : pollingError ? (
+          <>
+            <small className={styles.rowHelp} role="alert">
+              Could not load these settings: {pollingError}
+            </small>
             <div className={styles.editActions}>
-              <button type="button" onClick={() => setAskKeep(false)}>
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="danger"
-                onClick={() => reset(true)}
-              >
-                Stop them
-              </button>
-              <button
-                type="button"
-                className="primary"
-                onClick={() => reset(false)}
-              >
-                Keep running
+              <button type="button" onClick={() => void loadPolling()}>
+                Try again
               </button>
             </div>
-          </div>
+          </>
+        ) : (
+          <small className={styles.rowHelp}>Loading…</small>
         )}
       </section>
+
+      <ColleaguesSection />
     </>
+  );
+}
+
+const SOURCE_LABELS: Record<string, string> = {
+  slack: "Slack",
+  teams: "Teams",
+};
+
+/**
+ * The colleagues the user trusts. Only someone who wrote before can be added,
+ * by the job they asked for: an id is never typed.
+ */
+function ColleaguesSection() {
+  const [list, setList] = useState<Colleagues | null>(null);
+  const [adding, setAdding] = useState("");
+
+  const run = (change: Promise<Colleagues>) =>
+    void change
+      .then((next) => {
+        setList(next);
+        setAdding("");
+      })
+      .catch((e) => toastError(toIpcError(e).message));
+
+  useEffect(() => run(assistantColleaguesGet()), []);
+
+  const { trusted, known } = list ?? { trusted: [], known: [] };
+  const picked = known.find((k) => k.job === adding);
+  // An id is one of its source; the trusted list writes that in lower case.
+  const hasNamesake = (who: { name: string; source: string; id: string }) =>
+    [...trusted, ...known].some(
+      (o) =>
+        looks(o.name) === looks(who.name) &&
+        (o.id !== who.id ||
+          o.source.toLowerCase() !== who.source.toLowerCase()),
+    );
+  return (
+    <section className={styles.section}>
+      <h3 className={styles.sectionLabel}>Colleagues</h3>
+      <small className={styles.rowHelp}>
+        An agent starts at once on what these colleagues ask, and you are asked
+        first for everyone else. Either way it can only read until you allow
+        changes on the job.
+      </small>
+      {trusted.map((c) => {
+        const source = SOURCE_LABELS[c.source] ?? c.source;
+        const place = placeOf(c.source, c.conversation);
+        return (
+          <div
+            key={`${c.source} ${c.id}`}
+            className={styles.clientCard}
+            role="group"
+            aria-label={`${c.name} (${source})`}
+          >
+            <div className={styles.clientHeader}>
+              <span className={styles.clientName}>{c.name}</span>
+              <span className={styles.clientBadge}>{source}</span>
+              <div className={`${styles.clientActions} ${styles.pushRight}`}>
+                <button
+                  type="button"
+                  aria-label={`Remove ${c.name}`}
+                  onClick={() => run(assistantColleagueRemove(c.source, c.id))}
+                >
+                  Remove
+                </button>
+              </div>
+            </div>
+            <Whereabouts
+              source={c.source}
+              conversation={c.conversation}
+              person={c.id}
+            />
+            {hasNamesake(c) && <Namesake />}
+            {place === "direct message" ? (
+              <SettingToggle
+                label="Answers go out by themselves"
+                help="Only in this direct message. Short questions always go there by themselves."
+                value={c.autoAnswer}
+                onChange={(enabled) =>
+                  run(assistantColleagueAutoAnswer(c.source, c.id, enabled))
+                }
+              />
+            ) : (
+              <small className={styles.rowHelp}>
+                You trusted them in a {place ?? "place Podium does not know"},
+                so everything the agent writes waits for you.
+              </small>
+            )}
+          </div>
+        );
+      })}
+      {known.length > 0 ? (
+        <>
+          <form
+            className={styles.clientCommandRow}
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (adding) run(assistantColleagueTrust(adding));
+            }}
+          >
+            <select
+              aria-label="Colleague who wrote before"
+              value={adding}
+              onChange={(e) => setAdding(e.target.value)}
+            >
+              <option value="">Someone who wrote before…</option>
+              {known.map((k) => (
+                <option key={k.job} value={k.job}>
+                  {`${k.name} (${[k.source, placeOf(k.source, k.conversation)].filter(Boolean).join(", ")}): ${k.title}`}
+                </option>
+              ))}
+            </select>
+            <button type="submit" disabled={!adding}>
+              Add
+            </button>
+          </form>
+          {picked && (
+            <div>
+              <Whereabouts
+                source={picked.source}
+                conversation={picked.conversation}
+                person={picked.id}
+              />
+              {hasNamesake(picked) && <Namesake />}
+            </div>
+          )}
+        </>
+      ) : (
+        list &&
+        trusted.length === 0 && (
+          <small className={styles.rowHelp}>
+            Nobody has written yet. You can add someone once they have.
+          </small>
+        )
+      )}
+      {list && (
+        <div className={styles.field}>
+          <label htmlFor="on-it-text">When an agent starts, they get</label>
+          <input
+            id="on-it-text"
+            key={list.onItText}
+            defaultValue={list.onItText}
+            placeholder="Nothing"
+            onBlur={(e) => {
+              if (e.target.value.trim() !== list.onItText)
+                run(assistantOnItTextSet(e.target.value));
+            }}
+          />
+          <small className={styles.rowHelp}>
+            Sent to trusted colleagues only, at most once a day in a thread.
+            Empty sends nothing.
+          </small>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function Namesake() {
+  return (
+    <small className={styles.rowHelp}>
+      Mind the name: another account has the same one.
+    </small>
   );
 }
 

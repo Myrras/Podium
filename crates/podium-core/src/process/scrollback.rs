@@ -24,6 +24,10 @@ pub const ECHO_WINDOW: Duration = Duration::from_millis(100);
 /// otherwise hide a working process. Mirrors the frontend's `MIN_BURST_MS`.
 pub const SUSTAINED_BURST: Duration = Duration::from_millis(300);
 
+/// How much of the output already looked at [`ScrollbackBuffer::menu_open`]
+/// looks at again: a sign of a menu may be split over two chunks.
+const MENU_OVERLAP: usize = 1024;
+
 /// How recently, and for how long, a process has been printing. Backs the
 /// UI's "working…" indicator: a lone redraw is one short burst, sustained
 /// output (a spinner, streamed text) is a burst that keeps growing. Ages
@@ -69,6 +73,11 @@ pub struct ScrollbackBuffer {
     burst_started_at: Option<Instant>,
     /// When the user last typed or resized the terminal.
     stimulus_at: Option<Instant>,
+    /// What [`Self::menu_open`] last found, up to which chunk, and the end of
+    /// what it looked at.
+    menu: Option<Instant>,
+    menu_seq: u64,
+    menu_tail: Vec<u8>,
 }
 
 impl ScrollbackBuffer {
@@ -86,6 +95,9 @@ impl ScrollbackBuffer {
             counted_at: None,
             burst_started_at: None,
             stimulus_at: None,
+            menu: None,
+            menu_seq: 0,
+            menu_tail: Vec::new(),
         }
     }
 
@@ -151,6 +163,50 @@ impl ScrollbackBuffer {
         (out, self.next_seq)
     }
 
+    /// The sequence number the next chunk gets.
+    pub fn next_seq(&self) -> u64 {
+        self.next_seq
+    }
+
+    /// What arrived from sequence number `seq` on, as far as it is retained.
+    pub fn since(&self, seq: u64) -> Vec<u8> {
+        let first = self.next_seq - self.chunks.len() as u64;
+        let old = usize::try_from(seq.saturating_sub(first)).unwrap_or(usize::MAX);
+        self.chunks.iter().skip(old).flatten().copied().collect()
+    }
+
+    /// Whether the output leaves an agent's CLI with a menu open. Looks only
+    /// at what arrived since the last call and remembers the answer: a menu
+    /// can stay open for hours while a spinner beside it fills the buffer.
+    // shortcut: reads the signs out of the output instead of drawing the
+    // screen; use a terminal emulator when a CLI has no sign to go by.
+    pub(crate) fn menu_open(&mut self, claude: bool) -> bool {
+        if self.menu_seq < self.next_seq {
+            let mut output = std::mem::take(&mut self.menu_tail);
+            output.extend(self.since(self.menu_seq));
+            self.menu_seq = self.next_seq;
+            let text = strip_ansi_escapes::strip(&output);
+            let text = String::from_utf8_lossy(&text);
+            if let Some(open) = crate::subagent::menu_open_after(&text, claude) {
+                self.menu = open.then(|| self.menu.unwrap_or_else(Instant::now));
+            }
+            self.menu_tail = output.split_off(output.len().saturating_sub(MENU_OVERLAP));
+        }
+        self.menu.is_some()
+    }
+
+    /// Since when the menu is open that [`Self::menu_open`] last found.
+    pub(crate) fn menu_since(&self) -> Option<Instant> {
+        self.menu
+    }
+
+    /// Whatever menu there was is gone: a new run, or a key that closed it.
+    pub(crate) fn menu_closed(&mut self) {
+        self.menu = None;
+        self.menu_seq = self.next_seq;
+        self.menu_tail.clear();
+    }
+
     /// When output last arrived, or `None` while the process has been silent
     /// since it started.
     pub fn last_append_at(&self) -> Option<Instant> {
@@ -190,6 +246,60 @@ impl Default for ScrollbackBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How Claude Code 2.1.358 draws (recorded, shortened): a turn at work,
+    /// its permission prompt, a move through that prompt, and the answer.
+    const AT_WORK: &str = "\x1b[24H  \x1b[5Gmanual mode on\x1b[24;22Hesc to interrupt · \
+        \x1b[41G← \x1b[43Gfor agents\x1b[m\x1b[22;3H";
+    const PROMPT: &str = "\x1b[B \x1b[1mBash command\x1b[m\x1b[K\r\x1b[B \x1b[mmkfifo demo\r\x1b[B \
+        \x1b[mDo you want to proceed?\r\x1b[B \x1b[38;5;63m❯ \x1b[4G\x1b[38;5;240m1. \x1b[38;5;63mYes\r\
+        \x1b[B   \x1b[38;5;240m2. \x1b[mYes, and don’t \x1b[22Gask again for: mkfifo demo *\r\x1b[B   \
+        \x1b[38;5;240m3. \x1b[mNo\r\x1b[B\x1b[K\x1b[B \x1b[38;5;240mtab to amend · \x1b[17Gctrl+x r to \
+        report unwanted prompt · \x1b[54Gesc to cancel\x1b[m\x1b[17;2H";
+    const BLINK: &str = "\x1b[7H \x1b[10B\x1b[7H\x1b[38;5;240m⏺\x1b[m\x1b[17;2H";
+    const MOVED: &str = "\x1b[17H  \x1b[7GYes\r\x1b[B \x1b[38;5;63m❯\x1b[7GYes, and don’t";
+    const ANSWERED: &str = "\x1b[22H❯ \x1b[m\x1b[K\r\x1b[B  \x1b[38;5;129m⏵⏵ accept edits on \
+        \x1b[38;5;240m(shift+tab to cycle) · esc to interrupt\x1b[m\x1b[K\x1b[22;3H\x1b[?25h";
+    /// The end of a turn that asks something in the answer itself, with the
+    /// footer that then stays as it was.
+    const ASKED: &str =
+        "\x1b[10H⏺ \x1b[3GDo you want to continue with step two?\x1b[22H❯ \x1b[24;42H\x1b[K";
+
+    #[test]
+    fn a_claude_menu_is_open_from_its_prompt_to_the_footer_after_it() {
+        // However the output is cut into chunks.
+        for size in [1, 7, 64, 4096] {
+            let mut buf = ScrollbackBuffer::with_capacity(2048);
+            let mut print = |text: &str| {
+                for chunk in text.as_bytes().chunks(size) {
+                    buf.append(chunk);
+                    buf.menu_open(true);
+                }
+                buf.menu_open(true)
+            };
+            assert!(!print(AT_WORK));
+            assert!(print(PROMPT), "{size}");
+            assert!(print(&BLINK.repeat(200)), "the prompt left the buffer");
+            assert!(print(MOVED), "{size}");
+            assert!(!print(ANSWERED), "{size}");
+            assert!(!print(ASKED), "{size}");
+            assert!(print(PROMPT), "{size}");
+        }
+    }
+
+    #[test]
+    fn a_plan_and_the_trust_dialog_are_menus_too() {
+        for prompt in [
+            "Would you like to proceed?\r\n\r\n❯ 1. Yes, and use auto mode\r\n  2. No\r\n",
+            "Trust this folder?\r\n❯ No, exit\r\nenter to confirm · \x1b[21Gesc to cancel",
+        ] {
+            let mut buf = ScrollbackBuffer::new();
+            buf.append(prompt.as_bytes());
+            assert!(buf.menu_open(true), "{prompt}");
+            buf.menu_closed();
+            assert!(!buf.menu_open(true), "{prompt}");
+        }
+    }
 
     #[test]
     fn seq_is_monotonic_per_chunk() {

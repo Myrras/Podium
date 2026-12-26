@@ -5,7 +5,7 @@
 use chrono::{DateTime, Utc};
 use tauri::State;
 
-use podium_core::{ProjectId, ScratchpadId, ScratchpadInfo};
+use podium_core::{ProjectId, ScratchpadId, ScratchpadInfo, ThreadFrom};
 
 use crate::error::IpcError;
 use crate::state::AppState;
@@ -142,17 +142,14 @@ pub fn scratchpad_remove(
         .map_err(Into::into)
 }
 
-/// Best-effort cancel/rollback request sent to an agent's stdin when the user
-/// unassigns its scratchpad. Podium-owned text; a trailing newline submits it
-/// if the agent is sitting at an input prompt.
+/// Best-effort cancel/rollback request to an agent when the user unassigns its
+/// scratchpad. Podium-owned text.
 const CANCEL_REQUEST: &str = "Please stop working on the current Podium scratchpad and roll back \
-     any uncommitted changes you made for it.\n";
+     any uncommitted changes you made for it.";
 
 /// Unassign a scratchpad from its agent (the sidebar (x) action). Before
-/// clearing the link, a best-effort cancel/rollback request is injected into
-/// the (still-)assigned agent's stdin — best-effort because it only lands if
-/// the agent is running and at an input prompt. Returns the updated
-/// scratchpad. There is no MCP-facing counterpart (unlike `todo_unassign`'s
+/// clearing the link, the (still-)assigned agent is asked to cancel and roll
+/// back, if it is running. Returns the updated scratchpad. There is no MCP-facing counterpart (unlike `todo_unassign`'s
 /// sibling `assign_todo` tool) — a scratchpad's assignment is only ever set
 /// at spawn time.
 #[tauri::command]
@@ -161,13 +158,11 @@ pub async fn scratchpad_unassign(
     project_id: ProjectId,
     id: ScratchpadId,
 ) -> Result<ScratchpadInfo, IpcError> {
-    // Ask the agent to cancel while it is still linked; ignore failures (it
-    // may have already exited) so the unassign always proceeds.
+    // Ask the agent to cancel while it is still linked, if it still runs.
     if let Some(agent) = state.orchestrator.agent_for_scratchpad(id) {
-        let _ = state
+        state
             .orchestrator
-            .write_stdin(agent, CANCEL_REQUEST.as_bytes())
-            .await;
+            .deliver_if_running(agent, ThreadFrom::Podium, CANCEL_REQUEST);
     }
     state
         .orchestrator

@@ -20,7 +20,6 @@ import {
   Bold,
   Bot,
   CircleDot,
-  Brain,
   Code,
   Code2,
   Crosshair,
@@ -39,7 +38,6 @@ import {
   Minimize2,
   NotebookPen,
   Quote,
-  Reply,
   SquareTerminal,
   Strikethrough,
   Table2,
@@ -48,6 +46,7 @@ import {
   Play,
   Square,
   CircleStop,
+  Repeat,
   RotateCw,
   Plus,
   Folder,
@@ -78,9 +77,6 @@ import {
   SquareKanban,
   GripVertical,
   UserMinus,
-  Paperclip,
-  Image as ImageGlyph,
-  File as FileGlyph,
   Scan,
   ZoomIn,
   ZoomOut,
@@ -108,12 +104,7 @@ function icon(Glyph: LucideIcon, defaults?: Partial<LucideProps>) {
 // The personal assistant: panel toggle + its send button.
 export const AssistantIcon = icon(Sparkles);
 export const PowerIcon = icon(Power);
-export const MemoryIcon = icon(Brain);
 export const SendIcon = icon(ArrowUp, { size: 15 });
-export const AttachIcon = icon(Paperclip, { size: 15 });
-export const ImageAttachmentIcon = icon(ImageGlyph, { size: 14 });
-export const FileAttachmentIcon = icon(FileGlyph, { size: 14 });
-export const ReplyIcon = icon(Reply);
 
 // Sidebar entities: agents, spawned processes, terminals, to-dos, projects.
 export const AgentIcon = icon(Bot);
@@ -132,6 +123,7 @@ export const StopIcon = icon(Square);
 // The floor modal's Stop: next to the header text a hollow square read as a checkbox.
 export const CircleStopIcon = icon(CircleStop);
 export const RestartIcon = icon(RotateCw);
+export const RoutineIcon = icon(Repeat);
 export const CheckIcon = icon(Check);
 export const CopyIcon = icon(Copy);
 export const CaretIcon = icon(ChevronRight); // rotates 90° on expand (CSS)

@@ -332,9 +332,13 @@ async fn worktrees_are_created_listed_and_removed_with_wsl_git() {
     wsl_git(&distro, &repo, &["add", "."]);
     wsl_git(&distro, &repo, &["commit", "-q", "-m", "initial"]);
 
-    let created =
-        podium_core::worktree::create(podium_core::platform::wsl(), &dir.windows, "Fix login")
-            .expect("create");
+    let created = podium_core::worktree::create(
+        podium_core::platform::wsl(),
+        &dir.windows,
+        "Fix login",
+        false,
+    )
+    .expect("create");
     assert_eq!(created.branch, "podium/fix-login");
     assert!(created.path.is_dir(), "{:?} not a directory", created.path);
     // The branch exists in the distro's repo.

@@ -36,7 +36,7 @@ maps camelCase JS argument keys to the snake_case Rust parameters.
 | `process_activity`      | –                                           | `Record<ProcessId, OutputActivity>` (`{ quietMs, burstMs, state, waitingFor, stateMs, subagents, shells }` per running process that printed or reported; `state` is `"working" \| "waiting" \| "idle"` or null) |
 | `process_rename`        | `{ processId, name }`                       | `ProcessInfo`     |
 | `process_start`         | `{ processId }`                             | –                 |
-| `process_stop`          | `{ processId }`                             | –                 |
+| `process_stop`          | `{ processId }` (a helper too; queued = cancelled) | –          |
 | `process_restart`       | `{ processId }`                             | –                 |
 | `process_write`         | `{ processId, dataB64 }`                    | –                 |
 | `process_resize`        | `{ processId, cols, rows }`                 | –                 |
@@ -72,6 +72,9 @@ maps camelCase JS argument keys to the snake_case Rust parameters.
 | `mcp_status`            | –                                           | `{ running, url? }` (token-free by design) |
 | `mcp_clients_status`    | –                                           | `McpClientInfo[]` |
 | `mcp_client_install`    | `{ clientId }`                              | `McpClientInfo[]` |
+
+`McpClientInfo.checkCommand` is `null` for a client without a CLI (the Claude
+desktop app); its `installCommand` is the config Podium adds.
 
 ## To-dos
 
@@ -143,30 +146,65 @@ maps camelCase JS argument keys to the snake_case Rust parameters.
 
 | Command                 | Args                                        | Returns           |
 | ----------------------- | ------------------------------------------- | ----------------- |
-| `assistant_send`        | `{ text, attachments }` (`Attachment[]`)    | `bool` — delivered, not queued (reply streams as `assistant:event`) |
-| `assistant_day_start`   | –                                           | `bool` — as `assistant_send` |
-| `assistant_transcript`  | –                                           | `TranscriptEntry[]` |
-| `assistant_new_conversation` | `{ stopSubagents }` (false = sub-agents keep running into the new conversation) | – |
-| `assistant_subagents_list` | –                                         | `SubagentInfo[]` (oldest first; changes stream as `subagentsChanged`) |
-| `assistant_subagent_stop` | `{ id }` (process id; ungated user stop, queued = cancelled; the assistant is told) | –   |
-| `assistant_memory_get`  | –                                           | `string`          |
-| `assistant_memory_set`  | `{ content }` (blank clears)                | –                 |
+| `assistant_subagents_list` | –                                         | `SubagentInfo[]` (oldest first; changes stream as `subagentsChanged`). The [helpers](helpers.md) |
+| `rules_list`            | –                                           | `Rules` (`{ rules: Rule[], problem? }`) |
+| `rule_add`              | `{ text, project? }`                        | `Rules`           |
+| `rule_put`              | `{ rule, at }` (change, or bring a removed one back at `at`) | `Rules` |
+| `rule_remove`           | `{ id }`                                    | `Rules`           |
 | `assistant_autonomy_get` | –                                          | `AutonomyMode`    |
 | `assistant_autonomy_set` | `{ mode }`                                 | `AutonomyMode`    |
+| `notices_take`          | –                                           | `string[]` (a file of Podium's own that was unreadable at this start; empty the next time) |
 | `assistant_enabled_get` | –                                           | `boolean`         |
-| `assistant_enabled_set` | `{ enabled }` (off: session killed quietly, sub-agents stopped, input refused with `assistantDisabled`) | `boolean` |
-| `assistant_proactivity_get` | –                                       | `boolean`         |
-| `assistant_proactivity_set` | `{ enabled }`                           | `boolean`         |
+| `assistant_enabled_set` | `{ enabled }` (off: nothing comes in by itself and no [routine](routines.md#when) runs by its schedule; agents at work go on. Sends `routines:changed`) | `boolean` |
+| `assistant_notifications_get` | –                                       | `boolean`         |
+| `assistant_notifications_set` | `{ enabled }`                           | `boolean`         |
 | `assistant_polling_get` | –                                           | `AssistantPolling` |
-| `assistant_polling_set` | `{ intervalMinutes, slack, teams }` (0 = off) | `AssistantPolling` |
-| `assistant_resolve_proposal` | `{ id, approved }`                     | – (outcome streams as `assistant:event`) |
-| `assistant_queue_edit`  | `{ id, text }`                              | –                 |
-| `assistant_queue_send_now` | `{ id }` (waiting user message)          | –                 |
-| `assistant_queue_remove` | `{ id }`                                   | –                 |
-| `assistant_interrupt`   | –                                           | – (queue drain streams as `assistant:event`) |
-| `assistant_responses_list` | –                                        | `ResponseItem[]` (newest first) |
-| `assistant_response_dismiss` | `{ id }` (unknown id: `responseNotFound`) | –              |
-| `assistant_response_reply` | `{ id, text }`                           | `bool` — as `assistant_send` |
+| `assistant_polling_set` | `{ intervalMinutes, scope: { slackChannels, slackPeople, teams } }` (0 = off; list entries `{ id, label?, enabled? }`) | `AssistantPolling` |
+| `assistant_colleagues_get` | – | `Colleagues` (`trusted`: `{ source, id, name, conversation, autoAnswer }`; `known`: `{ job, source, id, conversation, name, title }`, who wrote and is not trusted; `onItText`: what they read when an agent starts, empty for nothing) |
+| `assistant_colleague_trust` | `{ job }` (the colleague who asked for it) | `Colleagues` |
+| `assistant_colleague_auto_answer` | `{ source, id, enabled }` | `Colleagues` |
+| `assistant_on_it_text_set` | `{ text }` (at most 3500 characters; empty = nothing goes out) | `Colleagues` |
+| `assistant_colleague_remove` | `{ source, id }` | `Colleagues` |
+
+## Jobs
+
+See [Jobs](jobs.md).
+
+| Command                 | Args                                        | Returns           |
+| ----------------------- | ------------------------------------------- | ----------------- |
+| `jobs_list`             | –                                           | `JobSummary[]` (newest update first) |
+| `job_get`               | `{ id }` (unknown id: `jobNotFound`)        | `Job` (with `thread`). `question.terminal` is `true` for a prompt in the agent's terminal: no options, answered there; left out otherwise |
+| `job_create`            | `{ text, projectId?, attachments }` (`Attachment[]`, absolute paths; the origin is always `you`) | `JobSummary` |
+| `job_send`              | `{ id, text }` (reopens a `ready` or `done` job) | –            |
+| `job_answer`            | `{ id, questionId, answer }` (refused unless that is the open question for the user) | – |
+| `job_allow_changes`     | `{ id }` (a colleague's job with an agent: it restarts with the rights of the user's own jobs) | – |
+| `job_outgoing_send`     | `{ id, outgoingId, text }` (a `draft`, `failed` or `unknown` one of the job's `outgoing`, with the text as the user sees it; how it goes streams as `jobs:changed`) | – |
+| `job_outgoing_settle`   | `{ id, outgoingId }` (a `draft` or `failed` one is dropped, an `unknown` one becomes `sent`) | – |
+| `job_seen`              | `{ id }` (`ready` becomes `done`)           | –                 |
+| `job_reopen`            | `{ id }` (only `ready` or `done`)           | –                 |
+
+`JobSummary.routine` is `{ id, name }` on a run of a routine; on a `ThreadEntry`
+it is the routine that a line of Podium's is about. `JobSummary.routineDraft` is
+what the agent proposes (below); the job is `needsYou` while it is there.
+
+## Routines
+
+See [Routines](routines.md).
+
+| Command                 | Args                                        | Returns           |
+| ----------------------- | ------------------------------------------- | ----------------- |
+| `routines_list`         | –                                           | `Routine[]`: `paused` is `true`, and `nextRun` left out, for one that is on while the assistant is off |
+| `routine_put`           | `{ id?, fields: RoutineFields, on }` (without an id a new one) | `Routine` |
+| `routine_remove`        | `{ id }` (a run that goes on finishes)      | –                 |
+| `routine_run`           | `{ id }` (also one that is off; refused while a run goes on or waits for the user) | `JobId` |
+| `routine_inventory`     | `{ place, fresh }` (an open project or the office) | `Inventory` |
+| `routine_draft_accept`  | `{ jobId, draftId, fields? }` (refused unless that is the job's open draft, or when the routine changed since; `fields` when the user changed them first) | `Routine`, or `null` once removed |
+| `routine_draft_dismiss` | `{ jobId, draftId }` (closes the job)       | –                 |
+
+`RoutineDraft` is `{ id, action: create|change|remove|on|off, routine?: { id,
+name }, fields?, before?, tools?: InventoryTool[], why? }`: `fields` for `create`
+and `change`, `routine` and `before` for all but `create`, `tools` the marks of
+its MCP tools as the place had them (not for `remove` and `off`).
 
 ## Window
 
@@ -206,7 +244,11 @@ output never travels this path).
 | `process:added` / `process:removed` / `process:updated` | `{projectId, processId}` |
 | `process:status` | `{projectId, processId, status}` |
 | `project:opened` / `project:updated` / `project:closed` / `todo:changed` / `scratchpad:changed` / `worktree:changed` / `board:changed` | `{projectId}` |
-| `assistant:event` | the assistant's chat stream — a bare, `type`-tagged `AssistantEvent` |
+| `jobs:changed` | `{jobs: JobSummary[]}` (all of them, newest update first) |
+| `jobs:entry` | `{jobId, entry: ThreadEntry}` (follows its `jobs:changed`) |
+| `routines:changed` | `{routines: Routine[]}` (all of them; after the `jobs:changed` it follows from) |
+| `events:missed` | none; the forwarder fell behind and dropped events. The UI loads its helpers, jobs, open thread and routines again, as it does when the window comes back. Only after this event also the projects, processes, and per open project its to-dos, scratchpads, worktrees and board |
+| `assistant:event` | a bare, `type`-tagged `AssistantEvent` ([the assistant](assistant-rules-and-check.md)) |
 
 ## Field casing
 

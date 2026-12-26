@@ -4,8 +4,10 @@ use serde::Serialize;
 use tokio::sync::broadcast;
 
 use crate::assistant::AssistantEvent;
-use crate::ids::{ProcessId, ProjectId};
+use crate::ids::{JobId, ProcessId, ProjectId};
+use crate::jobs::{JobSummary, ThreadEntry};
 use crate::process::ProcessStatus;
+use crate::routines::Routine;
 
 const EVENT_CHANNEL_CAPACITY: usize = 256;
 
@@ -56,7 +58,7 @@ pub enum PodiumEvent {
     ScratchpadsChanged {
         project_id: ProjectId,
     },
-    /// One item from the personal assistant's output stream (chat panel).
+    /// Something of the assistant's changed or went wrong.
     AssistantEvent {
         event: AssistantEvent,
     },
@@ -70,6 +72,20 @@ pub enum PodiumEvent {
     /// board via `issues_board_cached`.
     BoardChanged {
         project_id: ProjectId,
+    },
+    /// The job list changed: every job, newest update first.
+    JobsChanged {
+        jobs: Vec<JobSummary>,
+    },
+    /// An entry was added to a job's thread; follows its `JobsChanged`.
+    JobEntryAdded {
+        job_id: JobId,
+        entry: ThreadEntry,
+    },
+    /// A routine changed: all of them, by name. After the `JobsChanged` that
+    /// brought it about.
+    RoutinesChanged {
+        routines: Vec<Routine>,
     },
 }
 

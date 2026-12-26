@@ -63,6 +63,32 @@ describe("floorStore", () => {
     expect(useFloorStore.getState().terminalId).toBeNull();
   });
 
+  it("keeps one popover across the fixtures and the front desk", () => {
+    const s = useFloorStore.getState();
+    s.openPopover(popover);
+    s.toggleDesk("list");
+    expect(useFloorStore.getState()).toMatchObject({
+      popover: null,
+      deskPopover: "list",
+    });
+    s.openPopover(popover);
+    expect(useFloorStore.getState().deskPopover).toBeNull();
+    s.toggleDesk("list");
+    s.openTerminal("proc-1");
+    expect(useFloorStore.getState().deskPopover).toBeNull();
+    s.toggleDesk("list");
+    s.closeDesk();
+    expect(useFloorStore.getState().deskPopover).toBeNull();
+  });
+
+  it("toggles a desk popover", () => {
+    const s = useFloorStore.getState();
+    s.toggleDesk("list");
+    expect(useFloorStore.getState().deskPopover).toBe("list");
+    s.toggleDesk("list");
+    expect(useFloorStore.getState().deskPopover).toBeNull();
+  });
+
   it("reset drops everything", () => {
     const s = useFloorStore.getState();
     s.setViewport({ w: 800, h: 600 });
@@ -101,5 +127,47 @@ describe("focus", () => {
     useFloorStore.setState({ focused: ["a", "b"] });
     useFloorStore.getState().reset();
     expect(useFloorStore.getState().focused).toEqual(["a", "b"]);
+  });
+});
+
+describe("jobs on the floor", () => {
+  it("openJob closes the terminal and the popovers", () => {
+    const s = useFloorStore.getState();
+    s.openTerminal("proc-1");
+    s.openPopover(popover);
+    s.openJob("job-1");
+    expect(useFloorStore.getState()).toMatchObject({
+      jobId: "job-1",
+      terminalId: null,
+      popover: null,
+      deskPopover: null,
+    });
+    s.openJob("job-1", "terminal");
+    expect(useFloorStore.getState().jobTab).toBe("terminal");
+    s.openJob("job-2");
+    expect(useFloorStore.getState().jobTab).toBe("thread");
+    s.closeJob();
+    expect(useFloorStore.getState().jobId).toBeNull();
+  });
+
+  it("openTerminal closes the job", () => {
+    const s = useFloorStore.getState();
+    s.openJob("job-1");
+    s.openTerminal("proc-1");
+    expect(useFloorStore.getState()).toMatchObject({
+      jobId: null,
+      terminalId: "proc-1",
+    });
+  });
+});
+
+describe("floorStore tray", () => {
+  it("shares the one-popover rule", () => {
+    useFloorStore.getState().reset();
+    useFloorStore.getState().toggleDesk("list");
+    useFloorStore.getState().toggleDesk("tray");
+    expect(useFloorStore.getState().deskPopover).toBe("tray");
+    useFloorStore.getState().openJob("job-1");
+    expect(useFloorStore.getState().deskPopover).toBeNull();
   });
 });

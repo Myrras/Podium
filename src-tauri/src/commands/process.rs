@@ -155,7 +155,7 @@ pub async fn process_remove(
 ) -> Result<(), IpcError> {
     state
         .orchestrator
-        .remove_process(process_id)
+        .user_remove_process(process_id)
         .await
         .map_err(Into::into)
 }
@@ -174,8 +174,8 @@ pub fn process_activity(state: State<'_, AppState>) -> HashMap<ProcessId, Output
 }
 
 /// The UI saw an input prompt on this agent's screen. Fire-and-forget: the
-/// core records it so the proactivity watcher can tell the user the agent is
-/// blocked, instead of waiting out its five-minute silence timer.
+/// core records it so the proactivity watcher can file the agent as waiting
+/// on the user.
 #[tauri::command]
 pub fn process_report_waiting(state: State<'_, AppState>, process_id: ProcessId) {
     state.orchestrator.report_agent_waiting(process_id);
@@ -227,7 +227,7 @@ pub async fn process_start(
 ) -> Result<(), IpcError> {
     state
         .orchestrator
-        .start_process(process_id)
+        .user_start_process(process_id)
         .await
         .map_err(Into::into)
 }
@@ -237,8 +237,6 @@ pub async fn process_stop(
     state: State<'_, AppState>,
     process_id: ProcessId,
 ) -> Result<(), IpcError> {
-    // The user's stop: on one of the assistant's sub-agents it is routed so
-    // the assistant hears of it, like the panel's stop.
     state
         .orchestrator
         .user_stop_process(process_id)
@@ -253,7 +251,7 @@ pub async fn process_restart(
 ) -> Result<(), IpcError> {
     state
         .orchestrator
-        .restart_process(process_id)
+        .user_restart_process(process_id)
         .await
         .map_err(Into::into)
 }

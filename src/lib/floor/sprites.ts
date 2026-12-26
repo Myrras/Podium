@@ -205,6 +205,45 @@ const TROWS = [
   ".D............D.",
   ".D............D.",
 ];
+// 16x16 note (a Slack/Teams message), one frame. m outline, p paper, k text lines.
+const NROWS = [
+  "................",
+  "..mmmmmmmmmmmm..",
+  ".mppppppppppppm.",
+  ".mppppppppppppm.",
+  ".mppkkkkkkkkppm.",
+  ".mppppppppppppm.",
+  ".mppkkkkkkppppm.",
+  ".mppppppppppppm.",
+  ".mppkkkkppppppm.",
+  ".mppppppppppppm.",
+  "..mmmppmmmmmmm..",
+  "....mppm........",
+  "....mpm.........",
+  "....mm..........",
+  "................",
+  "................",
+];
+
+// 16x16 person (a colleague at the front desk). h hair, s skin, e eyes, c shirt, j jeans, k shoes.
+const PROWS = [
+  "................",
+  ".....hhhhhh.....",
+  "....hhhhhhhh....",
+  "....hssssssh....",
+  "....hsessesh....",
+  "....hssssssh....",
+  ".....ssssss.....",
+  "......ssss......",
+  "....cccccccc....",
+  "...cccccccccc...",
+  "...cccccccccc...",
+  "...sccccccccs...",
+  "....cccccccc....",
+  "....jjjjjjjj....",
+  "....jjj..jjj....",
+  "....kkk..kkk....",
+];
 
 const cache = new Map<string, string>();
 
@@ -283,3 +322,14 @@ export const miniSheet = (color: string): string =>
 export const monitorSheet = (): string => sheet("mon", SROWS, SFR, SCREEN);
 export const terminalDeskSheet = (): string =>
   sheet("term", TROWS, [[], []], { ...SCREEN, ...DESK });
+export const personSheet = (): string =>
+  sheet("person", PROWS, [[]], {
+    h: "#7a4a2b",
+    s: "#e8b48c",
+    e: "#2b2118",
+    c: "#c2558f",
+    j: "#3b4a63",
+    k: "#22262d",
+  });
+export const noteSheet = (): string =>
+  sheet("note", NROWS, [[]], { m: "#57606a", p: "#eef1f4", k: "#8b949e" });

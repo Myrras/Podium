@@ -96,9 +96,9 @@ The shared skeleton (workspace shape, `justfile`, the CI callers, config files, 
 
 Shipped and current (v1.1.x). The counts are the source of truth: keep them in sync when you add a command or MCP tool.
 
-- ✅ **`podium-core`**: the whole domain, with the built-in MCP server (axum + rmcp streamable-HTTP, bearer auth, 38 tools). Zero Tauri dependency; unit and real-PTY/MCP integration tests on plain `cargo test`.
-- ✅ **Tauri IPC layer** (`src-tauri`): **103 commands**, per-attach terminal `Channel` streaming, global-event forwarder, locked-down CSP.
-- ✅ **Frontend** (`src/`): sidebar, work-area views, xterm.js terminals outside React, assistant chat panel, Zustand stores, typed IPC wrappers over all 103 commands.
+- ✅ **`podium-core`**: the whole domain, with the built-in MCP server (axum + rmcp streamable-HTTP, bearer auth, 37 tools). Zero Tauri dependency; unit and real-PTY/MCP integration tests on plain `cargo test`.
+- ✅ **Tauri IPC layer** (`src-tauri`): **115 commands**, per-attach terminal `Channel` streaming, global-event forwarder, locked-down CSP.
+- ✅ **Frontend** (`src/`): sidebar, work-area views, xterm.js terminals outside React, job list and Floor mode, Zustand stores, typed IPC wrappers over all 115 commands.
 
 ## Tech stack
 
@@ -117,15 +117,16 @@ Notes live in `docs/architecture/`, not here. Read the matching file before chan
 
 - `docs/architecture/overview.md` — crate layout and file tree; read first
 - `docs/architecture/core-contract-and-workspace.md` — Orchestrator entry point, sidebar sections, workspace.json
-- `docs/architecture/processes-and-agents.md` — PTY processes, supervision, agent adapters, session memory
+- `docs/architecture/processes-and-agents.md` — PTY processes, supervision, agent adapters, push rules, session memory
 - `docs/architecture/mcp-server.md` — built-in MCP server, auth, tools; read when adding a tool
-- `docs/architecture/cross-session-messaging.md` — messages between assistant/agent sessions
+- `docs/architecture/jobs.md` — jobs: states, thread, dispatch, delivery, lifecycle, office, overlap, intake, agent tools, store and events
 - `docs/architecture/todos.md` — per-project to-dos
 - `docs/architecture/scratchpads-and-worktrees.md` — shared notes, managed worktrees
 - `docs/architecture/git-board.md` — issues and PRs/MRs board, cache
-- `docs/architecture/assistant.md` — assistant chat, autonomy, persistence, queue, Responses
-- `docs/architecture/assistant-subagents.md` — sub-agent kinds, launch, cap, nudges, questions
-- `docs/architecture/assistant-memory-and-proactivity.md` — assistant memory, proactivity, notifications, proposals
+- `docs/architecture/helpers.md` — helpers, the agents of jobs without a project: kinds, launch, cap, ending
+- `docs/architecture/routines.md` — routines: asking an agent for one, the schedule, a run and what becomes of it, the lock on the tools the user chose
+- `docs/architecture/assistant-rules-and-check.md` — the assistant's settings, the user's rules, notifications, the routine Slack/Teams check
+- `docs/architecture/routines-inventory.md` — routines: which MCP servers, tools and skills a place has, which tools only read
 - `docs/architecture/wsl-backend.md` — Windows WSL-backend mode, path translation
 - `docs/architecture/tauri-ipc-contract.md` — Tauri commands, events, wire casing; read when adding a command
 - `docs/architecture/podium-yml.md` — `podium.yml` format

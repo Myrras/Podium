@@ -66,20 +66,22 @@ uuid_newtype!(
     /// Identifies a scratchpad within a project.
     ScratchpadId
 );
+
 uuid_newtype!(
-    /// Identifies one pending assistant proposal (a gated tool call awaiting
-    /// the user's confirmation).
-    ProposalId
+    /// Identifies a job.
+    JobId
 );
 uuid_newtype!(
-    /// Identifies one message waiting in the assistant's send queue (a user
-    /// turn, a proactivity nudge, or a proposal-outcome notice) so it can be
-    /// edited or withdrawn before it is delivered.
-    PendingId
+    /// Identifies one question on a job, so an answer cannot land on a later one.
+    QuestionId
 );
 uuid_newtype!(
-    /// Identifies one item on the assistant's Responses list.
-    ResponseId
+    /// Identifies one message to a colleague, so a click cannot send a later one.
+    OutgoingId
+);
+uuid_newtype!(
+    /// Identifies a routine.
+    RoutineId
 );
 
 #[cfg(test)]

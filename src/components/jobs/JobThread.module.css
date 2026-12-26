@@ -1,0 +1,283 @@
+.thread {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.header {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-3) var(--sp-2);
+}
+
+.head {
+  flex: 1;
+  min-width: 0;
+}
+
+.title {
+  margin: 0 0 var(--sp-1);
+  font-size: var(--fs-lg);
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.sub {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+/* Its text lines up with the title; one row per job, so they stay short. */
+.linked {
+  display: block;
+  max-width: 100%;
+  margin: var(--sp-1) 0 0 calc(-1 * var(--sp-1));
+  padding: 2px var(--sp-1);
+  font-size: var(--fs-sm);
+  color: var(--accent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.asker,
+.note,
+.gone {
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}
+
+.asker {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.note,
+.gone {
+  margin: 0;
+}
+
+.gone {
+  flex: 1;
+}
+
+.note {
+  padding: var(--sp-2) 0;
+  overflow-wrap: anywhere;
+}
+
+.close {
+  flex-shrink: 0;
+  padding: var(--sp-1);
+}
+
+.tabs {
+  display: flex;
+  gap: var(--sp-1);
+  padding: 0 var(--sp-3);
+  border-bottom: 1px solid var(--border);
+}
+
+.tab {
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--text-muted);
+}
+
+.tab[aria-selected="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.panel[hidden] {
+  display: none;
+}
+
+.panel > .note {
+  padding: var(--sp-3);
+}
+
+.log {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  user-select: text;
+}
+
+.log:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.entry {
+  flex-shrink: 0;
+  align-self: flex-start;
+  max-width: 92%;
+  min-width: 0;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  animation: enter var(--dur-2) var(--ease-out);
+}
+
+/* A tint rather than solid accent, so links and code stay readable. */
+.entry[data-from="you"] {
+  align-self: flex-end;
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.entry[data-from="colleague"] {
+  background: none;
+  border-color: var(--border-strong);
+}
+
+.entry[data-from="podium"],
+.entry[data-from="dispatcher"] {
+  background: none;
+  border-color: var(--border);
+}
+
+/* On the user's side: it goes out in their name. */
+.entry[data-from="outgoing"] {
+  align-self: flex-end;
+  background: none;
+  border-color: var(--border-strong);
+}
+
+.entry[data-from="outgoing"][data-state="draft"],
+.entry[data-from="outgoing"][data-state="failed"],
+.entry[data-from="outgoing"][data-state="unknown"] {
+  border-color: var(--accent);
+}
+
+.edit {
+  width: 420px;
+  max-width: 100%;
+  max-height: 320px;
+  resize: none;
+}
+
+.small,
+.why {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.why {
+  font-size: var(--fs-sm);
+  color: var(--text);
+}
+
+/* What the agent wrote after the user changed its draft. */
+.newer {
+  margin: 0;
+  padding-left: var(--sp-2);
+  border-left: 2px solid var(--border-strong);
+  color: var(--text-muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Typed by a person: line breaks are meant. */
+.entry[data-from="you"] p,
+.plain {
+  white-space: pre-wrap;
+}
+
+.plain {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.from {
+  display: block;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3) 0;
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}
+
+.bar p {
+  margin: 0;
+}
+
+.composer {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3) var(--sp-3);
+}
+
+.composer textarea {
+  flex: 1;
+  min-width: 0;
+  max-height: 160px;
+  resize: none;
+}
+
+/* As tall as the one-line input beside it. */
+.composer button {
+  height: 36px;
+}
+
+@keyframes enter {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+}
+
+/* The quiet line under a message that sounds like a rule. */
+.offer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-1);
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.offer button {
+  padding: 2px var(--sp-2);
+  font-size: var(--fs-xs);
+}

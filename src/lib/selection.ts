@@ -1,16 +1,16 @@
 /**
- * What the user has selected in Podium, tracked so the assistant chat can
+ * What the user has selected in Podium, tracked so a new job can
  * offer it as context for the next message: sidebar items picked with
  * Cmd/Ctrl+click, and selected text.
  *
  * Items live here rather than in the subsections that render them because
  * two readers need them at once — the subsection (for its "start an agent on
- * these" bar) and the assistant composer (for its context chips). Merely
+ * these" bar) and the job composer (for its context chips). Merely
  * *opening* a to-do/scratchpad/process is deliberately not a selection: that
  * is a "show me this" gesture, and it would attach context nobody asked for.
  *
  * Two sources feed the *text* half: the webview's own selection (detail
- * panes, the chat, markdown) via `selectionchange`, and xterm terminals —
+ * panes, markdown) via `selectionchange`, and xterm terminals —
  * those render to a canvas, so their selection never reaches the DOM and the
  * registry pushes it in by hand.
  *
@@ -107,8 +107,8 @@ function inAssistantPane(node: Node | null): boolean {
 if (typeof document !== "undefined") {
   document.addEventListener("selectionchange", () => {
     const selection = document.getSelection();
-    // Selecting *inside* the assistant is reading or editing the
-    // conversation, not picking context for it — and clicking into the
+    // Selecting *inside* the assistant is reading or answering a
+    // job, not picking context for it — and clicking into the
     // composer collapses the document selection, which would otherwise throw
     // away the very text the user is about to ask about.
     if (

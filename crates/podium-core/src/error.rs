@@ -55,22 +55,14 @@ pub enum CoreError {
     #[error("process is not running")]
     ProcessNotRunning,
 
-    #[error("proposal not found: it was already confirmed, rejected or lost on restart")]
-    ProposalNotFound,
+    #[error("job not found")]
+    JobNotFound,
 
-    #[error("queued message not found: it was already delivered, removed, or lost when the session ended")]
-    QueuedMessageNotFound,
-
-    #[error(
-        "response not found: it was already marked as read, answered, or replaced by a newer one"
-    )]
-    ResponseNotFound,
+    #[error("the agent has no stored session to resume")]
+    SessionNotFound,
 
     #[error("agent limit reached: a project can run at most 8 agents at once")]
     AgentLimitReached,
-
-    #[error("The assistant is turned off.")]
-    AssistantDisabled,
 
     #[error("Podium is shutting down")]
     ShuttingDown,

@@ -24,7 +24,10 @@ import { useProcessStore } from "../../state/processStore";
 import { useProjectStore } from "../../state/projectStore";
 import { useScratchpadStore } from "../../state/scratchpadStore";
 import { useTodoStore } from "../../state/todoStore";
+import { useLayoutStore } from "../../state/layoutStore";
+import { job } from "../../components/jobs/testJobs";
 import {
+  jobMenu,
   openProcess,
   processMenu,
   scratchpadMenu,
@@ -100,6 +103,41 @@ beforeEach(() => {
   useTodoStore.setState({ setTodoDone, setTodoArchived } as never);
   useScratchpadStore.setState({ setScratchpadArchived } as never);
   useProjectStore.setState({ setActiveProject: vi.fn() } as never);
+});
+
+describe("jobMenu", () => {
+  const text = (process: ProcessInfo | null) =>
+    labels(jobMenu(job(), process, UNTRACKED_ACTIVITY));
+
+  it("offers the thread, the terminal and what its agent can do", () => {
+    const agent = proc("agent", running);
+    expect(text(agent)).toEqual([
+      "Open thread",
+      "Open terminal",
+      "Stop",
+      "Close agent",
+    ]);
+    const items = jobMenu(job(), agent, UNTRACKED_ACTIVITY);
+    pick(items, "Open thread").onSelect();
+    expect(useFloorStore.getState().jobId).toBe("job-1");
+    pick(items, "Open terminal").onSelect();
+    expect(useFloorStore.getState()).toMatchObject({
+      jobId: null,
+      terminalId: "p1",
+    });
+    expect(pick(items, "Close agent").confirm?.body).toBe(
+      "The agent stops. The job keeps its desk.",
+    );
+  });
+
+  it("has only the thread without an agent, and no stop for a sub-agent", () => {
+    expect(text(null)).toEqual(["Open thread"]);
+    const sub = { ...proc("agent", running), subagent: {} } as ProcessInfo;
+    expect(text(sub)).toEqual(["Open thread", "Open terminal"]);
+    pick(jobMenu(job(), sub, UNTRACKED_ACTIVITY), "Open terminal").onSelect();
+    expect(useLayoutStore.getState().openSubagent).toBe("p1");
+    useLayoutStore.getState().clearOpenSubagent();
+  });
 });
 
 describe("processMenu", () => {

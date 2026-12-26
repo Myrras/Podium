@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // jsdom leaves `navigator.platform` empty, so pin the platform explicitly;
@@ -17,7 +17,10 @@ const backend = vi.hoisted(() => ({ networkingMode: null as string | null }));
 // What `assistant_subagents_list` answers.
 const assistant = vi.hoisted(() => ({
   subagents: [] as unknown[],
+  jobs: [] as unknown[],
+  notices: [] as string[],
   setResult: true,
+  projects: [] as unknown[],
 }));
 
 // App wires up IPC on mount; jsdom has no Tauri bridge, so stub it out.
@@ -32,11 +35,17 @@ const invoke = vi.hoisted(() =>
           ? backend.networkingMode
           : cmd === "assistant_subagents_list"
             ? assistant.subagents
-            : cmd === "assistant_enabled_get"
-              ? true
-              : cmd === "assistant_enabled_set"
-                ? assistant.setResult
-                : [],
+            : cmd === "jobs_list"
+              ? assistant.jobs
+              : cmd === "notices_take"
+                ? assistant.notices.splice(0)
+                : cmd === "assistant_enabled_get"
+                  ? true
+                  : cmd === "assistant_enabled_set"
+                    ? assistant.setResult
+                    : cmd === "project_list"
+                      ? assistant.projects
+                      : [],
     ),
   ),
 );
@@ -53,7 +62,7 @@ import { listen } from "@tauri-apps/api/event";
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: vi.fn(() => Promise.resolve(null)),
 }));
-// xterm needs a real canvas; an opened sub-agent's pane header is enough.
+// xterm needs a real canvas; an opened helper's pane header is enough.
 vi.mock("./components/TerminalView", () => ({
   TerminalView: () => <div data-testid="terminal-view" />,
 }));
@@ -71,9 +80,15 @@ vi.mock("@tauri-apps/api/window", () => ({
 import userEvent from "@testing-library/user-event";
 
 import { useAssistantStore } from "./state/assistantStore";
+import { useFloorStore } from "./state/floorStore";
+import { useJobStore } from "./state/jobStore";
 import { useLayoutStore } from "./state/layoutStore";
+import { useProjectStore } from "./state/projectStore";
+import { useRoutineStore } from "./state/routineStore";
 import { useToastStore } from "./state/toastStore";
 import App from "./App";
+import { asking, job } from "./components/jobs/testJobs";
+import { routine } from "./components/routines/testRoutines";
 
 beforeEach(() => {
   platform.mac = false;
@@ -81,6 +96,9 @@ beforeEach(() => {
   backend.networkingMode = null;
   assistant.subagents = [];
   assistant.setResult = true;
+  assistant.jobs = [];
+  assistant.projects = [];
+  useProjectStore.setState({ projects: [] });
   useAssistantStore.setState({ subagents: [], enabled: true });
   useLayoutStore.setState({ openSubagent: null, mode: null, openBoard: null });
   invoke.mockClear();
@@ -126,6 +144,13 @@ describe("App — WSL networking warning", () => {
 });
 
 describe("App", () => {
+  it("says that a file was damaged, until the user closes it", async () => {
+    assistant.notices = ["Podium could not read its jobs."];
+    render(<App />);
+    await screen.findByText("Podium could not read its jobs.");
+    expect(useToastStore.getState().toasts).toMatchObject([{ sticky: true }]);
+  });
+
   it("renders the shell with the brand and the empty sidebar state", () => {
     render(<App />);
 
@@ -139,7 +164,7 @@ describe("App", () => {
   it("shows the add-project affordances while the workspace is empty", () => {
     render(<App />);
 
-    expect(screen.getByText("Add Project…")).toBeInTheDocument();
+    expect(screen.getByText("Open a folder…")).toBeInTheDocument();
     expect(screen.getByText("Add project…")).toBeInTheDocument();
   });
 
@@ -158,6 +183,21 @@ describe("App", () => {
     expect(screen.queryByLabelText("Personal assistant")).toBeNull();
   });
 
+  it("counts the jobs that need you on the assistant button", async () => {
+    assistant.jobs = [
+      asking(),
+      job({ id: "job-2", state: "ready" }),
+      job({ id: "job-3" }),
+    ];
+    render(<App />);
+
+    expect(
+      await screen.findByRole("button", {
+        name: "Assistant, 2 jobs need you",
+      }),
+    ).toHaveTextContent("2");
+  });
+
   it("turns the assistant off and on from the title bar", async () => {
     useLayoutStore.setState({ assistantOpen: true });
     const user = userEvent.setup();
@@ -171,8 +211,7 @@ describe("App", () => {
     expect(invoke).toHaveBeenCalledWith("assistant_enabled_set", {
       enabled: false,
     });
-    expect(await screen.findByText("The assistant is off")).toBeInTheDocument();
-    expect(screen.queryByPlaceholderText("Message the assistant…")).toBeNull();
+    expect(await screen.findByText(/The assistant is off/)).toBeInTheDocument();
 
     assistant.setResult = true;
     expect(power).toHaveAttribute("aria-pressed", "false");
@@ -181,9 +220,98 @@ describe("App", () => {
     expect(invoke).toHaveBeenCalledWith("assistant_enabled_set", {
       enabled: true,
     });
-    expect(
-      await screen.findByPlaceholderText("Message the assistant…"),
-    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByText(/The assistant is off/)).toBeNull(),
+    );
+  });
+
+  it("loads helpers and jobs again on return and after missed events", async () => {
+    render(<App />);
+    const handler = () =>
+      vi
+        .mocked(listen)
+        .mock.calls.find(([name]) => name === "events:missed")?.[1];
+    await waitFor(() => expect(handler()).toBeDefined());
+    const { resyncs } = useJobStore.getState();
+    for (const [n, again] of [
+      () => window.dispatchEvent(new Event("focus")),
+      () => handler()?.({ event: "events:missed", id: 0, payload: null }),
+    ].entries()) {
+      invoke.mockClear();
+      again();
+      for (const list of [
+        "assistant_subagents_list",
+        "jobs_list",
+        "routines_list",
+      ])
+        expect(invoke).toHaveBeenCalledWith(list);
+      expect(useJobStore.getState().resyncs).toBe(resyncs + n + 1);
+    }
+  });
+
+  it("loads projects, processes and what a project holds after missed events only", async () => {
+    render(<App />);
+    const handler = () =>
+      vi
+        .mocked(listen)
+        .mock.calls.find(([name]) => name === "events:missed")?.[1];
+    await waitFor(() => expect(handler()).toBeDefined());
+    // Startup has its own pulls; let them finish.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const project = (id: string) => ({
+      id,
+      name: "Webshop",
+      root: `/fake/${id}`,
+      iconInitials: "WS",
+      configError: null,
+      renamed: false,
+      sections: {
+        todos: true,
+        terminals: true,
+        worktrees: true,
+        scratchpads: true,
+        issues: false,
+      },
+      color: null,
+      nativeInWslMode: false,
+    });
+    assistant.projects = [project("proj-1")];
+
+    invoke.mockClear();
+    window.dispatchEvent(new Event("focus"));
+    expect(invoke).not.toHaveBeenCalledWith("project_list");
+    expect(invoke).not.toHaveBeenCalledWith("process_list", expect.anything());
+
+    // Closed while the event about it was lost.
+    act(() => {
+      useProjectStore.setState({ projects: [project("proj-2")] });
+      useLayoutStore.setState({ openBoard: { projectId: "proj-2" } });
+    });
+    handler()?.({ event: "events:missed", id: 0, payload: null });
+    expect(invoke).toHaveBeenCalledWith("project_list");
+    expect(invoke).toHaveBeenCalledWith("process_list", { projectId: null });
+    for (const list of ["todo_list", "scratchpad_list", "worktree_list"])
+      await waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith(list, { projectId: "proj-1" }),
+      );
+    expect(invoke).toHaveBeenCalledWith("issues_board_cached", {
+      projectId: "proj-1",
+      mine: true,
+    });
+    expect(useLayoutStore.getState().openBoard).toBeNull();
+  });
+
+  it("follows the routines", async () => {
+    render(<App />);
+    const handler = () =>
+      vi
+        .mocked(listen)
+        .mock.calls.find(([name]) => name === "routines:changed")?.[1];
+    await waitFor(() => expect(handler()).toBeDefined());
+    const routines = [routine()];
+    handler()?.({ event: "routines:changed", id: 0, payload: { routines } });
+    expect(useRoutineStore.getState().routines).toBe(routines);
+    useRoutineStore.setState({ routines: [] });
   });
 
   it("closes the open Git board when its project closes", async () => {
@@ -229,7 +357,7 @@ describe("App", () => {
   });
 });
 
-describe("App — assistant sub-agents", () => {
+describe("App — helpers", () => {
   const subagent = {
     id: "sub-1",
     name: "Repo sweep",
@@ -255,18 +383,18 @@ describe("App — assistant sub-agents", () => {
     expect(invoke).toHaveBeenCalledWith("assistant_subagents_list");
   });
 
-  it("shows an opened sub-agent's terminal in the work area", async () => {
+  it("shows an opened helper's terminal in the work area", async () => {
     assistant.subagents = [subagent];
     useLayoutStore.setState({ openSubagent: "sub-1" });
     render(<App />);
 
     expect(
-      await screen.findByText("Assistant sub-agent · full"),
+      await screen.findByText("Assistant helper · full"),
     ).toBeInTheDocument();
     expect(screen.queryByText("Welcome to Podium")).toBeNull();
   });
 
-  it("applies process status events to a sub-agent", async () => {
+  it("applies process status events to a helper", async () => {
     assistant.subagents = [subagent];
     render(<App />);
     await waitFor(() =>
@@ -295,13 +423,39 @@ describe("App — Floor mode", () => {
     expect(screen.getByLabelText("Resize sidebar")).toBeInTheDocument();
   });
 
-  it("replaces sidebar and work area with the Floor, keeping the assistant", () => {
+  it("replaces sidebar, work area and assistant pane with the Floor and its front desk", async () => {
     useLayoutStore.setState({ mode: "floor", assistantOpen: true });
+    const user = userEvent.setup();
     render(<App />);
     expect(screen.queryByText("Welcome to Podium")).toBeNull();
     expect(screen.queryByLabelText("Resize sidebar")).toBeNull();
     expect(screen.getByRole("main")).toBeInTheDocument();
+    expect(screen.getByText("Front desk")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Personal assistant")).toBeNull();
+    expect(screen.queryByLabelText("Resize assistant")).toBeNull();
+
+    // Both assistant buttons live on the front desk in Floor mode.
+    expect(screen.queryByLabelText("Assistant")).toBeNull();
+    expect(screen.getByRole("button", { name: "Assistant power" })).toBe(
+      within(screen.getByText("Front desk").parentElement!).getByRole(
+        "button",
+        { name: "Assistant power" },
+      ),
+    );
+    await user.click(screen.getByRole("button", { name: /^Finished jobs/ }));
+    expect(useFloorStore.getState().deskPopover).toBe("tray");
+    expect(useLayoutStore.getState().assistantOpen).toBe(true);
+  });
+
+  it("keeps the assistant pane in Project mode", () => {
+    useLayoutStore.setState({ mode: "project", assistantOpen: true });
+    render(<App />);
     expect(screen.getByLabelText("Personal assistant")).toBeInTheDocument();
+    expect(screen.queryByText("Front desk")).toBeNull();
+    expect(screen.getByLabelText("Assistant")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Assistant power" }),
+    ).toBeInTheDocument();
   });
 
   it("keeps the app-level subscriptions in Floor mode", async () => {

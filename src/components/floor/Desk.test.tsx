@@ -13,6 +13,7 @@ import {
 } from "../../state/agentActivityStore";
 import { useFloorStore } from "../../state/floorStore";
 import { useProcessStore } from "../../state/processStore";
+import { asking, colleague, job, outgoing } from "../jobs/testJobs";
 import { Desk } from "./Desk";
 
 vi.mock("../../lib/floor/menus", async (orig) => ({
@@ -212,7 +213,7 @@ describe("Desk", () => {
       "title",
       "harbor-api, working 4m",
     );
-    expect(a.getByTitle("3 sub-agents")).toBeTruthy();
+    expect(a.getByTitle("3 helpers")).toBeTruthy();
     expect(a.getByTitle("1 background shell")).toBeTruthy();
     a.unmount();
     const t = render(
@@ -311,5 +312,117 @@ describe("Desk", () => {
   it("has no focus button on a terminal", () => {
     render(<Desk process={proc({ kind: { kind: "terminal" } as never })} />);
     expect(screen.queryByRole("button", { name: /in view/ })).toBeNull();
+  });
+
+  it("rings the desk while it is the hovered one", () => {
+    const { getByRole } = render(<Desk process={proc()} />);
+    expect(getByRole("button", { name: /^Fix login/ })).not.toHaveAttribute(
+      "data-ring",
+    );
+    fireEvent.mouseEnter(getByRole("button", { name: /^Fix login/ }));
+    expect(useFloorStore.getState().hoverDesk).toBe("p1");
+    expect(getByRole("button", { name: /^Fix login/ })).toHaveAttribute(
+      "data-ring",
+    );
+  });
+});
+
+describe("Desk of a job", () => {
+  const show = (over: Parameters<typeof job>[0] = {}) =>
+    render(<Desk process={proc()} job={job(over)} />);
+
+  it("shows the title and the status line, else the state", () => {
+    seed({ activity: "working", sinceMs: Date.now() - 4 * 60_000 });
+    const a = show();
+    expect(screen.getByText("Fix the sample export")).toBeTruthy();
+    expect(screen.getByText("Reading the files")).toBeTruthy();
+    const desk = screen.getByRole("button", {
+      name: "Fix the sample export, working 4m",
+    });
+    expect(desk.title).toContain("Fix the sample export");
+    a.unmount();
+    show({ statusLine: "" });
+    expect(screen.getByText("working 4m")).toBeTruthy();
+  });
+
+  it("names the colleague it is for, beside the desk and in its name", () => {
+    seed({ activity: "working" });
+    const { container } = show({ origin: colleague });
+    expect(container.querySelector("[class*=asker]")).toBeTruthy();
+    expect(screen.getByText(/^for Sanne, Reading the files$/)).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: "Fix the sample export, working, for Sanne",
+      }),
+    ).toBeTruthy();
+  });
+
+  it("needs you while its job does, and leaves the mark of a question to the bubble", () => {
+    seed({ activity: "idle" });
+    const { container } = render(<Desk process={proc()} job={asking()} />);
+    expect(screen.getByRole("button", DESK)).toHaveAttribute(
+      "data-state",
+      "needs",
+    );
+    expect(
+      container.querySelector("[class*=ask]:not([class*=asker])"),
+    ).toBeNull();
+  });
+
+  it("checks a result off with the review mark", () => {
+    seed({ activity: "idle" });
+    const { container } = show({ state: "ready" });
+    expect(container).toHaveTextContent("✓");
+    expect(screen.getByRole("button", DESK)).toHaveAttribute(
+      "data-overlay",
+      "review",
+    );
+  });
+
+  it("shows a message that waits to be sent, whatever the agent does", () => {
+    seed({ activity: "idle" });
+    const { container } = show({ state: "ready", outgoing: [outgoing()] });
+    expect(container).toHaveTextContent("\u2709");
+    expect(container).not.toHaveTextContent("✓");
+    expect(screen.getByText("an answer to send")).toBeTruthy();
+    expect(screen.getByRole("button", DESK)).toHaveAttribute(
+      "data-state",
+      "needs",
+    );
+  });
+
+  it("lets a live question win over the review mark", () => {
+    seed({ activity: "waiting" });
+    const { container } = show({ state: "ready" });
+    expect(container).not.toHaveTextContent("✓");
+    expect(container.querySelector("[data-overlay]")).toBeNull();
+  });
+
+  it("says the agent is gone, not what it did last", () => {
+    render(
+      <Desk
+        process={proc({ status: { state: "exited", crashed: true } as never })}
+        job={job()}
+      />,
+    );
+    expect(screen.getByText("crashed")).toBeTruthy();
+    expect(screen.queryByText("Reading the files")).toBeNull();
+  });
+
+  it("opens the thread, not the terminal", () => {
+    show();
+    fireEvent.click(screen.getByRole("button", DESK));
+    expect(useFloorStore.getState()).toMatchObject({
+      jobId: "job-1",
+      terminalId: null,
+    });
+    fireEvent.contextMenu(screen.getByRole("button", DESK));
+    expect(screen.getByRole("menuitem", { name: "Open thread" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Keep in view" })).toBeTruthy();
+  });
+
+  it("cannot keep a sub-agent of the assistant in view", () => {
+    render(<Desk process={proc({ subagent: {} as never })} job={job()} />);
+    expect(screen.queryByRole("button", { name: /^Keep / })).toBeNull();
   });
 });

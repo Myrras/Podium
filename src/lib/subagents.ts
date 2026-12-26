@@ -1,24 +1,24 @@
 /**
- * Small helpers around the assistant's sub-agents (`SubagentInfo`).
+ * Around the helpers (`SubagentInfo`): agents on a job without a project.
  *
- * A sub-agent is an ordinary agent process, but it belongs to the assistant's
- * internal scope and never appears in `process_list` — so the process store
- * never holds it. The few views that need a `ProcessInfo` for one (the work
- * area's terminal pane, the activity monitor) take it from here instead.
+ * A helper is an ordinary agent process, but it belongs to Podium's own scope
+ * and never appears in `process_list` — so the process store never holds it.
+ * The few views that need a `ProcessInfo` for one (a terminal pane, the
+ * activity monitor) take it from here instead.
  */
 
 import type { ProcessInfo, SubagentInfo } from "../ipc/types";
 
-/** Whether the sub-agent still holds (or waits for) a slot. */
+/** Whether it still holds (or waits for) a slot. */
 export function isSubagentLive(s: SubagentInfo): boolean {
-  return s.phase === "queued" || s.phase === "running" || s.phase === "waiting";
+  return s.phase === "queued" || s.phase === "running";
 }
 
 /**
- * A `ProcessInfo` for a sub-agent, built from its snapshot. Only the fields
+ * A `ProcessInfo` for a helper, built from its snapshot. Only the fields
  * the terminal pane and the activity monitor read are meaningful: there is
  * no user project behind it (`projectId` is empty), and the adapter is the
- * one every sub-agent launches with (`SubagentConfig::adapter_id`'s default).
+ * one every helper launches with (`SubagentConfig::adapter_id`'s default).
  */
 export function subagentProcess(s: SubagentInfo): ProcessInfo {
   return {
@@ -31,7 +31,7 @@ export function subagentProcess(s: SubagentInfo): ProcessInfo {
     command: "",
     worktree: null,
     color: null,
-    // Never reported as viewed: sub-agents are not in the process store.
+    // The backend knows; nothing reads it here.
     viewing: false,
     seq: 0,
     subagent: {
@@ -41,20 +41,6 @@ export function subagentProcess(s: SubagentInfo): ProcessInfo {
       endedAt: s.endedAt,
     },
   };
-}
-
-/**
- * How long the sub-agent has run (live while running, frozen once ended);
- * `null` when it never started (queued, or cancelled while queued).
- */
-export function subagentElapsedMs(
-  s: SubagentInfo,
-  now: number = Date.now(),
-): number | null {
-  if (!s.startedAt) return null;
-  const start = Date.parse(s.startedAt);
-  const end = s.endedAt ? Date.parse(s.endedAt) : now;
-  return Math.max(0, end - start);
 }
 
 /** Compact running time: "42s", "3m 05s", "1h 02m". */
@@ -67,21 +53,4 @@ export function formatElapsed(ms: number): string {
   if (h > 0) return `${h}h ${pad(m)}m`;
   if (m > 0) return `${m}m ${pad(sec)}s`;
   return `${sec}s`;
-}
-
-/**
- * "2 running · 1 needs input · 1 queued", leaving out the zeros; "" when
- * nothing is live.
- */
-export function subagentSummary(subagents: SubagentInfo[]): string {
-  const running = subagents.filter((a) => a.phase === "running").length;
-  const queued = subagents.filter((a) => a.phase === "queued").length;
-  const waiting = subagents.filter((a) => a.phase === "waiting").length;
-  return [
-    running > 0 ? `${running} running` : "",
-    waiting > 0 ? `${waiting} needs input` : "",
-    queued > 0 ? `${queued} queued` : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
 }

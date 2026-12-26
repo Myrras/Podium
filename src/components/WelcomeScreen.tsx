@@ -22,7 +22,7 @@ export function WelcomeScreen() {
       <p className={styles.subtitle}>
         {hasProject
           ? "Select a terminal or process in the sidebar, or create one."
-          : "Add a project to the sidebar to start terminals, processes, and agents."}
+          : "Open a folder to get started."}
       </p>
       {!hasProject && (
         <button
@@ -31,7 +31,7 @@ export function WelcomeScreen() {
           onClick={() => void openProjectDialog()}
         >
           <FolderOpenIcon size={15} />
-          Add Project…
+          Open a folder…
         </button>
       )}
       {!hasProject && recents.length > 0 && (

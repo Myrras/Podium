@@ -20,10 +20,15 @@ import { FloorPopovers } from "./FloorPopovers";
 import { FloorStatusBar } from "./FloorStatusBar";
 import { FloorTerminalModal } from "./FloorTerminalModal";
 import { FloorWaypoints } from "./FloorWaypoints";
+import { FrontDesk } from "./FrontDesk";
+import { FrontDeskPopovers } from "./FrontDeskPopovers";
 import { FocusBeacons } from "./FocusBeacons";
+import { JobModal } from "./JobModal";
 import styles from "./Floor.module.css";
 
 export function Floor() {
+  const toggleDesk = useFloorStore((s) => s.toggleDesk);
+
   useEffect(() => () => useFloorStore.getState().reset(), []);
   // A process that disappears drops out of the focus list. Here, not in the
   // store module: floorStore must not import processStore (import cycle).
@@ -64,7 +69,7 @@ export function Floor() {
     ];
     return () => off.forEach((f) => f());
   }, []);
-  // A board or sub-agent left open in Project mode must not open over a fresh
+  // A board or helper left open in Project mode must not open over a fresh
   // floor: cleared before the first paint, with nothing mounted until then.
   const [ready, setReady] = useState(false);
   useLayoutEffect(() => {
@@ -81,11 +86,14 @@ export function Floor() {
       <div className={styles.mapArea}>
         <FloorMap />
         <FloorWaypoints />
+        <FrontDesk onOpenList={() => toggleDesk("list")} />
         <FocusBeacons />
       </div>
       <FloorStatusBar />
       <FloorPopovers />
+      <FrontDeskPopovers />
       <FloorTerminalModal />
+      <JobModal />
       <FloorBoardModal />
       <FloorAgentModals />
     </>

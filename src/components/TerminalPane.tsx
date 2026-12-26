@@ -8,7 +8,6 @@ import type { ProcessId, ProcessInfo } from "../ipc/types";
 import { isActive, pillState, statusLabel } from "../lib/processStatus";
 import { focusTerminal } from "../lib/terminalRegistry";
 import { useProcessActivity } from "../lib/useAgentActivity";
-import { useAssistantStore } from "../state/assistantStore";
 import { useProcessStore } from "../state/processStore";
 import { StatusPill } from "./StatusPill";
 import { TerminalView } from "./TerminalView";
@@ -46,21 +45,18 @@ export function TerminalPane({
   const startProcess = useProcessStore((s) => s.startProcess);
   const stopProcess = useProcessStore((s) => s.stopProcess);
   const restartProcess = useProcessStore((s) => s.restartProcess);
-  const stopSubagent = useAssistantStore((s) => s.stopSubagent);
 
   const active = isActive(process.status);
   const isAgent = process.kind.kind === "agent";
-  // Also covers an assistant sub-agent: the monitor tracks those in `details`.
+  // Also covers a helper: the monitor tracks those in `details`.
   const activity = useProcessActivity(process.id);
   const state = pillState(process.status, process.kind.kind, activity);
 
-  // One of the assistant's sub-agents: stopped through its own path (the
-  // assistant is told), and only while it still holds or waits for a slot.
+  // A helper: stopped through its own path, and only while it still holds or
+  // waits for a slot.
   const subagent = process.subagent;
   const subagentLive =
-    subagent?.phase === "queued" ||
-    subagent?.phase === "running" ||
-    subagent?.phase === "waiting";
+    subagent?.phase === "queued" || subagent?.phase === "running";
 
   // Git branch of the focused process's cwd (null when not a git repo). Fetched
   // on demand — it shells out to git, so it's kept off the process_list path.
@@ -191,7 +187,7 @@ export function TerminalPane({
         )}
         {subagent && (
           <span className={styles.subagentKind}>
-            Assistant sub-agent · {subagent.kind}
+            Assistant helper · {subagent.kind === "full" ? "full" : "read-only"}
           </span>
         )}
         {subagentLive && (
@@ -200,8 +196,8 @@ export function TerminalPane({
               type="button"
               className={styles.headerBtn}
               aria-label={`Stop ${process.name}`}
-              title="Stop this sub-agent"
-              onClick={() => void stopSubagent(process.id)}
+              title="Stop this helper"
+              onClick={() => void stopProcess(process.id)}
             >
               <StopIcon />
             </button>

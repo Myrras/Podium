@@ -15,9 +15,11 @@ vi.mock("../lib/terminalRegistry", () => ({
 }));
 
 const notifyAgentWaiting = vi.fn();
+const notifyAssistant = vi.fn();
 vi.mock("../lib/notify", () => ({
-  notifyAgentWaiting: (name: string, isAgent?: boolean) =>
-    notifyAgentWaiting(name, isAgent),
+  notifyAssistant: (...args: unknown[]) => notifyAssistant(...args),
+  notifyAgentWaiting: (name: string, isAgent: boolean, desktop: boolean) =>
+    notifyAgentWaiting(name, isAgent, desktop),
 }));
 
 const processReportWaiting = vi.fn<(id: string) => Promise<void>>();
@@ -29,6 +31,7 @@ vi.mock("../ipc/commands", () => ({
   processActivity: () => processActivity(),
 }));
 
+import type { JobQuestion, JobSummary } from "../ipc/jobs";
 import type {
   OutputActivity,
   ProcessInfo,
@@ -37,9 +40,11 @@ import type {
 } from "../ipc/types";
 import { useAssistantStore } from "./assistantStore";
 import { useFloorStore } from "./floorStore";
+import { useJobStore } from "./jobStore";
 import { useLayoutStore } from "./layoutStore";
 import { useProcessStore } from "./processStore";
 import {
+  noteCrash,
   startAgentActivityMonitor,
   useAgentActivityStore,
   viewedAgentId,
@@ -123,7 +128,7 @@ describe("agentActivityStore", () => {
     vi.spyOn(document, "hasFocus").mockReturnValue(false);
   });
 
-  it("covers the assistant's running sub-agents, which the process store never holds", () => {
+  it("covers the running helpers, which the process store never holds", () => {
     seed([]);
     const since = "2026-01-01T10:00:00Z";
     const base = {
@@ -133,7 +138,7 @@ describe("agentActivityStore", () => {
       expiresAt: null,
       result: null,
       error: null,
-      question: null,
+      job: "job-1",
     };
     useAssistantStore.setState({
       subagents: [
@@ -165,12 +170,96 @@ describe("agentActivityStore", () => {
     expect(useAgentActivityStore.getState().activity).toEqual({
       "sub-1": "waiting",
     });
-    expect(notifyAgentWaiting).toHaveBeenCalledWith("Repo sweep", true);
-    // Reported like any agent, so the assistant hears of it at once.
+    expect(notifyAgentWaiting).toHaveBeenCalledWith("Repo sweep", true, true);
+    // Reported like any agent, so its job hears of it at once.
     expect(processReportWaiting).toHaveBeenCalledWith("sub-1");
   });
 
-  it("does not ping for a sub-agent whose terminal the user is watching", () => {
+  it("leaves the ping about an agent on a job to that job", () => {
+    seed([proc("a1", AGENT, RUNNING)]);
+    viewport.mockReturnValue("Do you want to proceed?\n❯ 1. Yes");
+    const onJob = (question?: JobQuestion) =>
+      useJobStore.getState().applyJobs([
+        {
+          id: "job-1",
+          title: "Fix the sample export",
+          state: "working",
+          origin: { type: "you" },
+          agent: { name: "Ada", processId: "a1" },
+          question,
+          statusLine: "",
+          attachments: [],
+          linked: [],
+          seen: true,
+          createdAt: "2026-01-01T10:00:00Z",
+          updatedAt: "2026-01-01T10:00:00Z",
+        },
+      ]);
+    onJob();
+    tick();
+    expect(notifyAgentWaiting).not.toHaveBeenCalled();
+    // The backend hears of it either way: that is what the job goes by.
+    expect(processReportWaiting).toHaveBeenCalledWith("a1");
+
+    // A prompt does not show on a job that waits for a colleague.
+    viewport.mockReturnValue(null);
+    tick();
+    viewport.mockReturnValue("Do you want to proceed?\n❯ 1. Yes");
+    onJob({ id: "q", text: "Which one?", options: [], to: "colleague" });
+    tick();
+    expect(notifyAgentWaiting).toHaveBeenCalledTimes(1);
+    useJobStore.getState().applyJobs([]);
+  });
+
+  it("has the job toast a prompt and a crash with the window in front", () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    seed([proc("a1", AGENT, RUNNING)]);
+    viewport.mockReturnValue("Do you want to proceed?\n❯ 1. Yes");
+    const onJob = (over: Partial<JobSummary>) =>
+      useJobStore.getState().applyJobs([
+        {
+          id: "job-1",
+          title: "Fix the sample export",
+          state: "working",
+          origin: { type: "you" },
+          agent: { name: "Ada", processId: "a1" },
+          statusLine: "",
+          attachments: [],
+          linked: [],
+          seen: false,
+          createdAt: "2026-01-01T10:00:00Z",
+          updatedAt: "2026-01-01T10:00:00Z",
+          ...over,
+        },
+      ]);
+    const asks = (id: string, text: string): Partial<JobSummary> => ({
+      state: "needsYou",
+      question: { id, text, options: [], to: "you" },
+    });
+    onJob({});
+    tick();
+    noteCrash("a1", {
+      state: "exited",
+      code: 1,
+      crashed: true,
+      stopped: false,
+      at: "2026-01-01T10:05:00Z",
+    });
+    expect(notifyAgentWaiting).not.toHaveBeenCalled();
+    expect(notifyAssistant).not.toHaveBeenCalled();
+
+    // What the backend then puts on the job, for each of the two.
+    onJob(asks("q1", "It waits in its terminal."));
+    onJob({});
+    onJob(asks("q2", "The agent crashed again."));
+    expect(notifyAssistant.mock.calls).toEqual([
+      ["Needs you", "Fix the sample export: It waits in its terminal.", false],
+      ["Needs you", "Fix the sample export: The agent crashed again.", false],
+    ]);
+    useJobStore.getState().applyJobs([]);
+  });
+
+  it("does not ping for a helper whose terminal the user is watching", () => {
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
     useLayoutStore.setState({ openSubagent: "sub-1" });
     useAssistantStore.setState({
@@ -188,7 +277,7 @@ describe("agentActivityStore", () => {
           expiresAt: null,
           result: null,
           error: null,
-          question: null,
+          job: "job-1",
         },
       ],
     });
@@ -243,7 +332,7 @@ describe("agentActivityStore", () => {
     tick();
     expect(useAgentActivityStore.getState().activity.a1).toBe("waiting");
     expect(notifyAgentWaiting).toHaveBeenCalledOnce();
-    expect(notifyAgentWaiting).toHaveBeenCalledWith("claude", true);
+    expect(notifyAgentWaiting).toHaveBeenCalledWith("claude", true, true);
 
     // The assistant is told too, so it can say what the agent is asking for
     // instead of waiting out the watcher's silence timer.
@@ -275,7 +364,7 @@ describe("agentActivityStore", () => {
 
     tick();
     expect(useAgentActivityStore.getState().activity.t1).toBe("waiting");
-    expect(notifyAgentWaiting).toHaveBeenCalledWith("shell", false);
+    expect(notifyAgentWaiting).toHaveBeenCalledWith("shell", false, true);
     // Only agents are reported to the assistant — it reasons about those.
     expect(processReportWaiting).not.toHaveBeenCalled();
   });
@@ -353,6 +442,36 @@ describe("agentActivityStore", () => {
     useProcessStore.setState({ activeProcessId: null });
     tick();
     expect(notifyAgentWaiting).toHaveBeenCalledTimes(1);
+  });
+
+  it("still says in the window that an agent waits with notifications off", () => {
+    viewport.mockReturnValue("Do you want to proceed?\n❯ 1. Yes");
+    useAssistantStore.setState({ desktopNotifications: false });
+    // Its job says nothing then, so it does not stand in for the toast.
+    useJobStore.getState().applyJobs([
+      {
+        id: "job-1",
+        title: "Fix the sample export",
+        state: "working",
+        origin: { type: "you" },
+        agent: { name: "Export", processId: "a1" },
+        statusLine: "",
+        attachments: [],
+        linked: [],
+        seen: true,
+        createdAt: "2026-01-01T10:00:00Z",
+        updatedAt: "2026-01-01T10:00:00Z",
+      },
+    ]);
+    seed([proc("a1", AGENT, RUNNING)]);
+    tick();
+    useAssistantStore.setState({ desktopNotifications: true });
+    useJobStore.getState().applyJobs([]);
+    expect(notifyAgentWaiting).toHaveBeenCalledExactlyOnceWith(
+      "a1",
+      true,
+      false,
+    );
   });
 
   it("viewing the prompt before any ping also acknowledges the episode", () => {
@@ -442,7 +561,7 @@ describe("agentActivityStore", () => {
         activity: "waiting",
         waitingFor: "permission",
       });
-      expect(notifyAgentWaiting).toHaveBeenCalledWith("claude", true);
+      expect(notifyAgentWaiting).toHaveBeenCalledWith("claude", true, true);
       expect(processReportWaiting).toHaveBeenCalledWith("a1");
 
       tick({ a1: waiting });
@@ -536,6 +655,72 @@ describe("agentActivityStore", () => {
     });
   });
 
+  describe("a crash", () => {
+    const CRASHED: ProcessStatus = {
+      state: "exited",
+      code: 1,
+      crashed: true,
+      stopped: false,
+      at: "2026-01-01T10:05:00Z",
+    };
+    beforeEach(() =>
+      seed([
+        proc("a1", AGENT, RUNNING, "Export"),
+        proc("t1", { kind: "terminal" }, RUNNING),
+      ]),
+    );
+
+    it("of an agent pings by its name", () => {
+      noteCrash("a1", CRASHED);
+      expect(notifyAssistant).toHaveBeenCalledExactlyOnceWith(
+        "An agent crashed",
+        "Export stopped by itself.",
+      );
+    });
+
+    it("pings only for an agent that stopped by itself, once", () => {
+      noteCrash("t1", CRASHED);
+      noteCrash("a1", { ...CRASHED, crashed: false });
+      noteCrash("a1", { ...CRASHED, stopped: true });
+      noteCrash("a1", RUNNING);
+      seed([proc("a1", AGENT, CRASHED)]);
+      noteCrash("a1", CRASHED);
+      expect(notifyAssistant).not.toHaveBeenCalled();
+    });
+
+    it("does not ping when the user sees it, or turned notifications off", () => {
+      vi.mocked(document.hasFocus).mockReturnValue(true);
+      useProcessStore.setState({ activeProcessId: "a1" });
+      noteCrash("a1", CRASHED);
+      vi.mocked(document.hasFocus).mockReturnValue(false);
+      useAssistantStore.setState({ desktopNotifications: false });
+      noteCrash("a1", CRASHED);
+      useAssistantStore.setState({ desktopNotifications: true });
+      expect(notifyAssistant).not.toHaveBeenCalled();
+    });
+
+    it("is left to the job of an agent that has one", () => {
+      useJobStore.getState().applyJobs([
+        {
+          id: "job-1",
+          title: "Fix the sample export",
+          state: "working",
+          origin: { type: "you" },
+          agent: { name: "Export", processId: "a1" },
+          statusLine: "",
+          attachments: [],
+          linked: [],
+          seen: true,
+          createdAt: "2026-01-01T10:00:00Z",
+          updatedAt: "2026-01-01T10:00:00Z",
+        },
+      ]);
+      noteCrash("a1", CRASHED);
+      useJobStore.getState().applyJobs([]);
+      expect(notifyAssistant).not.toHaveBeenCalled();
+    });
+  });
+
   describe("viewing", () => {
     beforeEach(() => {
       seed([
@@ -577,11 +762,12 @@ describe("agentActivityStore", () => {
       expect(viewedAgentId()).toBeNull();
     });
 
-    it("is nothing while one of the assistant's sub-agents fills the work area", () => {
-      // Sub-agents are never in the process store: not reported as viewed.
+    it("is the helper whose terminal fills the work area", () => {
       vi.mocked(document.hasFocus).mockReturnValue(true);
+      useProcessStore.setState({ activeProcessId: "a1" });
+      useAssistantStore.setState({ subagents: [{ id: "s1" } as never] });
       useLayoutStore.setState({ openSubagent: "s1" });
-      expect(viewedAgentId()).toBeNull();
+      expect(viewedAgentId()).toBe("s1");
     });
 
     describe("in Floor mode", () => {
@@ -605,11 +791,11 @@ describe("agentActivityStore", () => {
         expect(viewedAgentId()).toBe("a1");
       });
 
-      it("is the open sub-agent before the modal's process", () => {
+      it("is the open helper before the modal's process", () => {
+        useAssistantStore.setState({ subagents: [{ id: "s1" } as never] });
         useFloorStore.setState({ terminalId: "a1" });
         useLayoutStore.setState({ openSubagent: "s1" });
-        // Sub-agents are not in the process store, so no agent is reported.
-        expect(viewedAgentId()).toBeNull();
+        expect(viewedAgentId()).toBe("s1");
       });
 
       it("silences the ping for the agent open in the modal", () => {

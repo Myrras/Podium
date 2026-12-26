@@ -1,0 +1,612 @@
+.screen {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  outline: none;
+  container-type: inline-size;
+}
+
+.note,
+.help,
+.empty,
+.meta,
+.plain,
+.may,
+.error {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.note:empty,
+.help:empty {
+  display: none;
+}
+
+.help,
+.meta,
+.empty {
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}
+
+.empty {
+  padding: var(--sp-4);
+  text-align: center;
+}
+
+.plain {
+  white-space: pre-wrap;
+}
+
+.error {
+  font-size: var(--fs-sm);
+  color: var(--danger);
+}
+
+.label {
+  margin: 0 0 var(--sp-1);
+  padding: 0;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text);
+}
+
+/* ── Ways in ─────────────────────────────────────────────────────────────── */
+
+.entry {
+  flex-shrink: 0;
+  padding: 2px var(--sp-1);
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.entry:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.badge {
+  min-width: 14px;
+  padding: 0 var(--sp-1);
+  border-radius: 999px;
+  background: var(--needs-bg);
+  color: var(--needs-fg);
+  font-weight: 700;
+  line-height: 14px;
+}
+
+/* Above a job card's stretched title. */
+.link {
+  position: relative;
+  max-width: 100%;
+  min-width: 0;
+  display: inline-block;
+  padding: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: none;
+  border: none;
+  font-size: inherit;
+  color: var(--accent);
+  vertical-align: bottom;
+}
+
+.link:hover:not(:disabled) {
+  background: none;
+  text-decoration: underline;
+}
+
+/* ── List ────────────────────────────────────────────────────────────────── */
+
+.top,
+.formTop,
+.typed,
+.controls,
+.actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.top,
+.formTop {
+  justify-content: space-between;
+}
+
+.top button {
+  flex-shrink: 0;
+}
+
+.typed {
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}
+
+.back {
+  align-self: flex-start;
+}
+
+.cards,
+.runs,
+.chips,
+.servers,
+.names {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-3);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+
+.card:hover {
+  border-color: var(--border-strong);
+}
+
+.card[data-look="true"] {
+  background: color-mix(in srgb, var(--warning) 12%, var(--surface));
+}
+
+.cardMain {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.last {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+}
+
+.last > :first-child {
+  flex-shrink: 0;
+}
+
+.heading {
+  composes: heading from "../jobs/JobCard.module.css";
+}
+
+.title {
+  composes: title from "../jobs/JobCard.module.css";
+}
+
+/* Above the stretched title. */
+.controls {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.screen button[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pill {
+  composes: pill from "../jobs/JobStatePill.module.css";
+}
+
+.pill[data-state="running"] {
+  background: var(--work-bg);
+  color: var(--work-fg);
+}
+
+.pill[data-state="failed"] {
+  background: var(--danger-bg);
+  color: var(--text);
+}
+
+@container (max-width: 480px) {
+  .card,
+  .top {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .top button {
+    align-self: flex-start;
+  }
+}
+
+/* ── Runs ────────────────────────────────────────────────────────────────── */
+
+.runs li {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-1) 0;
+  font-size: var(--fs-sm);
+}
+
+.runs time {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.runs .pill,
+.runs .link {
+  flex-shrink: 0;
+}
+
+.why {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+/* ── Form ────────────────────────────────────────────────────────────────── */
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  margin: 0;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.field > input,
+.field > select,
+.field > textarea {
+  font-weight: 400;
+}
+
+.task {
+  max-height: 240px;
+  resize: vertical;
+}
+
+.skill {
+  flex-direction: row;
+  align-items: center;
+  margin-top: var(--sp-2);
+  font-weight: 400;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.skill select {
+  flex: 1;
+  min-width: 0;
+  padding-block: var(--sp-1);
+}
+
+.clamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
+.schedule,
+.picker,
+.group {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.schedule {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.inline,
+.days {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--sp-2);
+}
+
+.inline label {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+}
+
+.inline input {
+  width: 120px;
+}
+
+.time {
+  display: inline-flex;
+}
+
+.days {
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.days button[aria-pressed="true"],
+.server button[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-contrast);
+}
+
+/* ── Tools ───────────────────────────────────────────────────────────────── */
+
+.picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+/* Stays under the dialog's title while the tools scroll by; the offsets undo
+   the padding of the dialog's body. */
+.chosen,
+.saveBar {
+  position: sticky;
+  z-index: 1;
+  margin-inline: calc(-1 * var(--sp-4));
+  padding: var(--sp-2) var(--sp-4);
+  background: var(--pop-surface);
+}
+
+.chosen {
+  top: calc(-1 * var(--sp-4));
+  border-bottom: 1px solid var(--border);
+}
+
+/* Glass: opaque, or what scrolls under it shows through. */
+:global(:root[data-theme^="glass"]) .chosen,
+:global(:root[data-theme^="glass"]) .saveBar {
+  background:
+    linear-gradient(var(--pop-surface), var(--pop-surface)), var(--canvas);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  max-height: 86px;
+  overflow-y: auto;
+}
+
+.chips li {
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+  padding-left: var(--sp-2);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-xs);
+}
+
+.chips li[data-changes="true"] {
+  border-color: var(--warning);
+}
+
+.chips span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chips button {
+  flex-shrink: 0;
+  padding: 3px;
+}
+
+.chips small,
+.serverName small,
+.check small,
+.names small {
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.search {
+  display: flex;
+  gap: var(--sp-2);
+}
+
+.search button {
+  flex-shrink: 0;
+}
+
+.servers {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.servers li + li {
+  border-top: 1px solid var(--border);
+}
+
+.server {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+}
+
+.serverName {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--sp-2);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.caret {
+  display: flex;
+  transition: transform var(--dur-1) var(--ease-out);
+}
+
+.caret[data-open="true"] {
+  transform: rotate(90deg);
+}
+
+.group {
+  padding: 0 var(--sp-3) var(--sp-2);
+}
+
+.group legend {
+  padding: 0 0 var(--sp-1);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.check {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: 3px 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.check input {
+  flex-shrink: 0;
+  width: auto;
+  margin: 0;
+  accent-color: var(--accent);
+  transform: translateY(2px);
+}
+
+.builtIn {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+/* ── Save ────────────────────────────────────────────────────────────────── */
+
+.saveBar {
+  bottom: calc(-1 * var(--sp-4));
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin-bottom: calc(-1 * var(--sp-4));
+  border-top: 1px solid var(--border);
+}
+
+.may {
+  font-size: var(--fs-sm);
+  max-height: 72px;
+  overflow-y: auto;
+}
+
+.actions {
+  justify-content: flex-end;
+}
+
+.confirm {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
+}
+
+/* ── Summary ─────────────────────────────────────────────────────────────── */
+
+.summary {
+  display: grid;
+  grid-template-columns: minmax(80px, auto) minmax(0, 1fr);
+  gap: var(--sp-1) var(--sp-3);
+  margin: 0;
+  font-size: var(--fs-sm);
+  user-select: text;
+}
+
+.summary dt {
+  max-width: 130px;
+  color: var(--text-muted);
+}
+
+.summary dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.summary .wide {
+  grid-column: 1 / -1;
+}
+
+/* ── Proposal ────────────────────────────────────────────────────────────── */
+
+.draft {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-3);
+  background: var(--surface);
+  border: 1px solid var(--needs-bg);
+  border-radius: var(--radius-lg);
+}
+
+.draftHead {
+  margin: 0;
+  font-size: var(--fs-md);
+  overflow-wrap: anywhere;
+}
+
+.said {
+  margin: 0;
+  padding-left: var(--sp-3);
+  border-left: 2px solid var(--border-strong);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.was {
+  display: block;
+  color: var(--text-muted);
+  text-decoration: line-through;
+  white-space: pre-wrap;
+}
+
+.decide,
+.made {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.made {
+  margin-top: var(--sp-1);
+}
+
+/* A pair in the grid of the summary. */
+.change {
+  display: contents;
+}

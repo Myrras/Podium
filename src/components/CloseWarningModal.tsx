@@ -2,8 +2,8 @@
  * Warns before Podium quits while agents or terminals are still running.
  *
  * Raised by the backend's close/exit guard (via the `window:close-requested`
- * event): it lists every running agent/terminal — and the assistant's queued
- * or running sub-agents, which the guard counts too — so you can see what a
+ * event): it lists every running agent/terminal — and the queued
+ * or running helpers, which the guard counts too — so you can see what a
  * quit would interrupt, then "Close anyway" confirms via `windowConfirmClose`
  * (which arms the backend force-close flag and exits).
  */
@@ -46,7 +46,7 @@ export function CloseWarningModal({
       (p.kind.kind === "agent" || p.kind.kind === "terminal"),
   );
 
-  // The assistant's sub-agents are not in the process store; a queued one
+  // Helpers are not in the process store; a queued one
   // counts as well, since the quit drops work the user asked for.
   const liveSubagents = subagents.filter(isSubagentLive);
   const total = active.length + liveSubagents.length;
@@ -59,8 +59,8 @@ export function CloseWarningModal({
       ? "Podium may still have active processes. Any in-progress work will be interrupted."
       : liveSubagents.length === total
         ? total === 1
-          ? "Closing Podium will stop the assistant's sub-agent. Its work will be interrupted."
-          : `Closing Podium will stop the assistant's ${total} sub-agents. Their work will be interrupted.`
+          ? "Closing Podium will stop 1 helper. Its work will be interrupted."
+          : `Closing Podium will stop ${total} helpers. Their work will be interrupted.`
         : total === 1
           ? "Closing Podium will stop this process. Any in-progress work will be interrupted."
           : `Closing Podium will stop these ${total} processes. Any in-progress work will be interrupted.`;
@@ -119,12 +119,8 @@ export function CloseWarningModal({
               <span className={styles.itemText}>
                 <span className={styles.name}>{a.name}</span>
                 <span className={styles.meta}>
-                  Assistant · {a.kind} sub-agent
-                  {a.phase === "queued"
-                    ? " · queued"
-                    : a.phase === "waiting"
-                      ? " · needs input"
-                      : ""}
+                  On a job · {a.kind === "full" ? "helper" : "read-only helper"}
+                  {a.phase === "queued" && " · queued"}
                 </span>
               </span>
             </li>

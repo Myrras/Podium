@@ -40,7 +40,7 @@ function subagent(overrides: Partial<SubagentInfo> = {}): SubagentInfo {
     expiresAt: null,
     result: null,
     error: null,
-    question: null,
+    job: "job-1",
     ...overrides,
   };
 }
@@ -156,7 +156,7 @@ describe("CloseWarningModal", () => {
     expect(invoke).not.toHaveBeenCalledWith("window_confirm_close");
   });
 
-  it("names the assistant's sub-agents when only they are running", () => {
+  it("names the helpers when only they are running", () => {
     useAssistantStore.setState({
       subagents: [
         subagent(),
@@ -164,6 +164,7 @@ describe("CloseWarningModal", () => {
           id: "sub-2",
           name: "Repo sweep",
           kind: "full",
+          job: "job-1",
           phase: "queued",
           status: { state: "notStarted" },
           startedAt: null,
@@ -176,16 +177,12 @@ describe("CloseWarningModal", () => {
 
     expect(
       screen.getByText(
-        "Closing Podium will stop the assistant's 2 sub-agents. Their work will be interrupted.",
+        "Closing Podium will stop 2 helpers. Their work will be interrupted.",
       ),
     ).toBeInTheDocument();
     expect(screen.getByText("Ticket check")).toBeInTheDocument();
-    expect(
-      screen.getByText("Assistant · lookup sub-agent"),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText("Assistant · full sub-agent · queued"),
-    ).toBeInTheDocument();
+    expect(screen.getByText("On a job · read-only helper")).toBeInTheDocument();
+    expect(screen.getByText("On a job · helper · queued")).toBeInTheDocument();
     expect(screen.queryByText("Old lookup")).not.toBeInTheDocument();
   });
 

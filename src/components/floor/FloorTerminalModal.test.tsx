@@ -630,7 +630,7 @@ describe("FloorTerminalModal", () => {
       expiresAt: null,
       result: null,
       error: null,
-      question: null,
+      job: "job-1",
     };
     seed([proc("a1", "Fix login"), proc("w2", "Write docs")], ["w2"]);
     useAssistantStore.setState({ subagents: [sub] });

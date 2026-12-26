@@ -36,18 +36,19 @@
 
 import { create } from "zustand";
 
-import type { OutputActivity, ProcessId } from "../ipc/types";
+import type { OutputActivity, ProcessId, ProcessStatus } from "../ipc/types";
 import { detectBackgroundShells, detectInputPrompt } from "../lib/agentPrompt";
 import {
   processActivity,
   processReportViewing,
   processReportWaiting,
 } from "../ipc/commands";
-import { notifyAgentWaiting } from "../lib/notify";
+import { notifyAgentWaiting, notifyAssistant } from "../lib/notify";
 import { subagentProcess } from "../lib/subagents";
 import { readViewportText } from "../lib/terminalRegistry";
 import { useAssistantStore } from "./assistantStore";
 import { useFloorStore } from "./floorStore";
+import { useJobStore } from "./jobStore";
 import { useLayoutStore } from "./layoutStore";
 import { useProcessStore } from "./processStore";
 
@@ -177,14 +178,32 @@ function sameActivity(a: ProcessActivity, b: ProcessActivity): boolean {
   );
 }
 
+/** The terminal open in a job's thread. Nothing renders from it. */
+let threadTerminal: ProcessId | null = null;
+
+/** A job's thread shows this terminal; call the result when it no longer does. */
+export function watchInThread(id: ProcessId): () => void {
+  threadTerminal = id;
+  return () => {
+    if (threadTerminal === id) threadTerminal = null;
+  };
+}
+
 /**
- * The process whose terminal the user is looking at right now: the app window
- * is focused, it is the active process, and nothing covers the work area (a
- * to-do, scratchpad or Git board pane replaces the terminal there). In Floor
- * mode it is the process open in the terminal modal instead.
+ * The processes whose terminal the user is looking at right now: that of an
+ * open job's thread, then the one in the work area.
  */
-function viewedProcessId(): ProcessId | null {
-  if (!document.hasFocus()) return null;
+function viewedProcessIds(): ProcessId[] {
+  if (!document.hasFocus()) return [];
+  return [threadTerminal, workAreaProcessId()].filter((id) => id !== null);
+}
+
+/**
+ * The process whose terminal is in the work area: the active process, unless a
+ * to-do, scratchpad or Git board pane covers it. In Floor mode it is the
+ * process open in the terminal modal instead.
+ */
+function workAreaProcessId(): ProcessId | null {
   const layout = useLayoutStore.getState();
   if (layout.mode === "floor") {
     return layout.openSubagent ?? useFloorStore.getState().terminalId;
@@ -196,7 +215,7 @@ function viewedProcessId(): ProcessId | null {
   ) {
     return null;
   }
-  // A sub-agent's terminal is opened through the layout store, not the
+  // A helper's terminal is opened through the layout store, not the
   // process store's focus (it is never in that store).
   if (layout.openSubagent !== null) return layout.openSubagent;
   return useProcessStore.getState().activeProcessId;
@@ -204,17 +223,17 @@ function viewedProcessId(): ProcessId | null {
 
 /**
  * The agent the user is looking at right now, or `null` (another view, a
- * non-agent process, one of the assistant's sub-agents — never in the process
- * store — or the window is not in front). The one definition of
- * "viewing": the activity monitor reports it to the backend so the assistant
- * stays quiet about that agent, and the assistant store skips its desktop
- * ping for it.
+ * non-agent process, or the window is not in front). One in a job's thread
+ * comes first. The activity monitor reports it to the backend, which tells
+ * nobody about an agent they are looking at.
  */
 export function viewedAgentId(): ProcessId | null {
-  const id = viewedProcessId();
-  if (id === null) return null;
-  const process = useProcessStore.getState().processes.find((p) => p.id === id);
-  return process?.kind.kind === "agent" ? id : null;
+  const { processes } = useProcessStore.getState();
+  const { subagents } = useAssistantStore.getState();
+  const isAgent = (id: ProcessId) =>
+    processes.some((p) => p.id === id && p.kind.kind === "agent") ||
+    subagents.some((a) => a.id === id);
+  return viewedProcessIds().find(isAgent) ?? null;
 }
 
 /**
@@ -223,7 +242,33 @@ export function viewedAgentId(): ProcessId | null {
  * you're already watching. Covers terminals too (a `sudo` prompt).
  */
 function isViewingAgent(processId: ProcessId): boolean {
-  return viewedProcessId() === processId;
+  return viewedProcessIds().includes(processId);
+}
+
+/**
+ * Whether the job of this agent says that it waits (`jobStore`). Not while the
+ * job has a question open to a colleague: a prompt does not replace that.
+ */
+function jobTells(processId: ProcessId): boolean {
+  return Object.values(useJobStore.getState().jobs).some(
+    (j) => j.agent?.processId === processId && j.question?.to !== "colleague",
+  );
+}
+
+/**
+ * Ping the desktop for an agent that crashed, unless the user sees it happen
+ * or its job says so. Call it on each `process:status`, before the store has
+ * the new one.
+ */
+export function noteCrash(id: ProcessId, status: ProcessStatus): void {
+  if (status.state !== "exited" || !status.crashed || status.stopped) return;
+  const agent = useProcessStore
+    .getState()
+    .processes.find((p) => p.id === id && p.kind.kind === "agent");
+  if (!agent || agent.status.state === "exited") return;
+  if (isViewingAgent(id) || jobTells(id)) return;
+  if (useAssistantStore.getState().desktopNotifications)
+    notifyAssistant("An agent crashed", `${agent.name} stopped by itself.`);
 }
 
 interface AgentActivityState {
@@ -255,9 +300,8 @@ export const useAgentActivityStore = create<AgentActivityState>((set, get) => ({
   details: {},
   notified: {},
   tick: (output) => {
-    // The assistant's sub-agents are running agents too, but never in the
-    // process store — so add them, or a sub-agent stuck on a prompt would
-    // only surface through the backend's five-minute silence timer.
+    // The helpers are running agents too, but never in the process store — so
+    // add them, or one stuck on a prompt would never be noticed.
     const processes = [
       ...useProcessStore.getState().processes,
       ...useAssistantStore
@@ -316,12 +360,16 @@ export const useAgentActivityStore = create<AgentActivityState>((set, get) => ({
         // (also covers the working↔waiting flicker of a live prompt).
         notified[p.id] = true;
       } else if (activity === "waiting") {
-        notifyAgentWaiting(p.name, p.kind.kind === "agent");
-        // The assistant only ever heard about a stuck agent through the
-        // watcher's five-minute silence timer, which cannot tell "waiting for
-        // you" from "done thinking". This is the same one-per-episode
-        // transition the notification uses, so it says so at once — and only
-        // for agents, since the assistant reasons about those.
+        // Off, it is still said in the window, also for an agent on a job:
+        // the job says nothing then.
+        const { desktopNotifications } = useAssistantStore.getState();
+        if (!desktopNotifications || !jobTells(p.id))
+          notifyAgentWaiting(
+            p.name,
+            p.kind.kind === "agent",
+            desktopNotifications,
+          );
+        // Tell the backend at once, once per episode: the agent's job shows it.
         if (p.kind.kind === "agent") void processReportWaiting(p.id);
         notified[p.id] = true;
       }

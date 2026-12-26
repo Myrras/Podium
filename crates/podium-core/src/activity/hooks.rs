@@ -207,6 +207,8 @@ struct Agent {
     shells: HashSet<String>,
     /// The Claude config dir its events came from.
     config_dir: Option<PathBuf>,
+    /// The folder its own session was in at its last turn's end.
+    cwd: Option<PathBuf>,
     /// The poll round it was last asked about.
     round: u64,
 }
@@ -261,6 +263,13 @@ impl Store {
     /// after [`Self::counts`].
     pub fn config_dir(&self, id: ProcessId) -> Option<PathBuf> {
         lock(&self.inner).agents.get(&id)?.config_dir.clone()
+    }
+
+    /// The folder agent `id` was in when it started or last ended a turn, for
+    /// instance the worktree it went to; `None` until an event said so. Does
+    /// not drain, like [`Self::config_dir`].
+    pub fn cwd(&self, id: ProcessId) -> Option<PathBuf> {
+        lock(&self.inner).agents.get(&id)?.cwd.clone()
     }
 
     /// Start agent `id` over from zero: forget its counts and delete what is
@@ -323,6 +332,7 @@ struct Event {
     tool_response: Option<serde_json::Value>,
     /// `<config dir>/projects/<slug>/<session>.jsonl`, on every event.
     transcript_path: Option<PathBuf>,
+    cwd: Option<PathBuf>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -346,6 +356,12 @@ impl Agent {
         if let Some(projects) = projects.filter(|p| p.file_name().is_some_and(|n| n == "projects"))
         {
             self.config_dir = projects.parent().map(Path::to_path_buf);
+        }
+        // Not from its sub-agents' events: those may be in a folder of their own.
+        if matches!(event.hook_event_name.as_str(), "SessionStart" | "Stop") {
+            if let Some(cwd) = event.cwd.filter(|cwd| cwd.is_absolute()) {
+                self.cwd = Some(cwd);
+            }
         }
         match event.hook_event_name.as_str() {
             "SubagentStart" => {
@@ -592,6 +608,22 @@ mod tests {
     }
 
     #[test]
+    fn the_folder_is_the_sessions_own() {
+        let folder = std::env::temp_dir().join("fictitious-worktree");
+        let mut agent = Agent::default();
+        for (name, cwd, expected) in [
+            ("Stop", folder.clone(), Some(&folder)),
+            ("SubagentStop", std::env::temp_dir(), Some(&folder)),
+            ("Stop", PathBuf::from("relative"), Some(&folder)),
+        ] {
+            agent.apply(event(
+                serde_json::json!({ "hook_event_name": name, "cwd": cwd }),
+            ));
+            assert_eq!(agent.cwd.as_ref(), expected, "{name}");
+        }
+    }
+
+    #[test]
     fn an_agent_without_hooks_has_no_counts() {
         assert_eq!(Store::default().counts(ProcessId::new()), None);
     }
@@ -737,12 +769,10 @@ mod tests {
             .stdout(std::process::Stdio::piped())
             .spawn()
             .expect("sh");
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(payload.to_string().as_bytes())
-            .unwrap();
+        // A hook that does not need the payload may be gone before it is there.
+        let mut stdin = child.stdin.take().unwrap();
+        let _ = stdin.write_all(payload.to_string().as_bytes());
+        drop(stdin);
         let out = child.wait_with_output().unwrap();
         assert!(out.status.success());
         out.stdout

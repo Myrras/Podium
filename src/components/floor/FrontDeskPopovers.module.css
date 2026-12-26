@@ -1,0 +1,23 @@
+/* Capped so the list never runs off the top of the window above the desk. */
+.list {
+  max-height: min(470px, calc(100vh - 200px));
+  overflow-y: auto;
+}
+
+.jobs {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.jobs li {
+  padding: var(--sp-2) var(--sp-3);
+  border-bottom: 1px solid var(--border);
+}
+
+.empty {
+  margin: 0;
+  padding: var(--sp-3);
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}

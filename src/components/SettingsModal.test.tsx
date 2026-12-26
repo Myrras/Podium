@@ -1,11 +1,19 @@
 import {
-  act,
   fireEvent,
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import type {
   AgentSettingsDto,
@@ -95,7 +103,40 @@ const sampleClients: McpClientInfo[] = [
       "auggie mcp add podium --command /App/Podium --args mcp-bridge --replace",
     checkCommand: "auggie mcp list",
   },
+  {
+    id: "claude-desktop",
+    displayName: "Claude desktop app",
+    cliAvailable: true,
+    installed: false,
+    installCommand:
+      '{"mcpServers":{"podium":{"command":"/App/Podium","args":["mcp-bridge"]}}}',
+    checkCommand: null,
+  },
 ];
+
+let pollingInterval = 10;
+
+const ada = {
+  source: "slack",
+  id: "U01",
+  name: "Ada",
+  conversation: "D1",
+  autoAnswer: false,
+};
+const sampleColleagues = {
+  trusted: [ada],
+  known: [
+    {
+      job: "job-7",
+      source: "Teams",
+      id: "8:orgid:7",
+      conversation: "19:ab@thread.v2",
+      name: "Grace",
+      title: "Sample export",
+    },
+  ],
+  onItText: "On it.",
+};
 
 const invoke = vi.fn((cmd: string, args?: unknown) => {
   switch (cmd) {
@@ -119,19 +160,39 @@ const invoke = vi.fn((cmd: string, args?: unknown) => {
     case "issues_setup_save":
     case "issues_setup_remove":
       return Promise.resolve(sampleIssues);
+    case "rules_list":
+      return Promise.resolve({ rules: [] });
     case "assistant_autonomy_get":
       return Promise.resolve("confirm-destructive");
     case "assistant_autonomy_set":
       return Promise.resolve((args as { mode: string }).mode);
-    case "assistant_proactivity_get":
+    case "assistant_notifications_get":
       return Promise.resolve(true);
-    case "assistant_proactivity_set":
+    case "assistant_notifications_set":
       return Promise.resolve((args as { enabled: boolean }).enabled);
     case "assistant_polling_get":
       return Promise.resolve({
-        intervalMinutes: 10,
-        slack: true,
-        teams: true,
+        intervalMinutes: pollingInterval,
+        scope: {
+          slackChannels: [],
+          slackPeople: [{ id: "U0456DEF", label: "Dana" }],
+          teams: [],
+        },
+      });
+    case "assistant_colleagues_get":
+      return Promise.resolve(sampleColleagues);
+    case "assistant_colleague_auto_answer":
+      return Promise.resolve({
+        ...sampleColleagues,
+        trusted: [{ ...ada, autoAnswer: true }],
+      });
+    case "assistant_colleague_trust":
+    case "assistant_colleague_remove":
+      return Promise.resolve({ trusted: [], known: [], onItText: "" });
+    case "assistant_on_it_text_set":
+      return Promise.resolve({
+        ...sampleColleagues,
+        onItText: (args as { text: string }).text,
       });
     case "assistant_polling_set":
       return Promise.resolve(args);
@@ -362,17 +423,25 @@ describe("SettingsModal — Agents tab", () => {
   });
 });
 
+const SCOPE = {
+  slackChannels: [],
+  slackPeople: [{ id: "U0456DEF", label: "Dana" }],
+  teams: [],
+};
+
 describe("SettingsModal — Assistant tab", () => {
   beforeEach(() => {
     invoke.mockClear();
-    useAssistantStore.setState({ subagents: [] });
   });
 
-  it("saves the autonomy mode and the proactivity toggle", async () => {
+  it("saves whether new jobs start at once, and the notifications", async () => {
     render(<SettingsModal open onClose={() => undefined} />);
     fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
 
-    const autonomy = await screen.findByLabelText("Assistant autonomy");
+    const autonomy = await screen.findByLabelText("New jobs");
+    // "Ask before risky actions" of an older Podium starts at once too.
+    expect(useAssistantStore.getState().autonomy).toBe("confirm-destructive");
+    expect(autonomy).toHaveDisplayValue("Start at once");
     fireEvent.change(autonomy, { target: { value: "propose-all" } });
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("assistant_autonomy_set", {
@@ -381,193 +450,229 @@ describe("SettingsModal — Assistant tab", () => {
     );
 
     const toggle = screen.getByRole("switch", {
-      name: "Let the assistant speak first",
+      name: "Desktop notifications",
     });
     expect(toggle).toHaveAttribute("aria-checked", "true"); // default on
     fireEvent.click(toggle);
     await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("assistant_proactivity_set", {
+      expect(invoke).toHaveBeenCalledWith("assistant_notifications_set", {
         enabled: false,
       }),
     );
   });
 
-  it("shows the polling interval and source toggles, and saves changes", async () => {
+  it("shows the polling interval, with no source switches, and saves it", async () => {
     render(<SettingsModal open onClose={() => undefined} />);
     fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
 
-    const interval = await screen.findByLabelText(
-      "Sweep interval, in minutes (0 = off)",
-    );
-    expect(interval).toHaveValue(10);
+    const interval = await screen.findByLabelText("Check interval");
+    expect(interval).toHaveValue("10");
+    const choices = [...interval.querySelectorAll("option")];
+    expect(choices.map((o) => o.textContent)).toEqual([
+      "Off",
+      ...[5, 10, 15, 30, 60].map((n) => `Every ${n} minutes`),
+    ]);
+    for (const name of ["Slack", "Teams", "Direct messages"]) {
+      expect(screen.queryByRole("switch", { name })).toBeNull();
+    }
 
     fireEvent.change(interval, { target: { value: "30" } });
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("assistant_polling_set", {
         intervalMinutes: 30,
-        slack: true,
-        teams: true,
-      }),
-    );
-
-    const slack = screen.getByRole("switch", { name: "Slack" });
-    expect(slack).toHaveAttribute("aria-checked", "true"); // default on
-    fireEvent.click(slack);
-    await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("assistant_polling_set", {
-        intervalMinutes: 30,
-        slack: false,
-        teams: true,
-      }),
-    );
-
-    const teams = screen.getByRole("switch", { name: "Teams" });
-    expect(teams).toHaveAttribute("aria-checked", "true"); // default on
-    fireEvent.click(teams);
-    await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("assistant_polling_set", {
-        intervalMinutes: 30,
-        slack: false,
-        teams: false,
+        scope: SCOPE,
       }),
     );
   });
 
-  it("resets the conversation from the settings tab", async () => {
+  it("changes nothing of Slack and Teams until it is loaded, and says when that fails", async () => {
+    useAssistantStore.setState({ polling: null, pollingError: null });
+    const answer = invoke.getMockImplementation()!;
+    let refused = false;
+    invoke.mockImplementation((cmd, args) => {
+      if (cmd !== "assistant_polling_get" || refused) return answer(cmd, args);
+      refused = true;
+      return Promise.reject({ kind: "io", message: "not now" });
+    });
     render(<SettingsModal open onClose={() => undefined} />);
     fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Reset conversation" }),
-    );
-    // No sub-agents running: nothing to ask.
-    expect(
-      screen.queryByRole("group", { name: "Sub-agents still running" }),
-    ).toBeNull();
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    expect(screen.getByRole("alert")).toHaveTextContent("not now");
+    expect(screen.queryByLabelText("Check interval")).toBeNull();
+    expect(screen.queryByLabelText("Add Slack channel")).toBeNull();
+
+    fireEvent.click(retry);
+    expect(await screen.findByLabelText("Check interval")).toHaveValue("10");
+    expect(screen.queryByRole("alert")).toBeNull();
+    invoke.mockImplementation(answer);
+  });
+
+  it("keeps showing an interval that is none of the choices", async () => {
+    pollingInterval = 7;
+    render(<SettingsModal open onClose={() => undefined} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
     await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("assistant_new_conversation", {
-        stopSubagents: false,
-      }),
+      expect(screen.getByLabelText("Check interval")).toHaveDisplayValue(
+        "Every 7 minutes",
+      ),
+    );
+    pollingInterval = 10;
+  });
+
+  it.each([
+    ["Add Slack channel", "slackChannels", "#release"],
+    ["Add Slack person", "slackPeople", "Jane Doe"],
+    ["Add Teams chat or person", "teams", "Release crew"],
+  ])("%s: adds, switches off and removes", async (label, key, value) => {
+    render(<SettingsModal open onClose={() => undefined} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
+    // A stored entry with id and name still shows.
+    await screen.findByRole("switch", { name: "U0456DEF Dana" });
+    const before = key === "slackPeople" ? SCOPE.slackPeople : [];
+    const saved = (entries: unknown[]) =>
+      waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith("assistant_polling_set", {
+          intervalMinutes: 10,
+          scope: { ...SCOPE, [key]: [...before, ...entries] },
+        }),
+      );
+
+    const input = screen.getByLabelText(label);
+    fireEvent.change(input, { target: { value: ` ${value} ` } });
+    fireEvent.submit(input.closest("form")!);
+    await saved([{ id: value }]);
+    expect(input).toHaveValue("");
+
+    const row = await screen.findByRole("switch", { name: value });
+    expect(row).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(row);
+    await saved([{ id: value, enabled: false }]);
+    await waitFor(() => expect(row).toHaveAttribute("aria-checked", "false"));
+
+    fireEvent.click(screen.getByRole("button", { name: `Remove ${value}` }));
+    await saved([]);
+  });
+
+  it("shows the trusted colleagues and changes them", async () => {
+    render(<SettingsModal open onClose={() => undefined} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
+    const card = await screen.findByRole("group", { name: "Ada (Slack)" });
+    const toggle = within(card).getByRole("switch", {
+      name: "Answers go out by themselves",
+    });
+    expect(toggle).toHaveAttribute("aria-checked", "false"); // default off
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "true"));
+    expect(invoke).toHaveBeenCalledWith("assistant_colleague_auto_answer", {
+      source: "slack",
+      id: "U01",
+      enabled: true,
+    });
+
+    fireEvent.click(within(card).getByRole("button", { name: "Remove Ada" }));
+    await screen.findByText(/Nobody has written yet/);
+    expect(invoke).toHaveBeenCalledWith("assistant_colleague_remove", {
+      source: "slack",
+      id: "U01",
+    });
+  });
+
+  it.each([
+    ["slack", "G1", "in a group chat, so"],
+    ["slack", "C1", "in a channel, so"],
+    ["teams", "19:ab@thread.v2", "in a group chat, so"],
+    ["teams", "19:ab@thread.tacv2", "in a channel, so"],
+    ["teams", "elsewhere", "in a place Podium does not know, so"],
+  ])(
+    "has no switch for answers to someone trusted in %s %s",
+    async (source, conversation, where) => {
+      const base = invoke.getMockImplementation()!;
+      onTestFinished(() => void invoke.mockImplementation(base));
+      invoke.mockImplementation((cmd, args) =>
+        cmd === "assistant_colleagues_get"
+          ? Promise.resolve({
+              ...sampleColleagues,
+              trusted: [{ ...ada, source, conversation, autoAnswer: true }],
+            })
+          : base(cmd, args),
+      );
+      render(<SettingsModal open onClose={() => undefined} />);
+      fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
+      const card = await screen.findByRole("group", { name: /^Ada/ });
+      expect(card).toHaveTextContent(
+        `You trusted them ${where} everything the agent writes waits for you.`,
+      );
+      expect(within(card).queryByRole("switch")).toBeNull();
+    },
+  );
+
+  it("shows where colleagues write by id, and warns of a name that is taken", async () => {
+    const grace = sampleColleagues.known[0]!;
+    const taken = { ...grace, job: "job-8", name: "ＡDA", id: "8" };
+    const base = invoke.getMockImplementation()!;
+    onTestFinished(() => void invoke.mockImplementation(base));
+    invoke.mockImplementation((cmd, args) =>
+      cmd === "assistant_colleagues_get"
+        ? Promise.resolve({ ...sampleColleagues, known: [grace, taken] })
+        : base(cmd, args),
+    );
+    render(<SettingsModal open onClose={() => undefined} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
+    const card = await screen.findByRole("group", { name: "Ada (Slack)" });
+    expect(card).toHaveTextContent(
+      "Slack · direct message · person U01 · conversation D1",
+    );
+    expect(card).toHaveTextContent("Mind the name");
+    const pick = screen.getByLabelText("Colleague who wrote before");
+    const form = pick.closest("section")!;
+    const warnings = () => within(form).getAllByText(/Mind the name/);
+    fireEvent.change(pick, { target: { value: "job-7" } });
+    expect(form).toHaveTextContent(
+      "Teams · group chat · person 8:orgid:7 · conversation 19:ab@thread.v2",
+    );
+    expect(warnings()).toHaveLength(1); // Ada's, above
+    fireEvent.change(pick, { target: { value: "job-8" } });
+    expect(warnings()).toHaveLength(2);
+  });
+
+  it("stores what colleagues read when an agent starts, once it changed", async () => {
+    render(<SettingsModal open onClose={() => undefined} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
+    const field = await screen.findByLabelText(
+      "When an agent starts, they get",
+    );
+    expect(field).toHaveValue("On it.");
+    const sets = () =>
+      invoke.mock.calls.filter(([cmd]) => cmd === "assistant_on_it_text_set");
+    fireEvent.blur(field);
+    expect(sets()).toEqual([]);
+    fireEvent.change(field, { target: { value: "" } });
+    fireEvent.blur(field);
+    await waitFor(() =>
+      expect(sets()).toEqual([["assistant_on_it_text_set", { text: "" }]]),
     );
   });
 
-  describe("with sub-agents still running", () => {
-    beforeEach(() => {
-      useAssistantStore.setState({
-        subagents: [
-          {
-            id: "sub-1",
-            name: "Ticket check",
-            kind: "lookup",
-            task: "Ticket check",
-            phase: "running",
-            status: { state: "running", pid: 7, since: "2026-01-01T10:00:00Z" },
-            createdAt: "2026-01-01T10:00:00Z",
-            startedAt: "2026-01-01T10:00:00Z",
-            endedAt: null,
-            expiresAt: null,
-            result: null,
-            error: null,
-            question: null,
-          },
-          {
-            id: "sub-2",
-            name: "Repo sweep",
-            kind: "full",
-            task: "Repo sweep",
-            phase: "queued",
-            status: { state: "notStarted" },
-            createdAt: "2026-01-01T10:00:00Z",
-            startedAt: null,
-            endedAt: null,
-            expiresAt: null,
-            result: null,
-            error: null,
-            question: null,
-          },
-        ],
-      });
-    });
-
-    async function askReset() {
-      render(<SettingsModal open onClose={() => undefined} />);
-      fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Reset conversation" }),
-      );
-      const question = screen.getByRole("group", {
-        name: "Sub-agents still running",
-      });
-      expect(question).toHaveTextContent(
-        "2 sub-agents are still running or queued.",
-      );
-      // Nothing is reset before the user picks.
-      expect(invoke).not.toHaveBeenCalledWith(
-        "assistant_new_conversation",
-        expect.anything(),
-      );
-    }
-
-    it("keeps them running", async () => {
-      await askReset();
-      fireEvent.click(screen.getByRole("button", { name: "Keep running" }));
-      await waitFor(() =>
-        expect(invoke).toHaveBeenCalledWith("assistant_new_conversation", {
-          stopSubagents: false,
-        }),
-      );
-      expect(
-        screen.queryByRole("group", { name: "Sub-agents still running" }),
-      ).toBeNull();
-    });
-
-    it("stops them", async () => {
-      await askReset();
-      fireEvent.click(screen.getByRole("button", { name: "Stop them" }));
-      await waitFor(() =>
-        expect(invoke).toHaveBeenCalledWith("assistant_new_conversation", {
-          stopSubagents: true,
-        }),
-      );
-    });
-
-    it("withdraws the question once no sub-agent is live any more", async () => {
-      await askReset();
-      act(() => {
-        const ended = useAssistantStore
-          .getState()
-          .subagents.map((s) => ({ ...s, phase: "done" as const }));
-        useAssistantStore.setState({ subagents: ended });
-      });
-      expect(
-        screen.queryByRole("group", { name: "Sub-agents still running" }),
-      ).toBeNull();
-      expect(invoke).not.toHaveBeenCalledWith(
-        "assistant_new_conversation",
-        expect.anything(),
-      );
-      // The next reset just resets.
-      fireEvent.click(
-        screen.getByRole("button", { name: "Reset conversation" }),
-      );
-      await waitFor(() =>
-        expect(invoke).toHaveBeenCalledWith("assistant_new_conversation", {
-          stopSubagents: false,
-        }),
-      );
-    });
-
-    it("cancels without resetting", async () => {
-      await askReset();
-      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-      expect(
-        screen.queryByRole("group", { name: "Sub-agents still running" }),
-      ).toBeNull();
-      expect(invoke).not.toHaveBeenCalledWith(
-        "assistant_new_conversation",
-        expect.anything(),
-      );
-    });
+  it("offers only colleagues who wrote before, with nowhere to type an id", async () => {
+    render(<SettingsModal open onClose={() => undefined} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Assistant" }));
+    const pick = await screen.findByLabelText("Colleague who wrote before");
+    expect([...pick.querySelectorAll("option")].map((o) => o.value)).toEqual([
+      "",
+      "job-7",
+    ]);
+    const form = pick.closest("form")!;
+    expect(form.querySelector("input")).toBeNull();
+    const add = within(form).getByRole("button", { name: "Add" });
+    expect(add).toBeDisabled();
+    fireEvent.change(pick, { target: { value: "job-7" } });
+    fireEvent.click(add);
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("assistant_colleague_trust", {
+        job: "job-7",
+      }),
+    );
   });
 });
 
@@ -817,15 +922,36 @@ describe("SettingsModal — MCP tab", () => {
     invoke.mockClear();
   });
 
-  it("lists both external clients with per-client check commands", async () => {
+  it("lists the external clients with per-client check commands", async () => {
     render(<SettingsModal open onClose={() => undefined} />);
     fireEvent.click(screen.getByRole("tab", { name: "MCP" }));
 
     expect(await screen.findByText("Claude Code")).toBeInTheDocument();
     expect(screen.getByText("Auggie")).toBeInTheDocument();
+    // They cannot message the assistant, so it is not promised.
+    expect(screen.getByRole("dialog")).not.toHaveTextContent(
+      /message the assistant/i,
+    );
     // The hint shows each client's own list command.
     expect(screen.getByText("claude mcp list")).toBeInTheDocument();
     expect(screen.getByText("auggie mcp list")).toBeInTheDocument();
+  });
+
+  it("adds Podium to the Claude desktop app, which has no CLI", async () => {
+    render(<SettingsModal open onClose={() => undefined} />);
+    fireEvent.click(screen.getByRole("tab", { name: "MCP" }));
+
+    expect(await screen.findByText("Claude desktop app")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Restart the app to load the change/),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("mcp_client_install", {
+        clientId: "claude-desktop",
+      }),
+    );
   });
 
   it("registers the Auggie bridge when its Run is pressed", async () => {

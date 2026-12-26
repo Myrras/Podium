@@ -76,7 +76,7 @@ export function onScratchpadsChanged(
   );
 }
 
-/** One item from the personal assistant's output stream (chat panel). */
+/** Helpers, the Slack/Teams sweep and finished agents (`AssistantEvent`). */
 export function onAssistantEvent(
   handler: (event: AssistantEvent) => void,
 ): Promise<UnlistenFn> {
@@ -95,6 +95,11 @@ export function onBoardChanged(
   handler: (event: ProjectRefEvent) => void,
 ): Promise<UnlistenFn> {
   return listen<ProjectRefEvent>("board:changed", (e) => handler(e.payload));
+}
+
+/** Events were dropped: what came in through them may be out of date. */
+export function onEventsMissed(handler: () => void): Promise<UnlistenFn> {
+  return listen("events:missed", () => handler());
 }
 
 /** The native macOS menu's Settings… item (⌘,) was activated (`lib.rs`). */

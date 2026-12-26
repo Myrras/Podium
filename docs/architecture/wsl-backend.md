@@ -9,7 +9,7 @@ switch lives in `platform.rs`.
 `backend.json` (`backend_settings.rs`) holds an optional WSL distro plus the
 `nativeDriveProjects` opt-in (default off). Setup reads it **first thing**
 (`init_backend` in `src-tauri/src/lib.rs`) and fixes `platform::init_wsl`
-before the MCP server, the assistant or any project can spawn. Changing it
+before the MCP server or any project can spawn. Changing it
 needs a restart. `platform::wsl()` is the switch: `Some(&WslBackend)` in WSL
 mode, always `None` off Windows (`init_wsl` ignores a configured distro there).
 
@@ -42,7 +42,7 @@ The explicit-backend helpers are the `_in`/`_on(wsl, …)` variants
 (`login_shell_in`, `login_shell_on`, `quote_arg_in`, `backend_path_in`,
 `from_backend_path_in`, `run_shell_ok_on`, `command_exists_query_on`,
 `git_command`). The plain ones use the global `wsl()` and are for
-workspace-wide work only — the assistant and the MCP install. The launch gate
+workspace-wide work only — the helpers, the check and the MCP install. The launch gate
 is only taken for a `wsl.exe` start (`run_gated` checks the program, `do_start`
 the project's backend), so a native launch never waits behind a slow distro
 start.
@@ -89,7 +89,7 @@ only for the *start* (spawn plus a 150 ms settle), never while a command runs:
 
 - `platform::run_gated` for short commands (`run_shell_*`, git — the wait for
   output happens outside the gate),
-- `wsl_launch_guard`/`spawn_gated` for long-lived ones (PTY, assistant, external sweep, nudge triage; held
+- `wsl_launch_guard`/`spawn_gated` for long-lived ones (PTY, external sweep; held
   until the PTY reader runs).
 
 Waiting for the gate gives up after 10 s with a warning and launches anyway, so
@@ -111,7 +111,7 @@ sets `CREATE_NO_WINDOW`. Every non-ConPTY Windows spawn in this crate uses it:
 
 - `run_shell_ok`, `run_shell_stdout`, `git_command`,
 - the WSL networking check and distro listing,
-- the assistant's, the external sweep's and the nudge triage's CLI children — tokio `Command`s, via `as_std_mut()`,
+- the external sweep's CLI child — a tokio `Command`, via `as_std_mut()`,
 - Warp's `cmd /C start`,
 - the Git board's `gh` calls via `gh_command`, several per project on every
   board refresh.

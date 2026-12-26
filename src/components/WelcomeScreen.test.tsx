@@ -27,6 +27,20 @@ describe("WelcomeScreen", () => {
     useProjectStore.setState(initialState, true);
   });
 
+  it("offers one thing on a first start: open a folder", () => {
+    const openProjectDialog = vi.fn(() => Promise.resolve());
+    useProjectStore.setState({
+      projects: [],
+      recents: [],
+      openProjectDialog,
+    });
+    render(<WelcomeScreen />);
+
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Open a folder…" }));
+    expect(openProjectDialog).toHaveBeenCalled();
+  });
+
   it("lists recent projects while no project is added", () => {
     useProjectStore.setState({
       projects: [],

@@ -7,7 +7,7 @@ const room = (id: string, x: number, agents: string[]) =>
   ({
     project: { id },
     rect: { x, y: 0, w: 680, h: 600 },
-    agents: agents.map((a) => ({ id: a })),
+    desks: agents.map((a) => ({ process: { id: a }, job: null })),
   }) as unknown as RoomModel;
 const cam = { x: 0, y: 0, z: 1 };
 const vp = { w: 1000, h: 600 };

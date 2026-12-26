@@ -13,11 +13,11 @@ import type {
   AgentSettingsDto,
   BackendSettingsDto,
   AgentSpawnOptions,
-  Attachment,
   AutonomyMode,
   CommentId,
   Board,
   CachedBoard,
+  Colleagues,
   IssueProvider,
   IssuesOverview,
   IpcError,
@@ -27,6 +27,7 @@ import type {
   MergeMode,
   NewProcess,
   PollingSettings,
+  SweepScope,
   OutputActivity,
   ProcessId,
   ProcessInfo,
@@ -34,15 +35,15 @@ import type {
   ProjectInfo,
   ProjectSections,
   RecentProject,
-  ResponseItem,
   ScratchpadId,
   ScratchpadInfo,
   SubagentInfo,
   TermEvent,
   TodoId,
   TodoInfo,
-  TranscriptEntry,
   WorktreeInfo,
+  Rule,
+  Rules,
 } from "./types";
 
 /** Narrow an unknown rejection to the structured `IpcError` shape. */
@@ -201,9 +202,9 @@ export function processActivity(): Promise<Record<ProcessId, OutputActivity>> {
 }
 
 /**
- * Tell the backend this agent is sitting on an input prompt, so the assistant
- * hears about it now rather than after the watcher's silence timer. Called
- * once per prompt episode, from the activity monitor that already detects it.
+ * Tell the backend this agent is sitting on an input prompt, so its job shows
+ * it at the watcher's next tick. Called once per prompt
+ * episode, from the activity monitor that already detects it.
  */
 export function processReportWaiting(processId: ProcessId): Promise<void> {
   return invoke("process_report_waiting", { processId });
@@ -211,7 +212,7 @@ export function processReportWaiting(processId: ProcessId): Promise<void> {
 
 /**
  * Tell the backend which agent the user has open on screen (`null`: none).
- * The assistant stays quiet about that agent. Called by the activity monitor
+ * The backend tells nobody about that agent. Called by the activity monitor
  * only when the value changes.
  */
 export function processReportViewing(
@@ -683,71 +684,32 @@ export function scratchpadUnassign(
 // Assistant
 // ---------------------------------------------------------------------------
 
-/**
- * Send a chat turn to the personal assistant (spawning its headless session
- * on first use). `attachments` ride along per `Attachment`: an image travels
- * inline, other files as an absolute path (or inline text with none) for the
- * assistant's own Read tool. An attachment over the limits is refused on its
- * own; the rest of the message still goes. The reply streams back as
- * `assistant:event` events, not as this promise's value.
- *
- * Resolves to whether the message went straight into the session. `false`
- * means it is waiting behind a running turn — including one Podium started
- * for itself (a poll, a nudge), which the panel cannot see and so must not
- * try to guess at.
- */
-export function assistantSend(
-  text: string,
-  attachments: Attachment[] = [],
-): Promise<boolean> {
-  return invoke("assistant_send", { text, attachments });
-}
-
-/** The stored chat rows, oldest first — replayed into the panel on startup. */
-export function assistantTranscript(): Promise<TranscriptEntry[]> {
-  return invoke("assistant_transcript");
-}
-
-/**
- * Send the day-start summary prompt as a normal user turn (spawning the
- * session if needed). Like {@link assistantSend}, the reply streams back as
- * `assistant:event`, not as this promise's value, and it resolves to whether
- * the prompt went straight in rather than onto the queue.
- */
-export function assistantDayStart(): Promise<boolean> {
-  return invoke("assistant_day_start");
-}
-
-/**
- * Drop the conversation (session, transcript and pending proposals) and start
- * fresh. The assistant's memory is kept, and so are its sub-agents unless
- * `stopSubagents` (their results then go to the new conversation).
- */
-export function assistantNewConversation(stopSubagents = false): Promise<void> {
-  return invoke("assistant_new_conversation", { stopSubagents });
-}
-
-/** The assistant's sub-agents, oldest first. */
+/** The helpers: agents on a job without a project, oldest first. */
 export function assistantSubagentsList(): Promise<SubagentInfo[]> {
   return invoke("assistant_subagents_list");
 }
 
-/** Stop (or, while queued, cancel) one sub-agent — the user's own click. */
-export function assistantSubagentStop(id: ProcessId): Promise<void> {
-  return invoke("assistant_subagent_stop", { id });
+export function rulesList(): Promise<Rules> {
+  return invoke("rules_list");
 }
 
-/** What the assistant remembers across conversations (markdown, may be ""). */
-export function assistantMemoryGet(): Promise<string> {
-  return invoke("assistant_memory_get");
+export function ruleAdd(
+  text: string,
+  project?: Rule["project"],
+): Promise<Rules> {
+  return invoke("rule_add", { text, project });
 }
 
-/** Replace that memory; `""` clears it. */
-export function assistantMemorySet(content: string): Promise<void> {
-  return invoke("assistant_memory_set", { content });
+/** Change a rule, or bring a removed one back at `at`. */
+export function rulePut(rule: Rule, at: number): Promise<Rules> {
+  return invoke("rule_put", { rule, at });
 }
 
-/** The assistant's autonomy mode (how much it may do unasked). */
+export function ruleRemove(id: string): Promise<Rules> {
+  return invoke("rule_remove", { id });
+}
+
+/** The autonomy mode: what a new job may start without asking. */
 export function assistantAutonomyGet(): Promise<AutonomyMode> {
   return invoke("assistant_autonomy_get");
 }
@@ -757,6 +719,11 @@ export function assistantAutonomySet(
   mode: AutonomyMode,
 ): Promise<AutonomyMode> {
   return invoke("assistant_autonomy_set", { mode });
+}
+
+/** What went wrong with Podium's own files at this start; told once. */
+export function noticesTake(): Promise<string[]> {
+  return invoke("notices_take");
 }
 
 /** Whether the assistant is switched on. */
@@ -769,14 +736,14 @@ export function assistantEnabledSet(enabled: boolean): Promise<boolean> {
   return invoke("assistant_enabled_set", { enabled });
 }
 
-/** Whether Podium may nudge the assistant unprompted. */
-export function assistantProactivityGet(): Promise<boolean> {
-  return invoke("assistant_proactivity_get");
+/** Whether desktop notifications are on. */
+export function assistantNotificationsGet(): Promise<boolean> {
+  return invoke("assistant_notifications_get");
 }
 
-/** Turn those nudges on or off; returns what was stored. */
-export function assistantProactivitySet(enabled: boolean): Promise<boolean> {
-  return invoke("assistant_proactivity_set", { enabled });
+/** Turn them on or off; returns what was stored. */
+export function assistantNotificationsSet(enabled: boolean): Promise<boolean> {
+  return invoke("assistant_notifications_set", { enabled });
 }
 
 /** Settings for the proactive external-source (Slack/Teams) polling sweep. */
@@ -787,73 +754,44 @@ export function assistantPollingGet(): Promise<PollingSettings> {
 /** Change the polling settings; returns what was stored. */
 export function assistantPollingSet(
   intervalMinutes: number,
-  slack: boolean,
-  teams: boolean,
+  scope: SweepScope,
 ): Promise<PollingSettings> {
-  return invoke("assistant_polling_set", { intervalMinutes, slack, teams });
+  return invoke("assistant_polling_set", {
+    intervalMinutes,
+    scope,
+  });
 }
 
-/**
- * Confirm or reject one action the assistant proposed. A confirmed proposal
- * runs right away; the outcome streams back as `assistant:event`.
- */
-export function assistantResolveProposal(
+/** Who the user trusts, and who wrote and is not trusted. */
+export function assistantColleaguesGet(): Promise<Colleagues> {
+  return invoke("assistant_colleagues_get");
+}
+
+/** Trust the colleague who asked for this job. */
+export function assistantColleagueTrust(job: string): Promise<Colleagues> {
+  return invoke("assistant_colleague_trust", { job });
+}
+
+/** Whether answers go to this colleague by themselves. */
+export function assistantColleagueAutoAnswer(
+  source: string,
   id: string,
-  approved: boolean,
-): Promise<void> {
-  return invoke("assistant_resolve_proposal", { id, approved });
+  enabled: boolean,
+): Promise<Colleagues> {
+  return invoke("assistant_colleague_auto_answer", { source, id, enabled });
 }
 
-/**
- * Push a waiting user message into the running turn instead of letting it
- * wait for its own. It may land mid-answer — that is what asking for it now
- * means.
- */
-export function assistantQueueSendNow(id: string): Promise<void> {
-  return invoke("assistant_queue_send_now", { id });
+/** What a trusted colleague reads when an agent starts; empty for nothing. */
+export function assistantOnItTextSet(text: string): Promise<Colleagues> {
+  return invoke("assistant_on_it_text_set", { text });
 }
 
-/**
- * Change a waiting user message's text before it is delivered. Nudges and
- * proposal-outcome notices are not editable — they are Podium's own text.
- */
-export function assistantQueueEdit(id: string, text: string): Promise<void> {
-  return invoke("assistant_queue_edit", { id, text });
-}
-
-/** Withdraw a waiting user message so nothing is delivered for it. */
-export function assistantQueueRemove(id: string): Promise<void> {
-  return invoke("assistant_queue_remove", { id });
-}
-
-/**
- * Stop the assistant's current turn, if any, and immediately hand the next
- * waiting message over. With nothing running this does nothing.
- */
-export function assistantInterrupt(): Promise<void> {
-  return invoke("assistant_interrupt");
-}
-
-/** The assistant's Responses list, newest first. */
-export function assistantResponsesList(): Promise<ResponseItem[]> {
-  return invoke("assistant_responses_list");
-}
-
-/** Tick a Responses item off (it is removed). */
-export function assistantResponseDismiss(id: string): Promise<void> {
-  return invoke("assistant_response_dismiss", { id });
-}
-
-/**
- * Reply to a Responses item: the reply goes to the assistant as the user's
- * message and the item is removed. Resolves to whether it was delivered
- * rather than queued, like {@link assistantSend}.
- */
-export function assistantResponseReply(
+/** Stop trusting this colleague. */
+export function assistantColleagueRemove(
+  source: string,
   id: string,
-  text: string,
-): Promise<boolean> {
-  return invoke("assistant_response_reply", { id, text });
+): Promise<Colleagues> {
+  return invoke("assistant_colleague_remove", { source, id });
 }
 
 // ---------------------------------------------------------------------------

@@ -10,7 +10,10 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::broadcast::error::RecvError;
 
-use podium_core::{AssistantEvent, Orchestrator, PodiumEvent, ProcessId, ProcessStatus, ProjectId};
+use podium_core::{
+    AssistantEvent, JobId, JobSummary, Orchestrator, PodiumEvent, ProcessId, ProcessStatus,
+    ProjectId, Routine, ThreadEntry,
+};
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,6 +42,24 @@ struct ProjectRefPayload {
     project_id: ProjectId,
 }
 
+#[derive(Clone, Serialize)]
+struct JobsPayload {
+    jobs: Vec<JobSummary>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RoutinesPayload {
+    routines: Vec<Routine>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JobEntryPayload {
+    job_id: JobId,
+    entry: ThreadEntry,
+}
+
 /// Spawn the long-lived task that re-emits core events to the frontend.
 /// Runs for the whole app lifetime (the orchestrator never drops its bus).
 pub fn spawn_forwarder(app: AppHandle, orchestrator: Arc<Orchestrator>) {
@@ -49,8 +70,12 @@ pub fn spawn_forwarder(app: AppHandle, orchestrator: Arc<Orchestrator>) {
                 Ok(event) => forward(&app, event),
                 Err(RecvError::Lagged(skipped)) => {
                     // Lifecycle events are tiny and rare; lagging here means
-                    // something is very wrong. The UI can resync via list_*.
+                    // something is very wrong. Said once per gap, before the
+                    // events that are left: the UI asks for its state again.
                     tracing::warn!(skipped, "event bus lagged; dropped UI events");
+                    if let Err(e) = app.emit("events:missed", ()) {
+                        tracing::warn!("failed to emit event to webview: {e}");
+                    }
                 }
                 Err(RecvError::Closed) => break,
             }
@@ -127,6 +152,13 @@ fn forward(app: &AppHandle, event: PodiumEvent) {
         }
         PodiumEvent::BoardChanged { project_id } => {
             app.emit("board:changed", ProjectRefPayload { project_id })
+        }
+        PodiumEvent::JobsChanged { jobs } => app.emit("jobs:changed", JobsPayload { jobs }),
+        PodiumEvent::JobEntryAdded { job_id, entry } => {
+            app.emit("jobs:entry", JobEntryPayload { job_id, entry })
+        }
+        PodiumEvent::RoutinesChanged { routines } => {
+            app.emit("routines:changed", RoutinesPayload { routines })
         }
     };
     if let Err(e) = result {

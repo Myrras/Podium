@@ -13,42 +13,47 @@
 pub mod bridge;
 pub mod cli;
 pub mod install;
+mod job_tools;
+mod routine_tools;
 pub mod tools;
 
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::{Request, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
-use axum::response::Response;
-use axum::Router;
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Json, Router};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::McpConnectInfo;
 use crate::error::CoreResult;
+use crate::gate;
 use crate::orchestrator::Orchestrator;
+pub(crate) use job_tools::JOB_TOOLS;
+pub(crate) use routine_tools::ROUTINE_TOOLS;
 use tools::PodiumTools;
 
-/// Endpoint the personal assistant connects to. Same tools and same bearer
-/// token as the agents' `/mcp`, but calls arriving here go through the
-/// autonomy gate (see [`crate::assistant`]) — the route is the assistant's
-/// identity on this server.
-pub const ASSISTANT_PATH: &str = "/mcp-assistant";
-
 /// Endpoint a *lookup* sub-agent connects to: same bearer token, but it only
-/// serves the read-only tools and `report_to_assistant`, and refuses every
-/// other call outright (see [`tools::PodiumTools::new_lookup`]). A lookup runs
+/// serves the read-only tools and the ones to report and ask with, and refuses
+/// every other call outright (see [`tools::PodiumTools::new_lookup`]). A lookup runs
 /// without permission prompts, so what it may do is decided here, on the
 /// server, not by the tool names the CLI hides from it.
 pub const LOOKUP_PATH: &str = "/mcp-lookup";
 
-/// Request header carrying a sub-agent's caller key: a secret only that
-/// session's MCP config holds, by which the server tells which sub-agent a
-/// call comes from (the bearer token is shared by every session).
+/// Endpoint project agents, full sub-agents, the CLI subcommands and the
+/// stdio bridge use.
+pub const AGENT_PATH: &str = "/mcp";
+
+/// Request header carrying a session's caller key: a secret only that
+/// session's MCP config holds, by which the server tells which agent or
+/// sub-agent a call comes from (the bearer token is shared by every session).
 pub const CALLER_HEADER: &str = "x-podium-caller";
 
 /// Handle to the running MCP server. Dropping it (or calling [`stop`])
@@ -91,6 +96,15 @@ impl Drop for McpServer {
 /// `config_dir` is where per-agent MCP config files (carrying the token) are
 /// written; it is wiped first so stale tokens from previous runs vanish.
 pub async fn start(orchestrator: Arc<Orchestrator>, config_dir: PathBuf) -> CoreResult<McpServer> {
+    start_with_answer_wait(orchestrator, config_dir, job_tools::ANSWER_WAIT).await
+}
+
+/// [`start`] with another wait for `job_ask`, so tests need not sit it out.
+pub async fn start_with_answer_wait(
+    orchestrator: Arc<Orchestrator>,
+    config_dir: PathBuf,
+    answer_wait: Duration,
+) -> CoreResult<McpServer> {
     if config_dir.exists() {
         std::fs::remove_dir_all(&config_dir)?;
     }
@@ -102,20 +116,15 @@ pub async fn start(orchestrator: Arc<Orchestrator>, config_dir: PathBuf) -> Core
     let service = StreamableHttpService::new(
         {
             let orchestrator = Arc::clone(&orchestrator);
-            move || Ok(PodiumTools::new(Arc::clone(&orchestrator)))
+            move || {
+                let mut tools = PodiumTools::new(Arc::clone(&orchestrator));
+                tools.answer_wait = answer_wait;
+                Ok(tools)
+            }
         },
         Arc::new(LocalSessionManager::default()),
         StreamableHttpServerConfig::default().with_cancellation_token(cancel.child_token()),
     );
-    let assistant_service = StreamableHttpService::new(
-        {
-            let orchestrator = Arc::clone(&orchestrator);
-            move || Ok(PodiumTools::new_assistant(Arc::clone(&orchestrator)))
-        },
-        Arc::new(LocalSessionManager::default()),
-        StreamableHttpServerConfig::default().with_cancellation_token(cancel.child_token()),
-    );
-
     let lookup_service = StreamableHttpService::new(
         {
             let orchestrator = Arc::clone(&orchestrator);
@@ -129,10 +138,14 @@ pub async fn start(orchestrator: Arc<Orchestrator>, config_dir: PathBuf) -> Core
         token: Arc::from(token.as_str()),
     };
     let router = Router::new()
-        .nest_service("/mcp", service)
-        .nest_service(ASSISTANT_PATH, assistant_service)
         .nest_service(LOOKUP_PATH, lookup_service)
-        .layer(middleware::from_fn_with_state(auth, require_bearer));
+        .nest_service(AGENT_PATH, service)
+        .layer(middleware::from_fn_with_state(auth, require_bearer))
+        .merge(
+            Router::new()
+                .route(gate::PATH, post(ask_gate))
+                .with_state(Arc::clone(&orchestrator)),
+        );
 
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let addr = listener.local_addr()?;
@@ -192,8 +205,23 @@ async fn require_bearer(
     }
 }
 
+/// See [`gate`]. The bearer is the key of the run that asks.
+async fn ask_gate(
+    State(orchestrator): State<Arc<Orchestrator>>,
+    headers: HeaderMap,
+    Json(message): Json<serde_json::Value>,
+) -> Response {
+    let key = headers.get(header::AUTHORIZATION);
+    let key = key.and_then(|v| v.to_str().ok()?.strip_prefix("Bearer "));
+    let key = key.unwrap_or_default();
+    match gate::answer(&message, |call| orchestrator.may_call(key, call)) {
+        Some(answer) => Json(answer).into_response(),
+        None => StatusCode::ACCEPTED.into_response(),
+    }
+}
+
 /// 64 hex chars (~244 bits) from two v4 UUIDs — no extra RNG dependency.
-fn generate_token() -> String {
+pub(crate) fn generate_token() -> String {
     format!(
         "{}{}",
         uuid::Uuid::new_v4().simple(),

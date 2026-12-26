@@ -13,17 +13,22 @@ podium/
 ├─ .github/workflows/          # thin callers of Myrras/rust-base@v2 (ci, pr-checks, build, integration)
 ├─ crates/podium-core/src/
 │  ├─ orchestrator.rs          # Orchestrator — THE public entry point (all mutation goes through it)
+│  ├─ orchestrator/            # its job methods: jobs.rs, dispatch.rs (gives a job its agent), office.rs (agents of jobs without a project), delivery.rs (types messages), lifecycle.rs (keeps the agent on its job), overlap.rs (agents in the same files, job_list / job_handover), intake.rs (Slack/Teams messages become jobs), trust.rs (whose requests start by themselves), outbox.rs (writes back to a colleague), routines.rs (runs of routines), chosen_tools.rs (jobs with chosen tools)
 │  ├─ project.rs               # project open/reload, cwd resolution (traversal-guarded)
 │  ├─ config.rs                # podium.yml serde types (deny_unknown_fields)
 │  ├─ process/                 # ProcessKind/Status/Spec, pty.rs (engine), scrollback.rs, supervisor.rs
 │  ├─ agent/                   # AgentAdapter trait + claude.rs (ClaudeCodeAdapter) + auggie.rs (AuggieAdapter), McpConnectInfo, settings.rs (agents.json), session_memory.rs, cleanup.rs (exited-agent sweep), folder_trust.rs (pre-accepted trust for the assistant workspace)
-│  ├─ mcp/                     # built-in MCP server (mod.rs) + the 38 tools (tools.rs) + stdio bridge (bridge.rs) + CLI subcommands (cli.rs)
-│  ├─ assistant.rs             # the personal assistant: headless Claude Code child, stream-json in/out, autonomy gate + proposals, transcript/memory store, nudge queue
-│  ├─ subagent.rs              # the assistant's sub-agents: kinds, phases, cap + queue (SubagentBook), launch restrictions, nudge texts
-│  ├─ responses.rs             # the assistant's Responses list (ResponseItem + persistent ResponseStore)
-│  ├─ proactivity.rs           # EventBus watcher turning agent exits / stuck agents / lingering to-dos / a new day into assistant nudges
-│  ├─ sweep.rs                 # the external sweep's own headless Haiku session (Slack/Teams routine check); only findings reach the assistant
-│  ├─ triage.rs                # proactivity nudges: 60 s debounce + one-shot tool-less Haiku FORWARD/DROP triage before an assistant turn
+│  ├─ mcp/                     # built-in MCP server (mod.rs) + the 37 tools (tools.rs, job_tools.rs for the job ones, routine_tools.rs for the routine ones) + stdio bridge (bridge.rs) + CLI subcommands (cli.rs)
+│  ├─ assistant.rs             # the assistant's settings (AssistantSettings), its events and the prompt of the routine check
+│  ├─ subagent.rs              # helpers, the agents of jobs without a project: kinds, phases, cap + queue (SubagentBook), launch restrictions
+│  ├─ jobs.rs                  # jobs: every request with its thread (Job + persistent JobStore)
+│  ├─ routines.rs              # routines: fields, when the next run is due, routines.json
+│  ├─ router.rs                # the dispatcher's one model call: which project a new job belongs to, and which rules apply
+│  ├─ rules.rs                 # the user's rules (RuleStore → rules.json), converted once from assistant-memory.md
+│  ├─ proactivity.rs           # the timer of the routine check, and which agents wait for the user
+│  ├─ sweep.rs                 # the external sweep's own headless Haiku session (Slack/Teams routine check); what it finds goes to orchestrator/intake.rs
+│  ├─ gate.rs                  # what the CLI sessions of sweep.rs and orchestrator/outbox.rs may do with the user's MCP servers
+│  ├─ trust.rs                 # trusted colleagues, and what goes out to them by itself
 │  ├─ issues.rs                # the Git board: issues + PRs/MRs of a project's origin repo in Kanban columns (GitHub via `gh`, temporarily self-hosted GitLab)
 │  ├─ boards.rs                # persistent Git-board cache (BoardStore → boards.json, CachedBoard)
 │  ├─ worktree.rs              # Podium-managed git worktrees (create/list/remove under .podium/worktrees/)
@@ -32,18 +37,21 @@ podium/
 │  ├─ backend_settings.rs      # backend.json (WSL distro + native-drive opt-in), read once at startup
 │  ├─ todo.rs                  # per-project to-dos (TodoInfo + persistent TodoStore)
 │  ├─ events.rs                # PodiumEvent + broadcast EventBus
-│  ├─ ids.rs                   # ProjectId / ProcessId / TodoId (UUID newtypes)
+│  ├─ ids.rs                   # ProjectId / ProcessId / TodoId / JobId / … (UUID newtypes)
 │  └─ error.rs                 # CoreError (messages are Podium-owned text, never output/secrets)
 ├─ src-tauri/src/
 │  ├─ lib.rs                   # Tauri builder, plugins, MCP startup, command registration, shutdown
 │  ├─ state.rs                 # AppState: Arc<Orchestrator> + McpServer handle
 │  ├─ events.rs                # PodiumEvent → global Tauri events ("process:status", …)
 │  ├─ error.rs                 # IpcError { kind, message } ← CoreError
-│  └─ commands/{project,recents,workspace,process,agent,assistant,backend,mcp,todo}.rs
+│  └─ commands/{project,recents,workspace,process,agent,assistant,backend,jobs,mcp,routines,todo}.rs
 └─ src/                        # React + Vite frontend
    ├─ components/              # Sidebar, ProcessRow, TodoSubsection, TerminalPane/View, StatusDot, modals, …
-   ├─ state/                   # Zustand stores (project, process, todo, layout, settings, theme, toast)
-   ├─ lib/                     # terminalRegistry, termProtocol, useAgentActivity, motion, …
+   │  ├─ jobs/                 # job list, card, thread, composer and question (assistant panel)
+   │  ├─ routines/             # the routines screen: list, form, tool picker, summary
+   │  └─ floor/                # Floor mode: map, rooms, desks with their jobs and the lines between them, front desk with its tray and paper flight
+   ├─ state/                   # Zustand stores (project, process, todo, job, routine, layout, settings, theme, toast)
+   ├─ lib/                     # terminalRegistry, termProtocol, useAgentActivity, jobs (grouping, who asked), motion, …
    └─ ipc/                     # typed command wrappers + event listeners + hand-written types
 ```
 

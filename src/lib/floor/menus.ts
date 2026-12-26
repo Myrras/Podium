@@ -2,6 +2,7 @@
 
 import type { MenuConfirm, MenuItem } from "../../components/ContextMenu";
 import { processStop, toIpcError } from "../../ipc/commands";
+import type { JobSummary } from "../../ipc/jobs";
 import type {
   ProcessId,
   ProcessInfo,
@@ -10,6 +11,7 @@ import type {
   TodoInfo,
 } from "../../ipc/types";
 import { useFloorStore } from "../../state/floorStore";
+import { useLayoutStore } from "../../state/layoutStore";
 import { useProcessStore } from "../../state/processStore";
 import { useScratchpadStore } from "../../state/scratchpadStore";
 import { toastError } from "../../state/toastStore";
@@ -137,6 +139,47 @@ export function processMenu(
       onSelect: () => closeProcess(id),
     });
   return items;
+}
+
+/** The desk of a job: its thread first, then what its agent (if one is there) can do. */
+export function jobMenu(
+  job: JobSummary,
+  process: ProcessInfo | null,
+  activity: ProcessActivity,
+): MenuItem[] {
+  const thread: MenuItem = {
+    label: "Open thread",
+    onSelect: () => useFloorStore.getState().openJob(job.id),
+  };
+  if (!process) return [thread];
+  const { id } = process;
+  // A helper: Podium stops and closes it.
+  if (process.subagent)
+    return [
+      thread,
+      {
+        label: "Open terminal",
+        onSelect: () => useLayoutStore.getState().openSubagentInWorkArea(id),
+      },
+    ];
+  return [
+    thread,
+    { label: "Open terminal", onSelect: () => openProcess(id) },
+    // Without its own Open.
+    ...processMenu(process, activity)
+      .slice(1)
+      .map((item) =>
+        item !== "separator" && item.confirm?.action === "Close"
+          ? {
+              ...item,
+              confirm: {
+                ...item.confirm,
+                body: "The agent stops. The job keeps its desk.",
+              },
+            }
+          : item,
+      ),
+  ];
 }
 
 /** A to-do's agent action, for its menu and the to-do popover footer: open its live agent, or start one. */

@@ -160,12 +160,14 @@ pub fn run() {
             state
                 .orchestrator
                 .set_boards_path(app.path().app_data_dir()?.join("boards.json"));
-            // The assistant's Responses list outlives a restart (and the
-            // blank conversation every launch starts with): items are the
-            // user's to clear.
+            // Jobs and their threads outlive a restart.
             state
                 .orchestrator
-                .set_responses_path(app.path().app_data_dir()?.join("assistant-responses.json"));
+                .set_jobs_path(app.path().app_data_dir()?.join("jobs.json"));
+            // After the jobs: a run says what its job says.
+            state
+                .orchestrator
+                .set_routines_path(app.path().app_data_dir()?.join("routines.json"));
             // Global agent settings (command override + default args per
             // adapter, merge mode) persist in the app data dir too.
             state
@@ -176,11 +178,10 @@ pub fn run() {
             state
                 .orchestrator
                 .set_session_memory_path(app.path().app_data_dir()?.join("session_memory.json"));
-            // The personal assistant's headless CLI child runs in the app
-            // data dir: a stable, writable cwd that is not one of the user's
-            // projects (it is workspace-wide, not per project). Its
-            // transcript (`assistant.json`) and memory
-            // (`assistant-memory.md`) live there too.
+            // The CLI Podium runs for itself (the router and the routine
+            // check) runs in the app data dir: a stable, writable cwd that is
+            // not one of the user's projects. The user's rules (`rules.json`)
+            // live there too.
             state
                 .orchestrator
                 .configure_assistant(podium_core::AssistantConfig {
@@ -202,29 +203,10 @@ pub fn run() {
             {
                 tracing::warn!("could not set up the assistant workspace: {e}");
             }
-            // Every launch starts the assistant on a blank conversation: the
-            // panel's day-start button is the way back in, and a transcript
-            // replayed from days ago is mostly noise. `assistant-memory.md`
-            // survives this, and is what carries continuity instead.
-            // `block_on` rather than a spawned task: `setup` runs on the main
-            // thread with no reactor of its own (spawning a bare `tokio` task
-            // here once aborted the app), and the clear must be done *before*
-            // the frontend asks for the transcript — a task racing that call
-            // would replay the old conversation into a fresh panel. There is
-            // no session to kill this early, so this only rewrites one file.
-            // Nothing runs yet, so there are no sub-agents to keep or stop.
-            tauri::async_runtime::block_on(state.orchestrator.assistant_new_conversation(false));
             // With the assistant turned off (Settings → Assistant) nothing
-            // below starts a session: the watcher's nudges and sweeps are
-            // dropped one by one while the setting is off.
-            // Watch the workspace on the assistant's behalf: an agent that
-            // finished or crashed, one that looks stuck and lingering to-dos
-            // become chat nudges — each starting the assistant's CLI if it is
-            // not already running, so the user hears about it there and then.
-            // A second, slower lane asks it to check the user's external
-            // sources (Slack, Teams) every few minutes and stay quiet unless
-            // something needs them. Silent while the proactivity setting is
-            // off. Spawned from inside the async runtime:
+            // below does anything.
+            // The routine check of the user's external sources (Slack, Teams)
+            // for messages waiting for them. Spawned from inside the async runtime:
             // `setup` runs on the main thread, where the watcher's
             // `tokio::spawn` has no reactor and aborts the app.
             let orchestrator = Arc::clone(&state.orchestrator);
@@ -234,11 +216,22 @@ pub fn run() {
                     podium_core::ProactivityConfig::default(),
                 );
             });
+            // From here on a job gets its agent. After the jobs file and the
+            // assistant's setup above, which it reads.
+            state.orchestrator.start_dispatcher();
+            // And keeps it. Before the frontend opens a project, which brings
+            // agents back. `block_on` for the runtime, as above.
+            tauri::async_runtime::block_on(async {
+                let config = podium_core::JobWatchConfig::default();
+                state.orchestrator.watch_jobs(config);
+            });
             // Remove agents that have been exited for the configured time
             // (Settings → Agents, default 5 minutes, 0 = never). Same reason
             // as above for spawning it from inside the runtime.
             let orchestrator = Arc::clone(&state.orchestrator);
             tauri::async_runtime::spawn(async move {
+                // Tells agents on jobs that they work in the same files.
+                orchestrator.watch_overlaps();
                 podium_core::agent::cleanup::spawn(
                     &orchestrator,
                     podium_core::AgentCleanupConfig::default(),
@@ -263,6 +256,11 @@ pub fn run() {
                 }
                 Err(e) => tracing::error!("failed to start mcp server: {e}"),
             }
+            // Last: a run needs all of the above.
+            tauri::async_runtime::block_on(async {
+                let config = podium_core::RoutineConfig::default();
+                state.orchestrator.start_routines(config);
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -294,30 +292,25 @@ pub fn run() {
             commands::process::process_write,
             commands::process::process_resize,
             commands::process::process_attach,
-            commands::assistant::assistant_send,
-            commands::assistant::assistant_day_start,
-            commands::assistant::assistant_transcript,
-            commands::assistant::assistant_new_conversation,
-            commands::assistant::assistant_memory_get,
-            commands::assistant::assistant_memory_set,
+            commands::assistant::rules_list,
+            commands::assistant::rule_add,
+            commands::assistant::rule_put,
+            commands::assistant::rule_remove,
             commands::assistant::assistant_autonomy_get,
             commands::assistant::assistant_autonomy_set,
+            commands::assistant::notices_take,
             commands::assistant::assistant_enabled_get,
             commands::assistant::assistant_enabled_set,
-            commands::assistant::assistant_proactivity_get,
-            commands::assistant::assistant_proactivity_set,
+            commands::assistant::assistant_notifications_get,
+            commands::assistant::assistant_notifications_set,
             commands::assistant::assistant_polling_get,
             commands::assistant::assistant_polling_set,
-            commands::assistant::assistant_resolve_proposal,
-            commands::assistant::assistant_queue_edit,
-            commands::assistant::assistant_queue_send_now,
-            commands::assistant::assistant_queue_remove,
-            commands::assistant::assistant_interrupt,
-            commands::assistant::assistant_responses_list,
-            commands::assistant::assistant_response_dismiss,
-            commands::assistant::assistant_response_reply,
+            commands::assistant::assistant_colleagues_get,
+            commands::assistant::assistant_colleague_trust,
+            commands::assistant::assistant_colleague_auto_answer,
+            commands::assistant::assistant_on_it_text_set,
+            commands::assistant::assistant_colleague_remove,
             commands::assistant::assistant_subagents_list,
-            commands::assistant::assistant_subagent_stop,
             commands::backend::backend_settings_get,
             commands::backend::backend_settings_set_wsl_distro,
             commands::backend::backend_settings_set_native_drive_projects,
@@ -366,6 +359,23 @@ pub fn run() {
             commands::issues::issues_setup_save,
             commands::issues::issues_setup_remove,
             commands::issues::issues_project_setup_set,
+            commands::jobs::jobs_list,
+            commands::jobs::job_get,
+            commands::jobs::job_create,
+            commands::jobs::job_send,
+            commands::jobs::job_answer,
+            commands::jobs::job_allow_changes,
+            commands::jobs::job_outgoing_send,
+            commands::jobs::job_outgoing_settle,
+            commands::jobs::job_seen,
+            commands::jobs::job_reopen,
+            commands::routines::routines_list,
+            commands::routines::routine_put,
+            commands::routines::routine_remove,
+            commands::routines::routine_run,
+            commands::routines::routine_inventory,
+            commands::routines::routine_draft_accept,
+            commands::routines::routine_draft_dismiss,
             commands::worktree::worktree_list,
             commands::worktree::worktree_remove,
             commands::worktree::worktree_open_in_warp,

@@ -8,7 +8,7 @@ import type {
   ScratchpadInfo,
   TodoInfo,
 } from "../../ipc/types";
-import type { RoomModel } from "../../lib/floor/types";
+import { OFFICE, type RoomModel } from "../../lib/floor/types";
 import { useFloorStore } from "../../state/floorStore";
 import { useScratchpadStore } from "../../state/scratchpadStore";
 import { useTodoStore } from "../../state/todoStore";
@@ -238,5 +238,11 @@ describe("RoomWall", () => {
     render(<RoomWall room={room()} />);
     fireEvent.contextMenu(screen.getByLabelText("To-dos of Alpha, 1"));
     expect(screen.queryByText("todo-item")).toBeNull();
+  });
+
+  it("says what the Front office is for, and hangs nothing", () => {
+    const { container } = render(<RoomWall room={room({}, OFFICE)} />);
+    expect(container).toHaveTextContent("Jobs without a project");
+    expect(screen.queryByRole("button")).toBeNull();
   });
 });

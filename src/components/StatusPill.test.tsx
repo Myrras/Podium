@@ -30,7 +30,7 @@ describe("StatusPill", () => {
 
   it("counts sub-agents and shells inside a Working pill", () => {
     render(<StatusPill state="working" subagents={2} shells={1} />);
-    expect(screen.getByTitle("2 sub-agents running")).toHaveTextContent("2");
+    expect(screen.getByTitle("2 helpers running")).toHaveTextContent("2");
     expect(screen.getByTitle("1 background shell running")).toHaveTextContent(
       "1",
     );
@@ -45,10 +45,10 @@ describe("StatusPill", () => {
     const { rerender } = render(
       <StatusPill state="needs" subagents={2} shells={1} />,
     );
-    expect(screen.getByTitle("2 sub-agents running")).toBeInTheDocument();
+    expect(screen.getByTitle("2 helpers running")).toBeInTheDocument();
     rerender(<StatusPill state="idle" subagents={0} shells={1} />);
     expect(screen.getByTitle("1 background shell running")).toBeInTheDocument();
-    expect(screen.queryByTitle(/sub-agent/)).toBeNull();
+    expect(screen.queryByTitle(/helper/)).toBeNull();
   });
 
   it("shows the detail as the pill's tooltip, after the word", () => {

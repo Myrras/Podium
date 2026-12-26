@@ -82,11 +82,17 @@ export function playNotifySound(): void {
 /**
  * Alert the user that a process has stalled awaiting permission or input —
  * an agent on a permission prompt, or a terminal on e.g. a `sudo` password.
+ * With `desktop` off (the "Desktop notifications" setting) only the toast.
  */
-export function notifyAgentWaiting(name: string, isAgent = true): void {
+export function notifyAgentWaiting(
+  name: string,
+  isAgent: boolean,
+  desktop: boolean,
+): void {
   const title = `${isAgent ? "Agent" : "Terminal"} needs your input`;
   const body = `${name} is waiting for permission or input.`;
   toastInfo(title, body);
+  if (!desktop) return;
   playNotifySound();
   void ensureNotificationPermission().then((granted) => {
     if (!granted) return;
@@ -98,21 +104,24 @@ export function notifyAgentWaiting(name: string, isAgent = true): void {
   });
 }
 
-/** Keep a notification body short — chat content can run arbitrarily long. */
+/** Keep a notification body short — what an agent says can run long. */
 const MAX_ASSISTANT_NOTIFICATION_BODY = 200;
 
 /**
- * Alert the user that the personal assistant filed something on the
- * Responses list — the only thing that reaches the desktop. Callers are
- * responsible for only firing this while the user isn't already looking at
- * the assistant pane (see `notifyNewResponses` in `assistantStore`).
+ * Alert the user to news of a job, an agent or the assistant. With `desktop`
+ * off (the window is in front) only the toast.
  */
-export function notifyAssistant(title: string, body: string): void {
+export function notifyAssistant(
+  title: string,
+  body: string,
+  desktop = true,
+): void {
   const truncated =
     body.length > MAX_ASSISTANT_NOTIFICATION_BODY
       ? `${body.slice(0, MAX_ASSISTANT_NOTIFICATION_BODY - 1)}…`
       : body;
   toastInfo(title, truncated);
+  if (!desktop) return;
   playNotifySound();
   void ensureNotificationPermission().then((granted) => {
     if (!granted) return;

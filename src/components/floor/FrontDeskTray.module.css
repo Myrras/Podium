@@ -1,0 +1,86 @@
+.tray {
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--sp-1);
+  margin-bottom: 2px;
+  background: none;
+  border: none;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.tray[aria-expanded="true"] {
+  background: var(--surface-hover);
+}
+
+/* A wooden tray; the paper in it is --pile high. */
+.tray > i {
+  display: block;
+  width: 36px;
+  height: 20px;
+  border: 3px solid var(--floor-wood-dark);
+  border-top: 0;
+  background: repeating-linear-gradient(
+      var(--floor-paper) 0 3px,
+      var(--floor-metal) 3px 4px
+    )
+    0 100% / 100% var(--pile) no-repeat;
+}
+
+.search {
+  padding: var(--sp-2) var(--sp-3);
+  border-bottom: 1px solid var(--border);
+}
+
+.search input {
+  padding: var(--sp-1) var(--sp-2);
+}
+
+.empty {
+  margin: 0;
+  padding: var(--sp-3);
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-3) var(--sp-1) var(--sp-1);
+}
+
+.row + .row {
+  border-top: 1px solid var(--border);
+}
+
+.open {
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+  padding: var(--sp-1) var(--sp-2);
+  background: none;
+  border: none;
+}
+
+.title,
+.meta {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meta {
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}

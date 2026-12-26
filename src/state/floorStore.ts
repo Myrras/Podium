@@ -2,6 +2,8 @@
 
 import { create } from "zustand";
 
+import type { JobTab } from "../components/jobs/JobThread";
+import type { JobId } from "../ipc/jobs";
 import type { ProcessId, ProjectId } from "../ipc/types";
 import type {
   AgentModalRequest,
@@ -11,6 +13,9 @@ import type {
   Size,
 } from "../lib/floor/types";
 
+/** The front desk's popovers: what needs you (+N) and the tray. */
+export type DeskPopover = "list" | "tray";
+
 interface FloorData {
   camera: Camera;
   /** The last camera change should transition. */
@@ -19,8 +24,14 @@ interface FloorData {
   /** What the camera frames; `null` after a manual pan or zoom. */
   focus: "all" | ProjectId | null;
   popover: FloorPopover | null;
+  /** The front desk's open popover; shares the one-popover rule with `popover`. */
+  deskPopover: DeskPopover | null;
   /** The process whose terminal is open in the modal. */
   terminalId: ProcessId | null;
+  /** The job whose thread is open. */
+  jobId: JobId | null;
+  /** The tab it opened on. */
+  jobTab: JobTab;
   hoverDesk: ProcessId | null;
   agentModal: AgentModalRequest | null;
   scratchpadAgentModal: ScratchpadAgentModalRequest | null;
@@ -42,9 +53,15 @@ export interface FloorState extends FloorData {
   openPopover: (popover: FloorPopover) => void;
   setPopoverItem: (itemId: string | null) => void;
   closePopover: () => void;
-  /** Open a terminal in the modal; also closes the popover. */
+  closeDesk: () => void;
+  /** The +N and the tray: open, or close when open. */
+  toggleDesk: (desk: DeskPopover) => void;
+  /** Open a terminal in the modal; also closes the popovers. */
   openTerminal: (id: ProcessId) => void;
   closeTerminal: () => void;
+  /** Open a job's thread; closes the popovers and the terminal. */
+  openJob: (id: JobId, tab?: JobTab) => void;
+  closeJob: () => void;
   setHoverDesk: (id: ProcessId | null) => void;
   /** Add to the focused agents, or remove when already there. */
   toggleFocus: (id: ProcessId) => void;
@@ -63,7 +80,10 @@ const initial = (): FloorData => ({
   viewport: { w: 0, h: 0 },
   focus: null,
   popover: null,
+  deskPopover: null,
   terminalId: null,
+  jobId: null,
+  jobTab: "thread",
   hoverDesk: null,
   agentModal: null,
   scratchpadAgentModal: null,
@@ -82,12 +102,23 @@ export const useFloorStore = create<FloorState>((set) => ({
       moved: true,
     }),
   setViewport: (viewport) => set({ viewport }),
-  openPopover: (popover) => set({ popover }),
+  openPopover: (popover) => set({ popover, deskPopover: null }),
   setPopoverItem: (itemId) =>
     set((s) => (s.popover ? { popover: { ...s.popover, itemId } } : {})),
   closePopover: () => set({ popover: null }),
-  openTerminal: (terminalId) => set({ terminalId, popover: null }),
+  closeDesk: () => set({ deskPopover: null }),
+  toggleDesk: (desk) =>
+    set((s) =>
+      s.deskPopover === desk
+        ? { deskPopover: null }
+        : { deskPopover: desk, popover: null },
+    ),
+  openTerminal: (terminalId) =>
+    set({ terminalId, jobId: null, popover: null, deskPopover: null }),
   closeTerminal: () => set({ terminalId: null }),
+  openJob: (jobId, jobTab = "thread") =>
+    set({ jobId, jobTab, terminalId: null, popover: null, deskPopover: null }),
+  closeJob: () => set({ jobId: null }),
   setHoverDesk: (hoverDesk) => set({ hoverDesk }),
   toggleFocus: (id) =>
     set((s) => ({

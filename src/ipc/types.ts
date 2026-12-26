@@ -228,26 +228,20 @@ export interface ProcessInfo {
   /** Creation order across the run (a restart keeps it): higher is newer. */
   seq: number;
   /**
-   * Set only on one of the personal assistant's sub-agents (which never show
-   * in `process_list`); absent on every other process.
+   * Set only on a helper, an agent on a job without a project (which never
+   * shows in `process_list`); absent on every other process.
    */
   subagent?: SubagentMeta;
 }
 
-/** What a sub-agent may do (`podium_core::SubagentKind`). */
-export type SubagentKind = "lookup" | "full";
+/** What a helper may do (`podium_core::SubagentKind`). */
+export type SubagentKind = "lookup" | "full" | "routine";
 
-/** Where a sub-agent is in its life (`podium_core::SubagentPhase`). */
+/** Where a helper is in its life (`podium_core::SubagentPhase`). */
 export type SubagentPhase =
-  | "queued"
-  | "running"
-  /** Asked the assistant a question (`ask_assistant`); still holds its slot. */
-  | "waiting"
-  | "done"
-  | "failed"
-  | "stopped";
+  "queued" | "running" | "done" | "failed" | "stopped";
 
-/** A sub-agent's extra on its `ProcessInfo` (`podium_core::SubagentMeta`). */
+/** A helper's extra on its `ProcessInfo` (`podium_core::SubagentMeta`). */
 export interface SubagentMeta {
   kind: SubagentKind;
   task: string;
@@ -256,15 +250,14 @@ export interface SubagentMeta {
 }
 
 /**
- * One of the assistant's sub-agents (`podium_core::SubagentInfo`): the
- * panel's row, from `assistant_subagents_list` and the `subagentsChanged`
- * snapshot. `id` is its process id — what attach and stop take.
+ * One helper (`podium_core::SubagentInfo`), from `assistant_subagents_list`
+ * and the `subagentsChanged` snapshot. `id` is its process id — what attach and stop take.
  */
 export interface SubagentInfo {
   id: ProcessId;
   name: string;
   kind: SubagentKind;
-  /** The task it was given, as the assistant wrote it. */
+  /** The task it was given. */
   task: string;
   phase: SubagentPhase;
   /** Its process's own status (a queued one has not started). */
@@ -283,8 +276,8 @@ export interface SubagentInfo {
   result: string | null;
   /** Why it failed, once `failed`. */
   error: string | null;
-  /** What it asked the assistant, while `waiting`. */
-  question: string | null;
+  /** The job it works on. */
+  job: string;
 }
 
 /**
@@ -430,17 +423,24 @@ export interface McpClientInfo {
   /** Stable identifier (e.g. `"claude-code"`). */
   id: string;
   displayName: string;
-  /** Whether the client's CLI resolves on the login-shell PATH. */
+  /**
+   * Whether the client's CLI resolves on the login-shell PATH (the Claude
+   * desktop app: whether the app is there).
+   */
   cliAvailable: boolean;
   /** Whether the `podium` server entry is currently registered. */
   installed: boolean;
-  /** The registration command line, for display / manual copy-paste. */
+  /**
+   * The registration command line (or config, for a client without a CLI),
+   * for display / manual copy-paste.
+   */
   installCommand: string;
   /**
    * The CLI command that lists registered servers, shown in the card hint
-   * (e.g. `claude mcp list` / `auggie mcp list`).
+   * (e.g. `claude mcp list` / `auggie mcp list`); `null` for a client without
+   * a CLI, which Podium registers in its config file.
    */
-  checkCommand: string;
+  checkCommand: string | null;
 }
 
 /**
@@ -558,79 +558,29 @@ export interface ScratchpadInfo {
 }
 
 /**
- * One item from the personal assistant's output stream
- * (`podium_core::AssistantEvent`), delivered as the `assistant:event`
- * payload. Tagged by `type`, camelCase like every other wire shape.
+ * What the UI hears from the assistant (`podium_core::AssistantEvent`), the
+ * `assistant:event` payload. Tagged by `type`, camelCase like every other
+ * wire shape.
  */
 export type AssistantEvent =
-  /** The session is up; `sessionId` is Claude's own id for it. */
-  | { type: "started"; sessionId: string }
-  /** A chunk of assistant prose (markdown). */
-  | { type: "message"; text: string }
-  /** The assistant invoked a tool — name only, never its arguments. */
-  | { type: "tool"; name: string }
-  /** A tool call came back as an error, so no action fails silently. */
-  | { type: "toolFailed"; message: string }
-  /** Podium nudged the assistant itself (an agent finished, to-dos linger, …). */
-  | { type: "notice"; text: string }
-  /** A tool call the autonomy gate held back: it needs the user's decision. */
-  | { type: "proposal"; id: string; tool: string; summary: string }
-  /** That decision landed; `error` is set when the confirmed action failed. */
-  | {
-      type: "proposalResolved";
-      id: string;
-      approved: boolean;
-      error: string | null;
-    }
-  /** The turn finished; `error` is set when it ended badly. */
-  | { type: "turnEnd"; error: string | null }
-  /** The session ended; the next message starts a fresh one. */
-  | { type: "exited" }
   /**
-   * The pending-input queue changed (queued, delivered, edited, removed,
-   * dropped by the cap, or emptied when the session ended). Carries the
-   * whole queue, oldest first — a snapshot, not a delta.
+   * The helpers changed (started, ended, dropped off). Carries the whole
+   * list, oldest first — a snapshot.
    */
-  | { type: "queueChanged"; items: QueuedMessage[] }
-  /**
-   * A plain notice for the *user* — not routed to the assistant, unlike
-   * `"notice"` above — e.g. a queued message was dropped by the cap, a turn
-   * was interrupted, or messages were left undelivered when the session
-   * ended.
-   */
-  | { type: "queueNotice"; text: string }
-  /**
-   * A user message that was waiting in the queue was just delivered as its
-   * own turn. Unlike the very first, immediately-delivered message (shown by
-   * the sender itself), nothing else announces this one starting, so the UI
-   * promotes its waiting row into the ordinary log.
-   */
-  | { type: "queueItemDelivered"; text: string; replyTo: string | null }
-  /**
-   * The Responses list changed (an item added, superseded, ticked or
-   * replied to). Carries the whole list, newest first — a snapshot.
-   */
-  | { type: "responsesChanged"; items: ResponseItem[] }
-  /**
-   * The assistant's sub-agents changed (spawned, started, ended, dropped
-   * off). Carries the whole list, oldest first — a snapshot.
-   */
-  | { type: "subagentsChanged"; subagents: SubagentInfo[] };
+  | { type: "subagentsChanged"; subagents: SubagentInfo[] }
+  /** The Slack/Teams sweep started or finished. */
+  | { type: "sweeping"; active: boolean }
+  /** The sweep keeps failing; told once until it has worked again. */
+  | { type: "sweepFailed"; text: string }
+  /** An agent that is on no job says it has finished something. */
+  | { type: "agentFinished"; processId: ProcessId; text: string };
 
 /**
- * Whether a queued item can be edited or withdrawn before delivery. Only a
- * user message can; a nudge, a poll or a proposal-outcome notice is Podium's
- * own text, delivered verbatim once its turn comes
- * (`podium_core::assistant::PendingKind`).
- */
-export type PendingKind = "user" | "nudge" | "poll" | "notice";
-
-/**
- * One attachment riding along with a chat turn
+ * One attachment of a job
  * (`podium_core::assistant::Attachment`). An image always travels inline as
  * base64 (a path is read from disk on the backend first when there is one,
  * e.g. a drop or a picker selection); anything else is an absolute path for
- * the assistant's own Read tool, or — with no file on disk, e.g. a clipboard
+ * the agent's own Read tool, or — with no file on disk, e.g. a clipboard
  * paste — inline text.
  */
 export type Attachment =
@@ -639,101 +589,90 @@ export type Attachment =
   | { kind: "text"; name: string; text: string };
 
 /**
- * Lightweight summary of one attachment on a queued message — never the
- * image bytes themselves, since the frontend already holds those
- * (`podium_core::assistant::AttachmentInfo`).
- */
-export interface AttachmentInfo {
-  kind: "image" | "path" | "text";
-  name: string;
-}
-
-/**
- * One turn waiting for the assistant's session to become free
- * (`podium_core::assistant::QueuedMessage`).
- */
-export interface QueuedMessage {
-  id: string;
-  kind: PendingKind;
-  text: string;
-  attachments: AttachmentInfo[];
-  /** The Responses item label this message answers, if it is a reply. */
-  replyTo: string | null;
-}
-
-/** Who spoke in one stored chat row (`podium_core::TranscriptRole`). */
-export type TranscriptRole =
-  | "user"
-  | "assistant"
-  | "tool"
-  | "notice"
-  /** An action that came back as an error; `text` is the error. */
-  | "toolFailed"
-  | "nudge"
-  /** A reply to a Responses item; `text` is `"<label>\n<reply text>"`. */
-  | "reply";
-
-/** Whether a Responses item wants the user (`podium_core::ResponseKind`). */
-export type ResponseKind = "needsYou" | "fyi";
-
-/**
- * One item in the assistant's Responses list (`podium_core::ResponseItem`):
- * the essential point of an agent update, filed by the assistant itself.
- * Names are resolved when the item is added, so they outlive the agent.
- */
-export interface ResponseItem {
-  id: string;
-  kind: ResponseKind;
-  text: string;
-  /** Project display name. */
-  project: string | null;
-  /** Agent session name. */
-  agent: string | null;
-  /** The agent's session colour. */
-  agentColor: string | null;
-  /** To-do text, truncated. */
-  todo: string | null;
-  /** Free label when there is no agent/project, e.g. "Slack". */
-  source: string | null;
-  processId: ProcessId | null;
-  todoId: TodoId | null;
-  /** RFC 3339 timestamp. */
-  createdAt: string;
-  /**
-   * The non-empty parts of agent, project, to-do and source joined with
-   * " · " (`ResponseItem::label`) — the name a reply carries to the session.
-   */
-  label: string;
-}
-
-/**
- * One persisted chat row (`podium_core::TranscriptEntry`), replayed into the
- * assistant panel on startup. Proposals are runtime-only, so they never
- * appear here.
- */
-export interface TranscriptEntry {
-  role: TranscriptRole;
-  text: string;
-  /** RFC 3339 timestamp. */
-  at: string;
-}
-
-/**
- * How much the assistant may do without asking (`podium_core::AutonomyMode`).
+ * What a new job may start without asking (`podium_core::AutonomyMode`).
  * Kebab-case on the wire, like `RestartPolicy` / `MergeMode`.
  */
 export type AutonomyMode = "full" | "confirm-destructive" | "propose-all";
 
+/** One rule of the user's (`podium_core::rules`). */
+export interface Rule {
+  id: string;
+  /** One line. */
+  text: string;
+  on: boolean;
+  /** Where it counts; absent = everywhere. */
+  project?: { root: string; name: string };
+  createdAt: string;
+}
+
+export interface Rules {
+  rules: Rule[];
+  /** A file that could not be read. */
+  problem?: string;
+}
+
+/** One channel, chat or person the sweep is limited to. */
+export interface SweepScopeEntry {
+  /** A name or a source-side id, as typed. */
+  id: string;
+  /** Optional human-readable name next to the id. */
+  label?: string;
+  /** `false` keeps the entry listed but not looked at; absent = on. */
+  enabled?: boolean;
+}
+
 /**
- * Settings for the assistant's proactive external-source polling sweep
- * (`podium_core::assistant::AssistantPolling`). `intervalMinutes` is how often the sweep
- * runs; `0` turns it off. Each source toggle governs whether that source is
- * swept at all.
+ * The only things the polling sweep reads
+ * (`podium_core::assistant::SweepScope`). An empty list, or one with every
+ * entry off, means that kind is not swept.
+ */
+export interface SweepScope {
+  slackChannels: SweepScopeEntry[];
+  /** Direct messages with these people. */
+  slackPeople: SweepScopeEntry[];
+  /** Teams chats or people. */
+  teams: SweepScopeEntry[];
+}
+
+/**
+ * Settings for the assistant's routine check of external sources
+ * (`podium_core::assistant::AssistantPolling`). `intervalMinutes` is how often
+ * the sweep runs; `0` turns it off. Nothing listed in `scope`: no sweep.
  */
 export interface PollingSettings {
   intervalMinutes: number;
-  slack: boolean;
-  teams: boolean;
+  scope: SweepScope;
+}
+
+/** A colleague whose requests start without the user. */
+export interface Colleague {
+  source: string;
+  id: string;
+  /** What they called themselves; anyone can call themselves anything. */
+  name: string;
+  /** Where they wrote when the user trusted them. */
+  conversation: string;
+  /** Whether answers go to them by themselves. */
+  autoAnswer: boolean;
+}
+
+/** Someone who wrote before and is not trusted, by the job they asked for. */
+export interface KnownColleague {
+  job: string;
+  source: string;
+  /** Their id there, and where they wrote: only for showing. */
+  id: string;
+  conversation: string;
+  name: string;
+  title: string;
+}
+
+/** The Colleagues list in Settings (`podium_core::Colleagues`). */
+export interface Colleagues {
+  trusted: Colleague[];
+  known: KnownColleague[];
+  /** What they read when an agent starts; empty for nothing. */
+  onItText: string;
 }
 
 /** Structured error every IPC command can reject with (`IpcError`). */
