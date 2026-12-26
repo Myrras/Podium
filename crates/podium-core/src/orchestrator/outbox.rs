@@ -573,13 +573,11 @@ impl Orchestrator {
                 }
             }
         };
-        let end = tokio::select! {
+        tokio::select! {
             biased;
             end = self.run(&config, source, &input) => end,
             () = out_of_time => End::Broken(TIMED_OUT),
-        };
-        let _ = std::fs::remove_file(&config);
-        end
+        }
     }
 
     /// One run of the CLI, up to the end of its turn.
@@ -1397,6 +1395,8 @@ mod session_tests {
             let state = if posts { Unknown } else { Failed };
             rig.orch.outbox.stop();
             rig.last(id, state).await;
+            // The dropped attempt took its key with it.
+            assert!(!Path::new(after(&session.argv, "--mcp-config")).exists());
             assert!(!session.allows(SEND, &session.right(), "t2").await);
             rig.stop().await;
         }

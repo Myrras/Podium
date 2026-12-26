@@ -730,7 +730,7 @@ impl SweepManager {
         // A fresh session per sweep: nothing carries over between sweeps.
         let gate = gate::write_config(mcp, "sweep", &key);
         let started = gate.and_then(|gate| Ok((spawn(&config, &gate)?, gate)));
-        let (mut session, gate) = match started {
+        let (mut session, _gate) = match started {
             Ok(started) => started,
             Err(e) => {
                 tracing::warn!("could not start the routine-check session: {e}");
@@ -759,7 +759,6 @@ impl SweepManager {
         } else {
             let _ = child.kill().await;
         }
-        let _ = std::fs::remove_file(gate);
         match outcome {
             Ok(Ok(Turn::Done(text, results))) => Attempt::Done(text, results),
             Ok(Ok(Turn::Errored)) => Attempt::Failed(FAIL_ERRORED),
@@ -1159,6 +1158,20 @@ mod tests {
         let run = manager.begin().expect("free slot");
         assert_eq!(run.run("check").await, SweepOutcome::Quiet);
         assert_eq!(manager.streak.lock().unwrap().failures, 1);
+        manager.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_check_that_cannot_start_leaves_no_key_behind() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let manager = manager_running(dir.path(), "exit 0", Duration::from_secs(5));
+        // No directory can be made under a file.
+        manager.config.lock().unwrap().cwd = Some(dir.path().join("fake-claude/workspace"));
+        let run = manager.begin().expect("free slot");
+        assert_eq!(run.run("check").await, SweepOutcome::Quiet);
+        assert_eq!(manager.streak.lock().unwrap().failures, 1);
+        assert!(!dir.path().join("sweep.json").exists());
         manager.shutdown().await;
     }
 
