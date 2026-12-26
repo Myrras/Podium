@@ -17,8 +17,7 @@ vi.mock("../lib/terminalRegistry", () => ({
 const notifyAgentWaiting = vi.fn();
 const notifyAssistant = vi.fn();
 vi.mock("../lib/notify", () => ({
-  notifyAssistant: (title: string, body: string) =>
-    notifyAssistant(title, body),
+  notifyAssistant: (...args: unknown[]) => notifyAssistant(...args),
   notifyAgentWaiting: (name: string, isAgent: boolean, desktop: boolean) =>
     notifyAgentWaiting(name, isAgent, desktop),
 }));
@@ -32,7 +31,7 @@ vi.mock("../ipc/commands", () => ({
   processActivity: () => processActivity(),
 }));
 
-import type { JobQuestion } from "../ipc/jobs";
+import type { JobQuestion, JobSummary } from "../ipc/jobs";
 import type {
   OutputActivity,
   ProcessInfo,
@@ -209,6 +208,54 @@ describe("agentActivityStore", () => {
     onJob({ id: "q", text: "Which one?", options: [], to: "colleague" });
     tick();
     expect(notifyAgentWaiting).toHaveBeenCalledTimes(1);
+    useJobStore.getState().applyJobs([]);
+  });
+
+  it("has the job toast a prompt and a crash with the window in front", () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    seed([proc("a1", AGENT, RUNNING)]);
+    viewport.mockReturnValue("Do you want to proceed?\n❯ 1. Yes");
+    const onJob = (over: Partial<JobSummary>) =>
+      useJobStore.getState().applyJobs([
+        {
+          id: "job-1",
+          title: "Fix the sample export",
+          state: "working",
+          origin: { type: "you" },
+          agent: { name: "Ada", processId: "a1" },
+          statusLine: "",
+          attachments: [],
+          linked: [],
+          seen: false,
+          createdAt: "2026-01-01T10:00:00Z",
+          updatedAt: "2026-01-01T10:00:00Z",
+          ...over,
+        },
+      ]);
+    const asks = (id: string, text: string): Partial<JobSummary> => ({
+      state: "needsYou",
+      question: { id, text, options: [], to: "you" },
+    });
+    onJob({});
+    tick();
+    noteCrash("a1", {
+      state: "exited",
+      code: 1,
+      crashed: true,
+      stopped: false,
+      at: "2026-01-01T10:05:00Z",
+    });
+    expect(notifyAgentWaiting).not.toHaveBeenCalled();
+    expect(notifyAssistant).not.toHaveBeenCalled();
+
+    // What the backend then puts on the job, for each of the two.
+    onJob(asks("q1", "It waits in its terminal."));
+    onJob({});
+    onJob(asks("q2", "The agent crashed again."));
+    expect(notifyAssistant.mock.calls).toEqual([
+      ["Needs you", "Fix the sample export: It waits in its terminal.", false],
+      ["Needs you", "Fix the sample export: The agent crashed again.", false],
+    ]);
     useJobStore.getState().applyJobs([]);
   });
 

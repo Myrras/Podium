@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
@@ -47,6 +48,8 @@ const MAX_RULE_BYTES: usize = 8 * 1024;
 const MAX_LATER_BYTES: usize = 24 * 1024;
 /// Most router calls at the same time: a flood of jobs is not a flood of CLIs.
 const MAX_ROUTERS: usize = 3;
+/// Until a job that could not be saved is written again.
+const SAVE_RETRY: Duration = Duration::from_secs(5);
 
 /// Which jobs are being dispatched, and how their tasks reach the
 /// orchestrator.
@@ -56,6 +59,8 @@ pub(super) struct Dispatcher {
     running: Mutex<HashMap<JobId, bool>>,
     stopped: watch::Sender<bool>,
     routers: Semaphore,
+    /// [`SAVE_RETRY`]; a field so tests run in milliseconds.
+    pub(super) retry: Duration,
     /// Held while an agent is placed in a project and started there.
     placing: tokio::sync::Mutex<()>,
 }
@@ -67,6 +72,7 @@ impl Default for Dispatcher {
             running: Mutex::default(),
             stopped: watch::Sender::default(),
             routers: Semaphore::new(MAX_ROUTERS),
+            retry: SAVE_RETRY,
             placing: tokio::sync::Mutex::default(),
         }
     }
@@ -149,7 +155,7 @@ impl Orchestrator {
                 continue;
             }
             const CLOSED: &str = "Podium closed before an agent was started.";
-            if self.run_did_not_start(job.id, CLOSED) {
+            if self.run_did_not_start(job.id, CLOSED).unwrap_or(false) {
                 continue;
             }
             self.dispatch_failed(job.id, None, CLOSED)
@@ -196,8 +202,13 @@ impl Orchestrator {
     async fn dispatch(self: Arc<Self>, id: JobId, attachments: Vec<Attachment>) {
         self.keep_attachments(id, attachments);
         loop {
-            if let Err(e) = self.dispatch_step(id).await {
-                tracing::warn!("a job could not be dispatched: {e}");
+            match self.dispatch_step(id).await {
+                // The next run asks what to do with it.
+                Ok(()) | Err(CoreError::ShuttingDown) => {}
+                Err(e) => {
+                    tracing::warn!("a job could not be dispatched: {e}");
+                    self.say_not_started(id).await;
+                }
             }
             // Written while its agent was being started.
             let missed = self
@@ -213,6 +224,28 @@ impl Orchestrator {
             if !running.get_mut(&id).is_some_and(std::mem::take) {
                 running.remove(&id);
                 return;
+            }
+        }
+    }
+
+    /// Have the job say that no agent was started, so it can be tried again;
+    /// for a run of a routine, that it failed. For as long as that cannot be
+    /// saved either: the job would stay `starting` until a restart. It counts
+    /// as being dispatched meanwhile, so nothing else starts an agent on it.
+    async fn say_not_started(&self, id: JobId) {
+        const WHY: &str = "No agent was started: Podium could not save the job.";
+        let mut stopped = self.dispatcher.stopped.subscribe();
+        // Not once it is gone, finished, or has an agent or a question.
+        while self.jobs.get(id).is_ok_and(|job| wants_agent(&job.summary)) {
+            let said = self.run_did_not_start(id, WHY).and_then(|gone| match gone {
+                true => Ok(()),
+                false => self.dispatch_failed(id, None, WHY),
+            });
+            let Err(e) = said else { return };
+            tracing::warn!("a job still waits for its agent: {e}");
+            tokio::select! {
+                () = tokio::time::sleep(self.dispatcher.retry) => {}
+                _ = stopped.wait_for(|stopped| *stopped) => return,
             }
         }
     }
@@ -306,6 +339,13 @@ impl Orchestrator {
         }
     }
 
+    /// Only words on the card: what goes on does not wait for them to be saved.
+    fn say_status(&self, id: JobId, line: &str) {
+        if let Err(e) = self.job_set_status_line(id, line) {
+            tracing::warn!("could not update the status line of a job: {e}");
+        }
+    }
+
     /// Whether this job started on trust alone that its asker lost since.
     fn lost_trust(&self, job: &Job) -> bool {
         matches!(&job.summary.origin, JobOrigin::Colleague { trusted: true, source, .. }
@@ -316,7 +356,7 @@ impl Orchestrator {
     /// it gave. `None` when it could not: the job has a question instead.
     async fn route(&self, job: &Job, open: &[OpenProject]) -> CoreResult<Option<Routed>> {
         let id = job.summary.id;
-        self.job_set_status_line(id, "Choosing a project…")?;
+        self.say_status(id, "Choosing a project…");
         let memory = self.rules_to_pick_from();
         let Some(routed) = self.ask_router(job, open, &memory).await else {
             return Ok(None);
@@ -419,7 +459,7 @@ impl Orchestrator {
         if job.dispatch.passed_over.is_some() || size <= MAX_RULE_BYTES || memory.is_empty() {
             return Ok(true);
         }
-        self.job_set_status_line(id, "Choosing the rules…")?;
+        self.say_status(id, "Choosing the rules…");
         match self.ask_router(&job, open, &memory).await {
             None => return Ok(false),
             Some(Ok(routed)) => self.jobs.edit(id, |job| {
@@ -429,7 +469,8 @@ impl Orchestrator {
             Some(Err(_)) => {}
         }
         if job.summary.agent.is_some() {
-            return self.job_set_status_line(id, "").map(|()| true);
+            self.say_status(id, "");
+            return Ok(true);
         }
         // It may have been closed, or a colleague wrote, in the meantime.
         Ok(wants_agent(&self.jobs.get(id)?.summary))
@@ -494,7 +535,7 @@ impl Orchestrator {
             Place::Project(project) => format!("Starting an agent in {}…", project.name),
             Place::Office(_) => "Starting an agent…".to_string(),
         };
-        self.job_set_status_line(id, &status)?;
+        self.say_status(id, &status);
         let job = self.jobs.get(id)?;
         // Again: the router took its time.
         if self.lost_trust(&job) {
@@ -513,7 +554,7 @@ impl Orchestrator {
                     e => e.to_string(),
                 };
                 let why = format!("No agent could be started {}: {why}.", describe(&place));
-                if self.run_did_not_start(id, &why) {
+                if self.run_did_not_start(id, &why)? {
                     return Ok(());
                 }
                 self.dispatch_failed(id, Some(place), &why)
@@ -663,8 +704,11 @@ impl Orchestrator {
         // Its project may have closed since.
         self.sync_job_projects();
         linked?;
+        // An error would say that no agent was started.
         if left_out > 0 {
-            self.note_left_out(id, left_out)?;
+            if let Err(e) = self.note_left_out(id, left_out) {
+                tracing::warn!("the rules left out could not be noted on a job: {e}");
+            }
         }
         Ok(())
     }
@@ -1364,6 +1408,145 @@ mod tests {
         assert!(orch.job_get(id).unwrap().summary.agent.is_some());
         assert_eq!(orch.list_processes(None).len(), 1);
         orch.shutdown().await;
+    }
+
+    /// An agent that sleeps, and puts a directory in the way of the jobs file
+    /// or takes it away while it is started: no save works while it is there.
+    struct Saboteur {
+        in_the_way: PathBuf,
+        blocks: std::sync::atomic::AtomicBool,
+        prompts: Mutex<Vec<String>>,
+    }
+
+    impl crate::agent::AgentAdapter for Saboteur {
+        fn id(&self) -> &'static str {
+            "claude-code"
+        }
+
+        fn display_name(&self) -> &'static str {
+            "Saboteur"
+        }
+
+        fn binary(&self) -> &'static str {
+            "saboteur"
+        }
+
+        fn build_launch(
+            &self,
+            ctx: &crate::agent::AgentLaunchCtx,
+        ) -> CoreResult<crate::agent::LaunchPlan> {
+            let prompt = ctx.prompt.unwrap_or_default().to_string();
+            self.prompts.lock().unwrap().push(prompt);
+            if self.blocks.load(std::sync::atomic::Ordering::Relaxed) {
+                std::fs::create_dir(&self.in_the_way)?;
+            } else if self.in_the_way.exists() {
+                std::fs::remove_dir(&self.in_the_way)?;
+            }
+            Sleeper.build_launch(ctx)
+        }
+
+        fn is_available(&self, _: Option<&crate::platform::WslBackend>) -> bool {
+            true
+        }
+    }
+
+    /// A job in an open project that is not dispatched yet: that happens at the
+    /// test's next await, on its one thread.
+    async fn saboteur(dir: &Path, blocks: bool) -> (Arc<Orchestrator>, Arc<Saboteur>, JobId) {
+        let agent = Arc::new(Saboteur {
+            in_the_way: dir.join("jobs.json.tmp"),
+            blocks: blocks.into(),
+            prompts: Mutex::default(),
+        });
+        let adapters = crate::agent::AdapterRegistry::new(vec![agent.clone()]);
+        let mut orch = Orchestrator::new().with_adapters(adapters);
+        orch.dispatcher.retry = Duration::from_millis(10);
+        orch.set_jobs_path(dir.join("jobs.json"));
+        let orch = Arc::new(orch);
+        orch.start_dispatcher();
+        let project = orch.open_project(dir.to_path_buf()).await.unwrap();
+        let id = orch
+            .job_create("Fix the footer", Some(project), JobOrigin::You, vec![])
+            .await
+            .unwrap()
+            .id;
+        (orch, agent, id)
+    }
+
+    fn running(orch: &Orchestrator) -> usize {
+        let processes = orch.list_processes(None);
+        processes
+            .iter()
+            .filter(|p| matches!(p.status, crate::process::ProcessStatus::Running { .. }))
+            .count()
+    }
+
+    #[tokio::test]
+    #[cfg_attr(windows, ignore = "Sleeper runs a POSIX sleep")]
+    async fn a_status_line_that_cannot_be_saved_does_not_stop_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let (orch, agent, id) = saboteur(dir.path(), false).await;
+        std::fs::create_dir(&agent.in_the_way).unwrap();
+        idle(&orch).await;
+        let job = orch.job_get(id).unwrap().summary;
+        assert!(job.agent.is_some(), "{job:?}");
+        assert_eq!((job.state, job.question), (JobState::Working, None));
+        assert_eq!(running(&orch), 1);
+        orch.shutdown().await;
+    }
+
+    #[tokio::test]
+    #[cfg_attr(windows, ignore = "Sleeper runs a POSIX sleep")]
+    async fn a_job_that_cannot_be_saved_asks_once_that_works_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (orch, agent, id) = saboteur(dir.path(), true).await;
+        // The agent starts, the job cannot name it, and nothing can be said.
+        while !agent.in_the_way.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(orch.dispatcher.is_busy(id));
+        let job = orch.job_get(id).unwrap().summary;
+        assert_eq!((job.agent, job.question), (None, None));
+
+        // Written before the next try: no second task, and not lost.
+        agent
+            .blocks
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        std::fs::remove_dir(&agent.in_the_way).unwrap();
+        orch.job_send(id, "And the header").await.unwrap();
+        idle(&orch).await;
+        let job = orch.job_get(id).unwrap();
+        let question = job.summary.question.unwrap();
+        assert_eq!(question.options[0], TRY_AGAIN);
+        let said: Vec<&str> = job.thread.iter().map(|e| e.text.as_str()).collect();
+        assert!(said.contains(&"And the header"), "{said:?}");
+        assert!(
+            said.iter().any(|s| s.contains("could not save")),
+            "{said:?}"
+        );
+        assert_eq!(running(&orch), 0);
+
+        orch.job_answer(id, question.id, TRY_AGAIN).await.unwrap();
+        idle(&orch).await;
+        assert!(orch.job_get(id).unwrap().summary.agent.is_some());
+        assert_eq!(running(&orch), 1);
+        let prompts = agent.prompts.lock().unwrap().clone();
+        assert_eq!(prompts.len(), 2);
+        assert!(prompts[1].contains("And the header"), "{}", prompts[1]);
+        orch.shutdown().await;
+    }
+
+    #[tokio::test]
+    #[cfg_attr(windows, ignore = "Sleeper runs a POSIX sleep")]
+    async fn quitting_ends_the_tries_to_save_a_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let (orch, agent, _) = saboteur(dir.path(), true).await;
+        while !agent.in_the_way.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        orch.shutdown().await;
+        idle(&orch).await;
     }
 
     /// A job with `entries` after its request.

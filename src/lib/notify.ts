@@ -107,13 +107,21 @@ export function notifyAgentWaiting(
 /** Keep a notification body short — what an agent says can run long. */
 const MAX_ASSISTANT_NOTIFICATION_BODY = 200;
 
-/** Alert the user to news of a job, an agent or the assistant. */
-export function notifyAssistant(title: string, body: string): void {
+/**
+ * Alert the user to news of a job, an agent or the assistant. With `desktop`
+ * off (the window is in front) only the toast.
+ */
+export function notifyAssistant(
+  title: string,
+  body: string,
+  desktop = true,
+): void {
   const truncated =
     body.length > MAX_ASSISTANT_NOTIFICATION_BODY
       ? `${body.slice(0, MAX_ASSISTANT_NOTIFICATION_BODY - 1)}…`
       : body;
   toastInfo(title, truncated);
+  if (!desktop) return;
   playNotifySound();
   void ensureNotificationPermission().then((granted) => {
     if (!granted) return;

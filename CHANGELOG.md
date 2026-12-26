@@ -30,7 +30,7 @@ when it merges.
 - Floor mode: finished jobs clear their desk once you have closed the thread, and jobs without a project get their own room, the Front office.
 - Floor mode: worktrees have their own nameplate button, with terminal, command and remove icons on each worktree.
 - Floor mode: keep agents in view; edge beacons show focused agents that are off screen.
-- Settings > Assistant > Desktop notifications, on by default: notify when a job needs you or has its result, and when an agent without a job asks a question, crashed or finished. Switched off, a terminal or agent that waits for input still shows a message in Podium.
+- Settings > Assistant > Desktop notifications, on by default: notify when a job needs you, asks something new or has its result (with Podium in front only a message in the window, not for the job on screen), and when an agent without a job asks a question, crashed or finished. Switched off, a terminal or agent that waits for input still shows a message in Podium.
 - Settings > MCP adds Podium to the Claude desktop app with one click.
 - Routines: a task that runs on a schedule or with Run now, in a project or the Front office, on the model and with only the tools you choose. Each run is a job; one that finds nothing leaves the list and stays in the routine's history. With a shell there is no real limit, and it changes and sends without asking. It needs Claude Code 2.1.358 or later and does not run on Windows or WSL yet.
 - Ask for a routine on the job line, or to change, pause or remove one. An agent proposes it on a card that lists every tool; nothing happens until you press its button.

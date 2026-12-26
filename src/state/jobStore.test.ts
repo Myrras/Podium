@@ -17,10 +17,13 @@ vi.mock("../lib/notify", () => ({
   notifyAgentWaiting: vi.fn(),
 }));
 
+vi.mock("../lib/terminalRegistry", () => ({ readViewportText: vi.fn() }));
+
 import * as ipc from "../ipc/jobs";
 import type { Job, JobSummary, ThreadEntry } from "../ipc/jobs";
 import { useAssistantStore } from "./assistantStore";
-import { useJobStore } from "./jobStore";
+import { useJobStore, watchJob } from "./jobStore";
+import { useProcessStore } from "./processStore";
 import { useToastStore } from "./toastStore";
 
 const mocked = vi.mocked(ipc);
@@ -50,7 +53,13 @@ const toasts = () => useToastStore.getState().toasts.map((t) => t.message);
 
 beforeEach(() => {
   vi.resetAllMocks();
-  useJobStore.setState({ jobs: {}, order: [], threads: {}, loaded: false });
+  useJobStore.setState({
+    jobs: {},
+    order: [],
+    threads: {},
+    loaded: false,
+    asked: new Set(),
+  });
   useToastStore.setState({ toasts: [] });
 });
 
@@ -189,8 +198,8 @@ describe("jobStore", () => {
       store().applyJobs([job("a", asks), job("b", { state: "ready" })]);
       store().applyJobs([job("a", asks), job("b", { state: "done" })]);
       expect(pings()).toEqual([
-        ["Needs you", "Job a: Which one?"],
-        ["Result ready", "Job b"],
+        ["Needs you", "Job a: Which one?", true],
+        ["Result ready", "Job b", true],
       ]);
     });
 
@@ -203,7 +212,7 @@ describe("jobStore", () => {
       const proposes = { state: "needsYou" as const, routineDraft };
       store().applyJobs([job("a", proposes), job("b")]);
       expect(pings()).toEqual([
-        ["Needs you", "Job a: Switch off the routine “Shop”?"],
+        ["Needs you", "Job a: Switch off the routine “Shop”?", true],
       ]);
     });
 
@@ -226,8 +235,8 @@ describe("jobStore", () => {
         job("b", { state: "ready", outgoing: [answer] }),
       ]);
       expect(pings()).toEqual([
-        ["Needs you", "Job a: Which page?"],
-        ["Needs you", "Job b: Yes"],
+        ["Needs you", "Job a: Which page?", true],
+        ["Needs you", "Job b: Yes", true],
       ]);
     });
 
@@ -257,9 +266,9 @@ describe("jobStore", () => {
       await store().load();
       store().applyJobs(jobs);
       const told = [
-        ["Needs you", "Job asks: Which one?"],
-        ["Result ready", "Job ready"],
-        ["Needs you", "Job sends: Yes"],
+        ["Needs you", "Job asks: Which one?", true],
+        ["Result ready", "Job ready", true],
+        ["Needs you", "Job sends: Yes", true],
       ];
       expect(pings()).toEqual(told);
 
@@ -271,10 +280,111 @@ describe("jobStore", () => {
       expect(pings()).toEqual(told);
     });
 
-    it("is quiet in front of the window, with the setting off, and at startup", () => {
+    const question = (id: string, text = "Which one?") => ({
+      state: "needsYou" as const,
+      question: { id, text, options: [], to: "you" as const },
+    });
+
+    it("only toasts in front of the window, and tells that once", () => {
       focus(true);
-      store().applyJobs([job("a", asks), job("b")]);
+      const out = {
+        id: "o",
+        kind: "answer" as const,
+        text: "Yes",
+        state: "draft" as const,
+        at: "2026-01-01T00:00:00Z",
+      };
+      store().applyJobs([job("a", asks), job("b", { state: "ready" })]);
+      store().applyJobs([
+        job("a", asks),
+        job("b", { state: "ready", outgoing: [out] }),
+      ]);
       focus(false);
+      store().applyJobs([
+        job("a", asks),
+        job("b", { state: "ready", outgoing: [out] }),
+      ]);
+      expect(pings()).toEqual([
+        ["Needs you", "Job a: Which one?", false],
+        ["Result ready", "Job b", false],
+        ["Needs you", "Job b: Yes", false],
+      ]);
+    });
+
+    it("says nothing in front about the job on screen", () => {
+      focus(true);
+      const agent = { name: "Ada", processId: "p1" };
+      useProcessStore.setState({
+        processes: [
+          { id: "p1", kind: { kind: "agent", adapterId: "claude-code" } },
+        ] as unknown as ReturnType<
+          typeof useProcessStore.getState
+        >["processes"],
+        activeProcessId: "p1",
+      });
+      const close = watchJob("a");
+      store().applyJobs([job("a", asks), job("b", { ...asks, agent })]);
+      expect(pings()).toEqual([]);
+
+      // Neither is on screen any more: what comes next is told.
+      close();
+      useProcessStore.setState({ processes: [], activeProcessId: null });
+      store().applyJobs([
+        job("a", { state: "ready" }),
+        job("b", { state: "ready", agent }),
+      ]);
+      expect(pings()).toHaveLength(2);
+    });
+
+    it("tells what a job that already waits asks anew", () => {
+      const routineDraft = {
+        id: "d",
+        action: "off" as const,
+        routine: { id: "r", name: "Shop" },
+      };
+      store().applyJobs([job("a", question("q1")), job("b")]);
+      store().applyJobs([job("a", question("q2", "And now?")), job("b")]);
+      store().applyJobs([
+        job("a", { state: "needsYou", routineDraft }),
+        job("b"),
+      ]);
+      expect(pings()).toEqual([
+        ["Needs you", "Job a: Which one?", true],
+        ["Needs you", "Job a: And now?", true],
+        ["Needs you", "Job a: Switch off the routine “Shop”?", true],
+      ]);
+    });
+
+    it("tells nothing about a changed question or one that comes back", () => {
+      const routineDraft = {
+        id: "d",
+        action: "off" as const,
+        routine: { id: "r", name: "Shop" },
+      };
+      const drafts = (name: string) =>
+        job("b", {
+          state: "needsYou",
+          routineDraft: { ...routineDraft, routine: { id: "r", name } },
+        });
+      store().applyJobs([job("a", question("q1")), drafts("Shop")]);
+      store().applyJobs([job("a", question("q1", "Which?")), drafts("Blog")]);
+      expect(pings()).toHaveLength(2);
+
+      // Put aside for a colleague's question, and back once that is answered.
+      store().applyJobs([job("a", question("held")), drafts("Blog")]);
+      expect(pings()).toHaveLength(3);
+      store().applyJobs([job("a", question("q1")), drafts("Blog")]);
+      // The same after it was off the job for a moment.
+      store().applyJobs([job("a"), drafts("Blog")]);
+      store().applyJobs([job("a", question("q1")), drafts("Blog")]);
+      expect(pings().map(([, body]) => body)).toEqual([
+        "Job a: Which one?",
+        "Job b: Switch off the routine “Shop”?",
+        "Job a: Which one?", // the colleague's, `held`
+      ]);
+    });
+
+    it("is quiet with the setting off and at startup", () => {
       useAssistantStore.setState({ desktopNotifications: false });
       store().applyJobs([job("a", asks), job("b", asks)]);
       useAssistantStore.setState({ desktopNotifications: true });

@@ -357,18 +357,19 @@ impl Orchestrator {
 
     /// The job of a run could not get an agent: the routine says why, and the
     /// job goes, or one that fails every few minutes would leave a pile of
-    /// them. `false` for any other job, and for one the user wrote on.
-    pub(super) fn run_did_not_start(&self, id: JobId, why: &str) -> bool {
+    /// them. `false` for any other job, and for one the user wrote on. An
+    /// error: the job could not be taken away, and nothing changed.
+    pub(super) fn run_did_not_start(&self, id: JobId, why: &str) -> CoreResult<bool> {
         let mut store = self.routines.store.lock().expect(LOCK_POISONED);
-        let gone = self.jobs.get(id).is_ok_and(|job| {
-            job.summary.routine.is_some()
-                && job.summary.agent.is_none()
-                && self.jobs.take_run(id).unwrap_or(false)
-        });
+        let run = self
+            .jobs
+            .get(id)
+            .is_ok_and(|job| job.summary.routine.is_some() && job.summary.agent.is_none());
+        let gone = run && self.jobs.take_run(id)?;
         if gone {
             self.end_run(&mut store, id, RoutineOutcome::Failed, Some(why));
         }
-        gone
+        Ok(gone)
     }
 
     /// Take the agent of a run that found nothing away as well, once the call
@@ -1325,6 +1326,51 @@ mod tests {
         ));
         std::fs::remove_file(dir.path()).unwrap();
         std::fs::remove_dir_all(dir.path().with_extension("gone")).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg_attr(windows, ignore = "no routine is saved on Windows")]
+    async fn a_run_that_could_not_be_saved_fails_and_the_next_one_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut orch = orchestrator_on(dir.path());
+        orch.dispatcher.retry = Duration::from_millis(10);
+        let orch = Arc::new(orch);
+        orch.start_dispatcher();
+        let fields = office_fields();
+        let id = orch.routine_put(None, fields.clone(), true).unwrap().id;
+        let run = || {
+            let made = orch.make_run(id, &fields, ToolGrant::default(), true);
+            made.unwrap().unwrap()
+        };
+        let over = |job| {
+            let orch = &orch;
+            async move {
+                while orch.dispatcher.is_busy(job) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }
+        };
+
+        // Dispatched at the next await: without a workspace no agent starts,
+        // and that cannot be written down.
+        let first = run();
+        let in_the_way = dir.path().join("jobs.json.tmp");
+        std::fs::create_dir(&in_the_way).unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(orch.dispatcher.is_busy(first));
+        assert!(orch.busy(id).is_some());
+        std::fs::remove_dir(&in_the_way).unwrap();
+        over(first).await;
+        assert!(orch.job_get(first).is_err(), "the run takes its job along");
+        let outcomes = || {
+            let runs = orch.routines_list().remove(0).runs;
+            runs.into_iter().map(|run| run.outcome).collect::<Vec<_>>()
+        };
+        assert_eq!(outcomes(), [RoutineOutcome::Failed]);
+
+        assert_eq!(orch.busy(id), None);
+        over(run()).await;
+        assert_eq!(outcomes(), [RoutineOutcome::Failed; 2]);
     }
 
     #[test]
